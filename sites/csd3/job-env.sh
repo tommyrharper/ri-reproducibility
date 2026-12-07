@@ -1,6 +1,6 @@
 #!/bin/bash
 # shellcheck shell=bash  # sourced by slurm.sh for ns_write_job_settings, run by every job
-# The entry point of every Slurm job a run submits (scripts/lib/slurm.sh).
+# The entry point of every Slurm job a run submits (sites/csd3/slurm.sh).
 #
 # CSD3 asks that jobs do no I/O on /home, and the interactive tooling on the
 # account lives there (a nix-portable store, uv's own Python, the login
@@ -29,7 +29,7 @@
 # of its own (measured on CSD3 with HOME alone, and with APPTAINER_HOME).
 
 # Run settings a job carries over from the login node: the search's own knobs
-# (NS_*, R2D2_*, ...), where its run and images are, and nothing else - not
+# (NS_*, R2D2_*, ..., and RI_SITE), where its run and images are, and nothing else - not
 # PATH, HOME or anything else describing the login node's environment.
 RI_JOB_SETTINGS_PATTERN='^(NS|R2D2|RI|WSCLEAN|MEQTREES|POLYCHORD)_[A-Za-z0-9_]*$|^(OUTPUT_DIR|SIF_DIR|CHECKPOINTS_DIR|MS_PATH)$'
 

@@ -6,6 +6,9 @@
 # ponytail: a fixed MB-per-rank measured on one host, not a live measurement.
 # Re-measure after a material change to the imaging stack's resident set.
 
+# shellcheck source=scripts/lib/site.sh
+. "$(dirname "${BASH_SOURCE[0]}")/site.sh"
+
 # Rounded-up warm-worker RSS estimates from this repo's images. R2D2's pool
 # parent loads the checkpoints once and forks every rank's worker from it, so
 # the run pays them once (SHARED) and each rank only its own working set
@@ -50,16 +53,8 @@ _ns_available_mb() {
     printf '%s\n' "${NS_AVAILABLE_MB}"
     return 0
   fi
-  # Inside a Slurm job the cgroup limit is what the OOM killer enforces, and
-  # MemAvailable on a shared node says nothing about it. Slurm spells the limit
-  # per node (--mem) or per core (the partition default, and what a whole-node
-  # --exclusive job gets); `--mem 0`, the whole node, falls through to MemAvailable.
-  if [ -n "${SLURM_MEM_PER_NODE:-}" ] && [ "${SLURM_MEM_PER_NODE}" != 0 ]; then
-    printf '%s\n' "${SLURM_MEM_PER_NODE}"
-    return 0
-  fi
-  if [ -n "${SLURM_MEM_PER_CPU:-}" ]; then
-    printf '%s\n' "$((SLURM_MEM_PER_CPU * ${SLURM_CPUS_ON_NODE:-$(env -u OMP_NUM_THREADS -u OMP_THREAD_LIMIT nproc)}))"
+  # A job's limit, where the site has one, not what the node has free.
+  if site_memory_mb; then
     return 0
   fi
   if [ -r /proc/meminfo ]; then
@@ -109,31 +104,21 @@ ns_run_process_pattern() {
   printf 'polychord_[a-z0-9_]*\.py .*--output-dir %s( |$)' "$1"
 }
 
-# Kill `$1`'s processes on this node, except srun. A multi-node search's ranks
-# are one srun step started with --kill-on-bad-exit: left alive, srun sees its
-# rank die and ends the step on every node within seconds, but an srun killed
-# with its ranks never does, and the other nodes' ranks outlive it (round 322).
+# Kill `$1`'s processes on this node, except any the site says must outlive
+# them (site_keeps_process: a multi-node search's step launcher).
 ns_kill_run_ranks() {
   local pid
   for pid in $(pgrep -f "$(ns_run_process_pattern "$1")"); do
-    [ "$(ps -o comm= -p "${pid}" 2>/dev/null)" = srun ] || kill -9 "${pid}" 2>/dev/null || true
+    site_keeps_process "${pid}" || kill -9 "${pid}" 2>/dev/null || true
   done
 }
 
-# On a cluster the ranks are on a compute node whose processes the login node
-# cannot see, so a run is also live while a Slurm job named after it (slurm.sh)
-# is queued or running - other than the job asking, which is the run itself.
-_ns_slurm_job_live() {
-  command -v squeue >/dev/null 2>&1 || return 1
-  squeue -h -u "${USER:-$(id -un)}" -n "${1##*/}" -o %i 2>/dev/null \
-    | awk -v me="${SLURM_JOB_ID:-}" '$1 != me' | grep -q .
-}
-
-# Whether a job drives `$1`. Check both path spellings because callers may use
-# a symlink; a not-yet-created output directory cannot be live.
+# Whether a job drives `$1`: a scheduler job the site holds for it, or ranks
+# on this host. Check both path spellings because callers may use a symlink;
+# a not-yet-created output directory cannot be live.
 ns_run_is_live() {
   local dir="$1" real
-  _ns_slurm_job_live "${dir}" && return 0
+  site_run_queued "${dir}" && return 0
   pgrep -f "$(ns_run_process_pattern "${dir}")" >/dev/null 2>&1 && return 0
   [ -d "${dir}" ] || return 1
   real="$(cd "${dir}" && pwd -P)"
@@ -144,7 +129,7 @@ ns_run_is_live() {
 # A run killed with SIGKILL leaves its worker pools (start-sidecars.sh)
 # running, each R2D2 one holding ~3.4GB of warm worker per rank that nothing
 # will ever free, so the next run is sized against - or refused for - memory
-# a dead run is sitting on. Slurm's job cgroup makes this moot on the cluster;
+# a dead run is sitting on. A scheduler's job cgroup makes this moot;
 # on a shared box it is the same debris as a stale reservation above.
 #
 # A pool is leaked when its run has no ranks *and* the shell that started it
@@ -314,6 +299,11 @@ ns_budget_warn_if_over() {
 # and ignored once its owner is gone.
 if [ "${BASH_SOURCE[0]}" = "$0" ] && [ "${1:-}" = "--self-check" ]; then
   set -euo pipefail
+  # A plain machine's hooks, whichever site this runs on; a site checks its
+  # own through these functions (sites/csd3/test-hooks.sh).
+  unset _RI_SITE_HOOKS
+  RI_SITE=local
+  . "$(dirname "${BASH_SOURCE[0]}")/site.sh"
   NS_RANK_BUDGET_DIR="$(mktemp -d)"
   export NS_RANK_BUDGET_DIR
   NS_RANK_BUDGET_HEADROOM_MB=4096
@@ -322,11 +312,8 @@ if [ "${BASH_SOURCE[0]}" = "$0" ] && [ "${1:-}" = "--self-check" ]; then
     [ "${_ns_self_check_mb}" -gt 0 ]
   fi
 
-  # Slurm's three spellings of the job's memory.
-  [ "$(NS_AVAILABLE_MB='' SLURM_MEM_PER_NODE=8000 _ns_available_mb)" = 8000 ]
-  [ "$(NS_AVAILABLE_MB='' SLURM_MEM_PER_NODE='' SLURM_MEM_PER_CPU=3420 SLURM_CPUS_ON_NODE=4 _ns_available_mb)" = 13680 ]
-  _whole_node="$(NS_AVAILABLE_MB='' SLURM_MEM_PER_NODE=0 SLURM_MEM_PER_CPU='' _ns_available_mb || true)"
-  [ "${_whole_node:-1}" != 0 ]
+  # A site's own figure wins over MemAvailable.
+  [ "$(site_memory_mb() { echo 8000; }; NS_AVAILABLE_MB='' _ns_available_mb)" = 8000 ]
 
   export NS_AVAILABLE_MB=40960
   clear_reservations() { rm -f "${NS_RANK_BUDGET_DIR}"/[0-9]*; }
@@ -404,33 +391,23 @@ if [ "${BASH_SOURCE[0]}" = "$0" ] && [ "${1:-}" = "--self-check" ]; then
   kill "${_orphan_pid}" 2>/dev/null || true
   wait "${_orphan_pid}" 2>/dev/null || true
 
-  # A queued or running Slurm job named after the run makes it live from the
-  # login node, where pgrep sees nothing; the job itself is not its own rival.
-  mkdir -p "${_orphan_dir}/bin"
-  printf '#!/bin/sh\ncase "$*" in *"-n wsclean-vlaa-20260101T000001Z "*) echo 4242 ;; esac\n' \
-    >"${_orphan_dir}/bin/squeue"
-  chmod +x "${_orphan_dir}/bin/squeue"
-  PATH="${_orphan_dir}/bin:${PATH}" ns_run_is_live "${_orphan_run}" \
-    || { echo "FAIL: a Slurm job named after the run must make it live"; exit 1; }
-  PATH="${_orphan_dir}/bin:${PATH}" ns_run_is_live "${_orphan_run}-other" \
-    && { echo "FAIL: another run's job must not make this one live"; exit 1; }
-  PATH="${_orphan_dir}/bin:${PATH}" SLURM_JOB_ID=4242 ns_run_is_live "${_orphan_run}" \
-    && { echo "FAIL: the run's own job must not count as a rival"; exit 1; }
+  # A job the site holds for the run makes it live, with no rank on this host.
+  ( site_run_queued() { [ "${1##*/}" = wsclean-vlaa-20260101T000001Z ]; }
+    ns_run_is_live "${_orphan_run}" || { echo "FAIL: a queued job must make its run live"; exit 1; }
+    ns_run_is_live "${_orphan_run}-other" && { echo "FAIL: another run's job must not make this one live"; exit 1; }
+    : )
 
-  # The kill takes the run's ranks and spares its srun, which has to live to
-  # end the step on the other nodes.
-  # Not sleep: uutils' multi-call sleep refuses to run as `srun`.
-  ln -s "$(command -v bash)" "${_orphan_dir}/bin/srun"
+  # The kill takes the run's ranks, and spares what the site says to keep.
   bash -c 'exec -a "polychord_r2d2.py --output-dir $1" sleep 60' sh "${_orphan_run}" &
   _rank_pid=$!
-  bash -c 'exec -a "srun -n 2 polychord_r2d2.py --output-dir $1" "$2" -c "exec 2>/dev/null; sleep 60; :"' sh "${_orphan_run}" "${_orphan_dir}/bin/srun" &
-  _srun_pid=$!
+  bash -c 'exec -a "polychord_r2d2.py --output-dir $1" sleep 60' sh "${_orphan_run}" &
+  _kept_pid=$!
   sleep 0.5
-  ns_kill_run_ranks "${_orphan_run}"
+  ( site_keeps_process() { [ "$1" = "${_kept_pid}" ]; }; ns_kill_run_ranks "${_orphan_run}" )
   wait "${_rank_pid}" 2>/dev/null || true
-  kill -0 "${_rank_pid}" 2>/dev/null && { echo "FAIL: ns_kill_run_ranks left a rank"; kill "${_rank_pid}" "${_srun_pid}"; exit 1; }
-  kill -0 "${_srun_pid}" 2>/dev/null || { echo "FAIL: ns_kill_run_ranks killed srun"; exit 1; }
-  pkill -P "${_srun_pid}"; wait "${_srun_pid}" 2>/dev/null || true
+  kill -0 "${_rank_pid}" 2>/dev/null && { echo "FAIL: ns_kill_run_ranks left a rank"; kill "${_rank_pid}" "${_kept_pid}"; exit 1; }
+  kill -0 "${_kept_pid}" 2>/dev/null || { echo "FAIL: ns_kill_run_ranks killed a process the site keeps"; exit 1; }
+  kill "${_kept_pid}"; wait "${_kept_pid}" 2>/dev/null || true
   rm -rf "${_orphan_dir}"
 
   # Shared memory is paid once: 40960 - 4096 headroom - 8000 shared = 28864,

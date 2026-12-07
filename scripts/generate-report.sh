@@ -42,7 +42,8 @@ if [[ -n "${UPGRADE_SEL}" ]]; then
   REPORT_ARGS+=(--upgrade)
 fi
 # The summaries themselves are written on the host by scripts/live_runs.py -
-# finding a run in progress asks squeue, which the SIF does not carry - so
+# finding a run in progress asks the host and the site's queue, which the SIF
+# cannot - so
 # ./ri report --live runs that first.
 if [[ -n "${LIVE_SEL}" ]]; then
   REPORT_ARGS+=(--live)
@@ -54,10 +55,10 @@ fi
 R2D2_OMP_THREADS="${R2D2_OMP_THREADS:-1}"
 # shellcheck source=scripts/lib/r2d2-thread-env.sh
 source "${REPO_ROOT}/scripts/lib/r2d2-thread-env.sh"
-# A cluster login node is shared, and its administrators allow a few CPUs for a
-# few seconds: outside a Slurm job on a host with sbatch, draw with two
-# processes per pool rather than one per core. Override with RI_REPORT_WORKERS.
-if [[ -z "${RI_REPORT_WORKERS:-}" && -z "${SLURM_JOB_ID:-}" ]] && command -v sbatch >/dev/null 2>&1; then
+# A shared host (a login node) allows a few CPUs for a few seconds: there,
+# draw with two processes per pool rather than one per core. Override with
+# RI_REPORT_WORKERS.
+if [[ -z "${RI_REPORT_WORKERS:-}" ]] && site_shared_host; then
   RI_REPORT_WORKERS=2
 fi
 R2D2_ENV_FLAGS+=(--env "RI_REPORT_WORKERS=${RI_REPORT_WORKERS:-}")

@@ -29,7 +29,7 @@ URL="$(arg_of WSCLEAN_GIT_URL)"
 CPU="${WSCLEAN_TARGET_CPU:-$(arg_of WSCLEAN_TARGET_CPU)}"
 
 [ -f "${BASE}" ] || { echo "FATAL: no base SIF at ${BASE}" >&2; exit 1; }
-[ -n "${SLURM_JOB_ID:-}" ] || [ -n "${RI_ALLOW_LOGIN_BUILD:-}" ] \
+! site_shared_host || [ -n "${RI_ALLOW_LOGIN_BUILD:-}" ] \
   || { echo "FATAL: run this on a compute node (RI_ALLOW_LOGIN_BUILD=1 to override)" >&2; exit 1; }
 
 work="$(mktemp -d "${TMPDIR:-/tmp}/ri-wsclean-XXXXXX")"

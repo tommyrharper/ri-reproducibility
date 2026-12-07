@@ -58,8 +58,7 @@ IMAGE_ID="$IMAGE_ID" IMAGE_DIGEST="$IMAGE_DIGEST" IMAGE_CREATED="$IMAGE_CREATED"
 HOST_OS="$(uname -s)" HOST_ARCH="$(uname -m)" HOST_KERNEL="$(uname -r)" \
 CPU_MODEL="$(sysctl -n machdep.cpu.brand_string 2>/dev/null || grep -m1 'model name' /proc/cpuinfo 2>/dev/null | cut -d: -f2 | sed 's/^ //' || echo unknown)" \
 CPU_COUNT="$(sysctl -n hw.ncpu 2>/dev/null || nproc 2>/dev/null || echo unknown)" \
-SLURM_JOB_ID="${SLURM_JOB_ID:-}" SLURM_JOB_NODELIST="${SLURM_JOB_NODELIST:-}" \
-SLURM_MEM_PER_NODE="${SLURM_MEM_PER_NODE:-}" \
+SITE="${RI_SITE}" SITE_JOB="$(site_job_json)" \
 CONFIG_FILE="$CONFIG_FILE" CONFIG_CHECKSUM="$CONFIG_CHECKSUM" \
 MANIFEST_PATH="$MANIFEST_PATH" \
 python3 - "${COMMAND[@]}" <<'PYEOF'
@@ -85,9 +84,8 @@ manifest = {
         "kernel": os.environ["HOST_KERNEL"],
         "cpu_model": os.environ["CPU_MODEL"],
         "cpu_count": os.environ["CPU_COUNT"],
-        "slurm_job_id": os.environ["SLURM_JOB_ID"] or None,
-        "slurm_nodelist": os.environ["SLURM_JOB_NODELIST"] or None,
-        "slurm_mem_per_node_mb": os.environ["SLURM_MEM_PER_NODE"] or None,
+        "site": os.environ["SITE"],
+        "job": json.loads(os.environ["SITE_JOB"]),
     },
     "config_file": os.environ["CONFIG_FILE"] or None,
     "config_file_sha256": os.environ["CONFIG_CHECKSUM"] or None,

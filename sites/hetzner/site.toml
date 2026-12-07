@@ -1,0 +1,8 @@
+# The Hetzner workstation: one 20-thread machine, no scheduler, Docker to
+# build the images.
+hosts = '^Ubuntu-jammy-latest-amd64-base'
+
+# One cache and one SIF store for every checkout and worktree here.
+RI_WORK_DIR = "{HOME}"
+SIF_DIR = "{HOME}/.cache/ri/images"
+NS_IMAGES_FROM_DOCKER = 1

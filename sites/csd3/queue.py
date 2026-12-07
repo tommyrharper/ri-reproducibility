@@ -5,7 +5,7 @@
 calls a Slurm client command more often than every two minutes (a scheduling
 cycle takes minutes, so a fresher answer says nothing new), so every reader
 shares one cached answer per user, refreshed under a lock so two readers
-starting together make one call between them. `scripts/lib/slurm.sh` drops
+starting together make one call between them. `sites/csd3/slurm.sh` drops
 the cache after a submission, so a run just submitted is seen as queued at
 once. RI_SQUEUE_TTL overrides the two minutes; 0 always asks.
 """
@@ -85,7 +85,7 @@ def squeue_lines() -> list[str]:
         return out.splitlines()
 
 
-def slurm_jobs() -> dict[str, str]:
+def queued_jobs() -> dict[str, str]:
     """Run name -> job state for this user's jobs, other than the one asking."""
     me = os.environ.get("SLURM_JOB_ID")
     jobs = {}
@@ -106,22 +106,22 @@ def _self_check() -> None:
         fake.chmod(0o755)
         os.environ.update(PATH=f"{bin_dir}:{os.environ['PATH']}", XDG_CACHE_HOME=tmp, SLURM_JOB_ID="12")
         os.environ.pop("RI_SQUEUE_TTL", None)
-        assert slurm_jobs() == {"r2d2-vlaa-a": "RUNNING"}, slurm_jobs()
+        assert queued_jobs() == {"r2d2-vlaa-a": "RUNNING"}, queued_jobs()
         for _ in range(5):
-            slurm_jobs()
+            queued_jobs()
         assert calls.read_text().count("x") == 1, "readers within the TTL must share one squeue call"
         os.environ["RI_SQUEUE_TTL"] = "0"
-        slurm_jobs()
+        queued_jobs()
         assert calls.read_text().count("x") == 2, "RI_SQUEUE_TTL=0 must ask every time"
         os.environ.pop("RI_SQUEUE_TTL")
         cache_path().unlink()
-        slurm_jobs()
+        queued_jobs()
         assert calls.read_text().count("x") == 3, "a dropped cache (after sbatch) must be asked again"
         fake.unlink()
         cache_path().unlink()
         os.environ["PATH"] = str(bin_dir)  # not the cluster's own squeue
-        assert slurm_jobs() == {}, "no squeue means no jobs"
-    print("slurm_queue self-check passed")
+        assert queued_jobs() == {}, "no squeue means no jobs"
+    print("csd3 queue self-check passed")
 
 
 if __name__ == "__main__" and sys.argv[1:] == ["--self-check"]:

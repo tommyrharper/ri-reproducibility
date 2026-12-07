@@ -11,8 +11,8 @@ source "${REPO_ROOT}/scripts/lib/defaults.sh"
 source "${REPO_ROOT}/scripts/lib/progress-bar.sh"
 
 # R2D2_DEVICE=cuda runs the U-Net on a GPU: the CUDA build of the R2D2 image,
-# `--nv` on its pool, and on a login node a job on the ampere partition with
-# one GPU (slurm.sh). Everything else about the run is the same.
+# `--nv` on its pool, and where the site submits jobs, one that asks for a
+# GPU. Everything else about the run is the same.
 case "${R2D2_DEVICE:=cpu}" in
   cpu) ;;
   cuda) R2D2_SIF="${R2D2_CUDA_SIF}" ;;
@@ -22,7 +22,7 @@ export R2D2_DEVICE
 # NS_NODES=N (`./ri search r2d2 --nodes N`) spreads one search over N whole
 # nodes: one node is DRAM-bandwidth bound (docs/csd3-speed.md, round 205), so
 # more nodes is the way past it. Each node runs its own pools, scratch and
-# --mpi-procs ranks (per node); srun starts the ranks (round 287). CPU only.
+# --mpi-procs ranks (per node); the site starts the ranks (round 287). CPU only.
 NS_NODES="${NS_NODES:-1}"
 if [ "${NS_NODES}" -gt 1 ] && [ "${R2D2_DEVICE}" != cpu ]; then
   echo "FATAL: --nodes ${NS_NODES} is CPU only; a GPU search runs on one node" >&2
@@ -78,32 +78,12 @@ else
   OUTPUT_DIR="$(ns_claim_run_dir "${REPO_ROOT}/results/nested-sampling" r2d2-vlaa-)"
 fi
 [ "${NS_NODE_ROLE:-}" = pools ] || ns_warn_file_quota "${OUTPUT_DIR}" "${NS_NLIVE}" "${NS_NUM_REPEATS}" "${NS_MAX_NDEAD}"
-# On a cluster login node the search leaves here: the claimed directory and the
-# whole environment go to a Slurm job that runs this script again inside the
-# allocation, where the cores and memory below are the job's (docs/cluster.md).
-# shellcheck source=scripts/lib/slurm.sh
-. "${REPO_ROOT}/scripts/lib/slurm.sh"
-if ns_should_submit; then
-  export OUTPUT_DIR
-  if [ "${R2D2_DEVICE}" = cuda ]; then
-    NS_SLURM_GPUS=1
-  elif [ "${NS_MPI_PROCS:-0}" -ge 4 ]; then
-    # A sized CPU job spreads over both sockets, so the pool's per-socket
-    # copies switch on: +37% on sapphire (round 111), +26% on icelake (round 250).
-    export NS_SLURM_SOCKETS="${NS_SLURM_SOCKETS:-2}"
-  fi
-  # The job gets --mpi-procs CPUs; the root's rank goes on top, as below.
-  if [ "${R2D2_DEVICE}" = cpu ] && [ -n "${NS_MPI_PROCS:-}" ]; then
-    export NS_R2D2_ROOT_RANK_EXTRA="${NS_R2D2_ROOT_RANK_EXTRA:-1}"
-  fi
-  NS_SLURM_GPUS="${NS_SLURM_GPUS:-0}" ns_submit_run "${OUTPUT_DIR}" "${NS_R2D2_MB}" scripts/run-nested-sampling-r2d2.sh \
-    || { rmdir "${OUTPUT_DIR}" 2>/dev/null; exit 1; }
-  exit 0
-fi
-# Inside an allocation it did not submit (sintr), the run carries on in the
-# job's own environment rather than the login node's (slurm.sh).
+# Where the site has a scheduler the search leaves here: the claimed directory
+# and the run's settings go to a job that runs this script again inside its
+# allocation, where the cores and memory below are the job's. Anywhere else
+# it carries on (site_launch, scripts/lib/site.sh).
 export OUTPUT_DIR
-ns_enter_job_env "${OUTPUT_DIR}" scripts/run-nested-sampling-r2d2.sh
+site_launch "${OUTPUT_DIR}" r2d2 "${NS_R2D2_MB}" scripts/run-nested-sampling-r2d2.sh
 # Each launcher phase's end, then each rank phase's slowest and first rank
 # (polychord_r2d2.py), so `./ri bench` can split the time before the first
 # evaluation, which grew from ~10 s on one node to ~20 s on eight (round 341).
@@ -137,7 +117,7 @@ sys.exit(0 if cu.cuInit(0) == 0 and cu.cuDeviceGetCount(ctypes.byref(n)) == 0 an
          and cu.cuDriverGetVersion(ctypes.byref(v)) == 0 and v.value >= 1000 * int(need[1]) else 1)' 2>/dev/null \
     && ! "${APPTAINER}" exec --nv "${R2D2_SIF}" python3 -c \
       'import sys, torch; sys.exit(0 if torch.cuda.is_available() else 1)' 2>/dev/null; then
-    echo "FATAL: R2D2_DEVICE=cuda but no GPU is visible here - submit from a login node (it asks for one), or sintr -p ampere --gres=gpu:1" >&2
+    echo "FATAL: R2D2_DEVICE=cuda but no GPU is visible here (docs/cluster.md, \"R2D2 on a GPU\")" >&2
     rmdir "${OUTPUT_DIR}" 2>/dev/null || true
     exit 1
   fi
@@ -197,7 +177,7 @@ if [ -z "${NS_MPI_PROCS:-}" ]; then
   fi
   NS_MPI_PROCS="$(ns_budget_ranks "${NS_MPI_PROCS}" "${NS_R2D2_MB}" r2d2)"
 else
-  # A job a login node sized with --mpi-procs N has N CPUs, so N ranks would
+  # A job a site sized with --mpi-procs N has N CPUs, so N ranks would
   # leave the root's CPU idle (round 186); NS_R2D2_ROOT_RANK_EXTRA=0 keeps N.
   if [ "${NS_R2D2_ROOT_RANK_EXTRA:-0}" = 1 ] && [ "${R2D2_DEVICE}" = cpu ] \
     && [ "${NS_MPI_PROCS}" = "${HOST_CPUS}" ]; then
@@ -209,11 +189,7 @@ else
 fi
 # A multi-node search needs the nodes it asked for; the ranks above are per node.
 if [ "${NS_NODES}" -gt 1 ] && [ "${NS_NODE_ROLE:-}" != pools ]; then
-  if [ "${SLURM_JOB_NUM_NODES:-1}" -lt "${NS_NODES}" ]; then
-    echo "FATAL: --nodes ${NS_NODES} needs a Slurm allocation of ${NS_NODES} nodes; this one has ${SLURM_JOB_NUM_NODES:-1}" >&2
-    exit 1
-  fi
-  ns_node_hosts="$(ns_expand_hostlist "${SLURM_JOB_NODELIST}" "${NS_NODES}")"
+  ns_node_hosts="$(site_node_hosts "${NS_NODES}")" || exit 1
   # A worker slices inside the contour it was handed, which has risen by the
   # time it returns, so each dead point compresses less: a converged PolyChord
   # run costs about as many evaluations as one with ~0.4 x workers more live
@@ -266,8 +242,8 @@ if [ "${NS_NODES}" = 1 ]; then
   done
 else
   # A FIFO on Lustre is a pipe on each node by itself (round 287), so every
-  # node gets a directory of its own ranks' FIFOs, named after the host: srun
-  # deals the ranks out in blocks of NS_MPI_PROCS in nodelist order, and each
+  # node gets a directory of its own ranks' FIFOs, named after the host: the
+  # ranks are dealt out in blocks of NS_MPI_PROCS in nodelist order, and each
   # rank's wrapper below points it at its host's directory. The launcher makes
   # them all before anything starts; a node's pools serve only its own. The
   # scratch tmpfs has one name on every node, so one bind fits all ranks.
@@ -293,7 +269,7 @@ else
   # leaves it for the next launch in this job: its .held/ collided with
   # ./ri resume's identical eval names, ENOTEMPTY (round 297). No other
   # search can own it - ns_refuse_live_run guards OUTPUT_DIR.
-  NS_SCRATCH_DIR="/dev/shm/ri-ns-scratch-${SLURM_JOB_ID}-${OUTPUT_DIR##*/}"
+  NS_SCRATCH_DIR="/dev/shm/ri-ns-scratch-$(site_job_id)-${OUTPUT_DIR##*/}"
   rm -rf "${NS_SCRATCH_DIR}"
   mkdir -p "${NS_SCRATCH_DIR}"
   # The launcher starts no rank until every node says this is done: a pools
@@ -305,11 +281,8 @@ else
   # .node-<host>, so no node's reaper reads another's pid.
   if [ "${NS_NODE_ROLE:-}" != pools ]; then
     others="$(printf '%s\n' "${ns_node_hosts}" | grep -vx "${ns_host}" | paste -sd,)"
-    # A step's CPUs are what it asks for, so the pools ask for the node's
-    # share of the job; the job's own -c is dropped, as srun refuses two.
-    env -u SLURM_CPUS_PER_TASK -u SLURM_TRES_PER_TASK \
-      srun --overlap --export=ALL --nodes "$((NS_NODES - 1))" --ntasks-per-node 1 \
-      --cpus-per-task "${SLURM_JOB_CPUS_PER_NODE%%[(,]*}" --mem 0 --cpu-bind none --nodelist "${others}" \
+    site_on_nodes "${others}"
+    "${SITE_ON_NODES[@]}" \
       env NS_NODE_ROLE=pools NS_MPI_PROCS="${NS_MPI_PROCS}" NS_R2D2_ROOT_RANK_EXTRA=0 \
       R2D2_OMP_THREADS="${R2D2_OMP_THREADS}" R2D2_MAX_THREADS="${R2D2_MAX_THREADS}" \
       /bin/bash "${REPO_ROOT}/scripts/run-nested-sampling-r2d2.sh" \
@@ -467,7 +440,7 @@ ns_mark pools
 if [ "${NS_NODES}" -gt 1 ]; then
   OUTPUT_DIR="${OUTPUT_DIR_RUN}"
   if [ "${NS_NODE_ROLE:-}" = pools ]; then
-    # Held until the launcher's srun ends this step; the trap removes the pools.
+    # Held until the launcher ends this step; the trap removes the pools.
     # Before a retry the launcher asks, through a file, for this node's workers
     # to be reset, as its own are (sidecar_reset_workers).
     while sleep 1; do
@@ -556,19 +529,13 @@ if [ "${NS_NODES}" = 1 ]; then
     -np "${NS_MPI_PROCS}"
   )
 else
-  # Across nodes the ranks are a Slurm step, wired up by PMIx: the image's
+  # Across nodes the site starts the ranks (site_rank_launcher): the image's
   # Open MPI cannot start ranks on another node itself (round 287). Each one
   # makes its node's scratch and finds its node's FIFOs (above) by host name.
+  site_rank_launcher "$(printf '%s\n' "${ns_node_hosts}" | paste -sd,)" "${NS_MPI_PROCS}"
   # shellcheck disable=SC2016  # for the rank's own sh
   RUN_COMMAND+=(
-    # Each rank is its own container, so Open MPI's single-copy (CMA) cannot
-    # cross between them, and the image's PMIx locks its shared store in a
-    # way the host's Slurm PMIx refuses; both are switched to what works.
-    env -u SLURM_CPUS_PER_TASK -u SLURM_TRES_PER_TASK
-    OMPI_MCA_btl_vader_single_copy_mechanism=none PMIX_MCA_gds=hash
-    srun --overlap --export=ALL --mpi=pmix --kill-on-bad-exit=1
-    --nodelist "$(printf '%s\n' "${ns_node_hosts}" | paste -sd,)" --nodes "${NS_NODES}"
-    --ntasks-per-node "${NS_MPI_PROCS}" --overcommit --mem 0 --cpu-bind none
+    "${SITE_RANK_LAUNCHER[@]}"
     # And appends its records to its node's own pack (round 290).
     /bin/sh -c 'h="$(hostname -s)"; mkdir -p "$NS_SCRATCH_DIR"
       export NS_SIMULATE_FIFO_DIR="$1/$h" NS_R2D2_FIFO_DIR="$2/$h" NS_RECORD_PACK="records.$h.jsonl"

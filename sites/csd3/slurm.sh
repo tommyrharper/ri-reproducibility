@@ -1,18 +1,19 @@
 # shellcheck shell=bash  # sourced, so no shebang
-# On a cluster login node a run submits itself as a Slurm job.
+# On a login node a run submits itself as a Slurm job.
 #
-# The run scripts call ns_should_submit after claiming their run directory and
-# before sizing anything: inside an allocation (sintr, a batch script) and on a
-# host with no Slurm they carry on in place; on a login node they hand the
-# same command to sbatch and leave. The job runs the script again with the
-# run's settings (NS_*, R2D2_*, OUTPUT_DIR, ...; scripts/lib/job-env.sh), so it
+# The run scripts reach this through site_launch (hooks.sh) after claiming
+# their run directory and before sizing anything: inside an allocation (sintr,
+# a batch script) they carry on in place; on a login node they hand the same
+# command to sbatch and leave. The job runs the script again with the
+# run's settings (NS_*, R2D2_*, OUTPUT_DIR, ...; sites/csd3/job-env.sh), so it
 # resolves the same settings the login node would have, against the
 # allocation's cores and memory - and with nothing else of the login node's
 # environment, which on CSD3 reaches into /home.
 #
 # Account, partition and time limit are sbatch's own SBATCH_* input variables
-# (`./ri search --account X` sets SBATCH_ACCOUNT); the two that have a sane
-# default get one here. The time defaults to 12 hours, the SL3 cap, because a
+# (`./ri search --account X` sets SBATCH_ACCOUNT, through site_submit); the two
+# that have a sane default get one from site.toml. The time defaults to 12
+# hours, the SL3 cap, because a
 # limit above the caller's service level is refused outright by sbatch and
 # SL1/SL2 can ask for their 36 hours; a run resumes across jobs either way.
 # There is no default account: `mybalance` lists yours.
@@ -35,7 +36,7 @@ ns_should_submit() {
 # partition instead, with the 32 cores per GPU CSD3 allows there: a GPU job is
 # charged in GPU hours, so the cores and their 8000MB each cost nothing extra.
 # The job starts from an empty environment (`--export=NIL`) in
-# scripts/lib/job-env.sh, which builds its own and sources the caller's run
+# sites/csd3/job-env.sh, which builds its own and sources the caller's run
 # settings from `.job-settings.env` in the run directory, so a run script
 # exports OUTPUT_DIR before calling; bench.py submits itself the same way with
 # a directory of its own. sbatch still reads SBATCH_* from this shell. Paths
@@ -54,16 +55,16 @@ ns_submit_run() {
   phys="$(cd "${repo}" 2>/dev/null && pwd -P)" && repo="${phys}"
   phys="$(cd "${run_dir}" 2>/dev/null && pwd -P)" && run_dir="${phys}"
   settings="${run_dir}/.job-settings.env"
-  # shellcheck source=scripts/lib/job-env.sh
+  # shellcheck source=sites/csd3/job-env.sh
   . "$(dirname "${BASH_SOURCE[0]}")/job-env.sh"
   ns_write_job_settings "${settings}" || return
-  printf -v cmd '%q ' /bin/bash "${repo}/scripts/lib/job-env.sh" "${settings}" "$@"
+  printf -v cmd '%q ' /bin/bash "${repo}/sites/csd3/job-env.sh" "${settings}" "$@"
   if [ "${NS_NODES:-1}" -gt 1 ]; then
     # A multi-node search takes whole nodes; its ranks are per node.
     size=(--ntasks-per-node 1 --exclusive)
   elif [ "${NS_SLURM_GPUS:-0}" -gt 0 ]; then
     size=(--ntasks 1 --gres "gpu:${NS_SLURM_GPUS}" --cpus-per-task "$((32 * NS_SLURM_GPUS))")
-    export SBATCH_PARTITION="${SBATCH_PARTITION:-ampere}"
+    export SBATCH_PARTITION="${SBATCH_PARTITION:-${NS_SLURM_GPU_PARTITION}}"
   elif [ -n "${NS_MPI_PROCS:-}" ]; then
     case "${memory}" in *+*) shared="${memory%%+*}" memory="${memory#*+}" ;; esac
     if [ "${sockets}" -gt 1 ]; then
@@ -78,13 +79,13 @@ ns_submit_run() {
     # core's default memory, i.e. the node.
     size=(--ntasks 1 --exclusive)
   fi
-  export SBATCH_PARTITION="${SBATCH_PARTITION:-icelake}"
+  export SBATCH_PARTITION="${SBATCH_PARTITION:-${NS_SLURM_PARTITION}}"
   # CSD3's `intr` QoS starts at once but caps a job at one hour, and sbatch
   # refuses the 12-hour default under it rather than trimming it.
   if [ "${SBATCH_QOS:-}" = intr ]; then
-    export SBATCH_TIMELIMIT="${SBATCH_TIMELIMIT:-01:00:00}"
+    export SBATCH_TIMELIMIT="${SBATCH_TIMELIMIT:-${NS_SLURM_INTR_TIME}}"
   else
-    export SBATCH_TIMELIMIT="${SBATCH_TIMELIMIT:-12:00:00}"
+    export SBATCH_TIMELIMIT="${SBATCH_TIMELIMIT:-${NS_SLURM_TIME}}"
   fi
   echo "Submitting ${run_dir##*/} to Slurm (${SBATCH_PARTITION}, ${SBATCH_TIMELIMIT}," \
     "${SBATCH_QOS:+qos ${SBATCH_QOS}, }${SBATCH_ACCOUNT:-default account}); squeue -u ${USER:-$(id -un)} tracks it."
@@ -95,7 +96,7 @@ ns_submit_run() {
     --output "${run_dir}/slurm-%j.out" \
     --nodes "${NS_NODES:-1}" "${size[@]}" \
     --wrap "exec ${cmd}" || return
-  # The readers' shared squeue cache (scripts/slurm_queue.py) predates this job;
+  # The readers' shared squeue cache (sites/csd3/queue.py) predates this job;
   # dropped so `./ri runs` lists it as queued straight away.
   rm -f "${XDG_CACHE_HOME:-${HOME}/.cache}/ri/squeue-${USER:-$(id -un)}.txt"
 }
@@ -114,12 +115,12 @@ ns_enter_job_env() {
   [ -n "${SLURM_JOB_ID:-}" ] && [ -z "${RI_JOB_ENV:-}" ] && [ "${NS_JOB_ENV:-1}" = 1 ] || return 0
   phys="$(cd "${repo}" 2>/dev/null && pwd -P)" && repo="${phys}"
   phys="$(cd "${run_dir}" 2>/dev/null && pwd -P)" && run_dir="${phys}"
-  # shellcheck source=scripts/lib/job-env.sh
+  # shellcheck source=sites/csd3/job-env.sh
   . "$(dirname "${BASH_SOURCE[0]}")/job-env.sh"
   ns_write_job_settings "${run_dir}/.job-settings.env" || return
-  echo "Inside Slurm job ${SLURM_JOB_ID}: carrying on in the job's own environment (scripts/lib/job-env.sh; NS_JOB_ENV=0 to skip)."
+  echo "Inside Slurm job ${SLURM_JOB_ID}: carrying on in the job's own environment (sites/csd3/job-env.sh; NS_JOB_ENV=0 to skip)."
   cd "${repo}" || return
-  exec /bin/bash "${repo}/scripts/lib/job-env.sh" "${run_dir}/.job-settings.env" "$@"
+  exec /bin/bash "${repo}/sites/csd3/job-env.sh" "${run_dir}/.job-settings.env" "$@"
 }
 
 # ns_expand_hostlist <list> [<count>]: one host per line from a Slurm hostlist
@@ -147,7 +148,7 @@ ns_expand_hostlist() {
   done
 }
 
-# `bash scripts/lib/slurm.sh --self-check`: when a run submits, and what it
+# `bash sites/csd3/slurm.sh --self-check`: when a run submits, and what it
 # submits, against a fake sbatch that records its arguments and environment.
 if [ "${BASH_SOURCE[0]}" = "$0" ] && [ "${1:-}" = "--self-check" ]; then
   set -euo pipefail
@@ -164,6 +165,8 @@ if [ "${BASH_SOURCE[0]}" = "$0" ] && [ "${1:-}" = "--self-check" ]; then
   REPO_ROOT="${_dir}/repo"
   mkdir -p "${REPO_ROOT}"
   unset SLURM_JOB_ID NS_SBATCH NS_MPI_PROCS NS_SLURM_SOCKETS SBATCH_PARTITION SBATCH_TIMELIMIT SBATCH_QOS
+  # site.toml's, which a run gets through defaults.sh.
+  NS_SLURM_PARTITION=icelake NS_SLURM_GPU_PARTITION=ampere NS_SLURM_TIME=12:00:00 NS_SLURM_INTR_TIME=01:00:00
 
   # A PATH of only the fake: the real cluster has sbatch on its own PATH.
   PATH="${_dir}/none" ns_should_submit && { echo "FAIL: no sbatch on PATH, so the run must stay in place"; exit 1; }
@@ -185,7 +188,7 @@ if [ "${BASH_SOURCE[0]}" = "$0" ] && [ "${1:-}" = "--self-check" ]; then
   _args="$(tr '\n' ' ' <"${_dir}/args")"
   for _want in "--export=NIL" "--job-name wsclean-vlaa-20260101T000000Z" "--chdir ${REPO_ROOT}" \
                "--output ${_run}/slurm-%j.out" "--nodes 1 --ntasks 1 --exclusive --wrap" \
-               "--wrap exec /bin/bash ${REPO_ROOT}/scripts/lib/job-env.sh ${_run}/.job-settings.env scripts/run-nested-sampling.sh"; do
+               "--wrap exec /bin/bash ${REPO_ROOT}/sites/csd3/job-env.sh ${_run}/.job-settings.env scripts/run-nested-sampling.sh"; do
     case "${_args}" in
       *"${_want}"*) ;;
       *) echo "FAIL: sbatch was not given '${_want}': ${_args}"; exit 1 ;;
@@ -206,7 +209,7 @@ if [ "${BASH_SOURCE[0]}" = "$0" ] && [ "${1:-}" = "--self-check" ]; then
     ns_submit_run "${_run}" 8000+600 scripts/run-nested-sampling-r2d2.sh >/dev/null
   _args="$(tr '\n' ' ' <"${_dir}/args")"
   case "${_args}" in
-    *"--nodes 1 --ntasks 1 --cpus-per-task 4 --mem 14496 --wrap exec /bin/bash ${REPO_ROOT}/scripts/lib/job-env.sh ${_run}/.job-settings.env scripts/run-nested-sampling-r2d2.sh"*) ;;
+    *"--nodes 1 --ntasks 1 --cpus-per-task 4 --mem 14496 --wrap exec /bin/bash ${REPO_ROOT}/sites/csd3/job-env.sh ${_run}/.job-settings.env scripts/run-nested-sampling-r2d2.sh"*) ;;
     *) echo "FAIL: NS_MPI_PROCS must size the job, got: ${_args}"; exit 1 ;;
   esac
   case "${_args}" in
@@ -237,8 +240,8 @@ if [ "${BASH_SOURCE[0]}" = "$0" ] && [ "${1:-}" = "--self-check" ]; then
 
   # Inside an allocation it did not submit, a run re-execs itself under
   # job-env.sh once; anywhere else it carries on.
-  mkdir -p "${REPO_ROOT}/scripts/lib"
-  printf '#!/bin/sh\nprintf "%%s\\n" "$@" >"%s/entered"\n' "${_dir}" >"${REPO_ROOT}/scripts/lib/job-env.sh"
+  mkdir -p "${REPO_ROOT}/sites/csd3"
+  printf '#!/bin/sh\nprintf "%%s\\n" "$@" >"%s/entered"\n' "${_dir}" >"${REPO_ROOT}/sites/csd3/job-env.sh"
   ( unset SLURM_JOB_ID; ns_enter_job_env "${_run}" scripts/run-nested-sampling.sh; echo stayed ) | grep -qx stayed \
     || { echo "FAIL: outside an allocation a run must carry on in place"; exit 1; }
   ( SLURM_JOB_ID=5 RI_JOB_ENV=1 ns_enter_job_env "${_run}" x; echo stayed ) | grep -qx stayed \

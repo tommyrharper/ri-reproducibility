@@ -31,21 +31,12 @@ else
   OUTPUT_DIR="$(ns_claim_run_dir "${REPO_ROOT}/results/nested-sampling" wsclean-vlaa-)"
 fi
 ns_warn_file_quota "${OUTPUT_DIR}" "${NS_NLIVE}" "${NS_NUM_REPEATS}" "${NS_MAX_NDEAD}"
-# On a cluster login node the search leaves here: the claimed directory and the
-# whole environment go to a Slurm job that runs this script again inside the
-# allocation, where the cores and memory below are the job's (docs/cluster.md).
-# shellcheck source=scripts/lib/slurm.sh
-. "${REPO_ROOT}/scripts/lib/slurm.sh"
-if ns_should_submit; then
-  export OUTPUT_DIR
-  ns_submit_run "${OUTPUT_DIR}" "${NS_WSCLEAN_MB_PER_RANK}" scripts/run-nested-sampling.sh \
-    || { rmdir "${OUTPUT_DIR}" 2>/dev/null; exit 1; }
-  exit 0
-fi
-# Inside an allocation it did not submit (sintr), the run carries on in the
-# job's own environment rather than the login node's (slurm.sh).
+# Where the site has a scheduler the search leaves here: the claimed directory
+# and the run's settings go to a job that runs this script again inside its
+# allocation, where the cores and memory below are the job's. Anywhere else
+# it carries on (site_launch, scripts/lib/site.sh).
 export OUTPUT_DIR
-ns_enter_job_env "${OUTPUT_DIR}" scripts/run-nested-sampling.sh
+site_launch "${OUTPUT_DIR}" wsclean "${NS_WSCLEAN_MB_PER_RANK}" scripts/run-nested-sampling.sh
 ns_use_patched_wsclean_sif "${HOST_CPUS}"
 if [ -z "${NS_MPI_PROCS:-}" ]; then
   if [ "${NS_NLIVE}" -lt "${HOST_CPUS}" ]; then
