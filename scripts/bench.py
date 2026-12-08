@@ -104,9 +104,17 @@ def machine_id() -> str:
                 break
     # Cluster nodes boot one image and share its machine-id, so there the
     # machine is the node class: CSD3's icelake and ampere rows must not pool.
-    if raw and os.environ.get("SLURM_JOB_ID"):
+    if raw and site_hook("site_job_id")[1]:
         raw += "|" + cpu_model()
     return hashlib.sha256((raw or platform.node()).encode()).hexdigest()[:8]
+
+
+def site_hook(name: str, *args: str) -> tuple[int, str]:
+    """A shell hook of this machine's site: (exit status, stdout)."""
+    sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
+    import sites
+
+    return sites.hook(name, *args)
 
 
 def cpu_model() -> str:
@@ -354,11 +362,10 @@ def do_run(args: argparse.Namespace) -> int:
 
     On a cluster login node the whole benchmark is one Slurm job instead: the
     warm-up and every repeat have to meet the same node, and an interleave is
-    only an interleave if its arms share a machine. Inside the job (SLURM_JOB_ID
-    is set) the searches run in place, one after the other.
+    only an interleave if its arms share a machine. Inside the job the
+    searches run in place, one after the other.
     """
-    if (not os.environ.get("SLURM_JOB_ID") and os.environ.get("NS_SBATCH", "1") == "1"
-            and shutil.which("sbatch")):
+    if site_hook("site_submits")[0] == 0:
         return submit(args)
     env = {**os.environ, **preset_settings(args.preset, args.imager)}
     if args.allow_oversubscription:
@@ -402,9 +409,9 @@ def do_run(args: argparse.Namespace) -> int:
 
 
 def submit(args: argparse.Namespace) -> int:
-    """Hand this same command to sbatch through slurm.sh, sized like a search.
+    """Hand this same command to the site's scheduler, sized like a search.
 
-    The job is named bench-<imager>-<stamp> and keeps its Slurm log under
+    The job is named bench-<imager>-<stamp> and keeps its log under
     results/bench/; the searches it runs claim their own directories under
     results/nested-sampling as usual. `./ri bench run` sets NS_MPI_PROCS
     only per search, so the job takes a whole node unless --mpi-procs asks for
@@ -416,9 +423,9 @@ def submit(args: argparse.Namespace) -> int:
     env = {**os.environ, "REPO_ROOT": str(REPO_ROOT)}
     if args.mpi_procs is not None:
         env["NS_MPI_PROCS"] = str(args.mpi_procs)
-    script = (". scripts/lib/defaults.sh; . scripts/lib/rank-budget.sh; . scripts/lib/slurm.sh; "
+    script = (". scripts/lib/defaults.sh; . scripts/lib/rank-budget.sh; "
               'mb="${NS_WSCLEAN_MB_PER_RANK}"; [ "$1" = r2d2 ] && mb="${NS_R2D2_MB}"; '
-              'ns_submit_run "$2" "${mb}" "${@:3}"')
+              'site_submit "$2" bench "${mb}" "${@:3}"')
     returncode = subprocess.run(
         ["bash", "-c", script, "bench", args.imager, str(job_dir),
          "uv", "run", "scripts/bench.py", *sys.argv[1:]],
@@ -655,15 +662,15 @@ def self_check() -> None:
 
     assert machine_id() == machine_id(), "machine id must be stable"
     assert len(machine_id()) == 8, machine_id()
-    saved = os.environ.pop("SLURM_JOB_ID", None)
+    global site_hook
+    real_hook = site_hook
     try:
+        site_hook = lambda *a: (0, "")  # noqa: E731
         outside = machine_id()
-        os.environ["SLURM_JOB_ID"] = "1"
-        assert machine_id() != outside or not cpu_model(), "a Slurm node's id must carry its CPU model"
+        site_hook = lambda *a: (0, "1")  # noqa: E731
+        assert machine_id() != outside or not cpu_model(), "a job node's id must carry its CPU model"
     finally:
-        os.environ.pop("SLURM_JOB_ID", None)
-        if saved is not None:
-            os.environ["SLURM_JOB_ID"] = saved
+        site_hook = real_hook
 
     median, error = stat([10.0, 12.0])
     assert median == 11.0 and abs(error - 0.657) < 1e-3, (median, error)

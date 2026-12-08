@@ -81,10 +81,12 @@ site_node_hosts() {
 # site_on_nodes <hosts,comma,separated>
 # Fills SITE_ON_NODES with the prefix that runs the command after it once on
 # each host, with that node's CPUs.
+# shellcheck disable=SC2034  # read by the caller
 site_on_nodes() { SITE_ON_NODES=(); return 1; }
 
 # site_rank_launcher <hosts,comma,separated> <ranks per node>
 # Fills SITE_RANK_LAUNCHER with the prefix that starts the MPI ranks on them.
+# shellcheck disable=SC2034  # read by the caller
 site_rank_launcher() { SITE_RANK_LAUNCHER=(); return 1; }
 
 if [ -f "${REPO_ROOT}/sites/${RI_SITE}/hooks.sh" ]; then

@@ -116,18 +116,16 @@ def process_table() -> list[dict[str, object]]:
     return _parse_ps_rows(out.splitlines())
 
 
-def slurm_jobs() -> dict[str, str]:
-    """Run name -> job state for this user's queued and running jobs.
+def queued_jobs() -> dict[str, str]:
+    """Run name -> job state for the jobs this site's scheduler holds.
 
-    slurm.sh names a job after its run directory, and on a login node the
-    job's processes are on a compute node this host cannot see. Asked through
-    slurm_queue.py's shared two-minute cache: `./ri tui` runs this every few
-    seconds, and the cluster asks for no more than one squeue per two minutes.
+    A site that submits names a job after its run directory, and the job's
+    processes are on a node this host cannot see (scripts/lib/sites.py).
     """
-    sys.path.insert(0, str(Path(__file__).resolve().parent))
-    from slurm_queue import slurm_jobs as cached_slurm_jobs
+    sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
+    from sites import queued_jobs as site_queued_jobs
 
-    return cached_slurm_jobs()
+    return site_queued_jobs()
 
 
 def meminfo_mb(key: str) -> int | None:
@@ -849,7 +847,7 @@ def describe(run_dir: Path, processes: list[dict[str, object]],
     ranks = [p for p in owned if RANK_COMMAND.match(str(p["args"]))]
     watched = supervised(owned, processes)
     effective_busy = dict(busy or {})
-    job = (slurm_jobs() if jobs is None else jobs).get(run_dir.resolve().name)
+    job = (queued_jobs() if jobs is None else jobs).get(run_dir.resolve().name)
     spinning = spinning_ranks(ranks, effective_busy)
     # RSS, so shared pages are counted once per process holding them. The
     # imager workers are separate containers with separate model copies, so on
@@ -1611,7 +1609,7 @@ def live_run_directories(processes: list[dict[str, object]],
             if match and Path(match.group(1)).is_dir()}
     # ponytail: a job's run is looked for under results/ only; a named
     # --output-dir elsewhere is not listed until it has ranks here.
-    live.update(NESTED_SAMPLING_DIR / name for name in (slurm_jobs() if jobs is None else jobs)
+    live.update(NESTED_SAMPLING_DIR / name for name in (queued_jobs() if jobs is None else jobs)
                 if (NESTED_SAMPLING_DIR / name).is_dir())
     return sorted(live, key=started_at, reverse=True)
 
@@ -1692,7 +1690,7 @@ def main(argv: list[str] | None = None) -> int:
 
 def report_once(args: argparse.Namespace) -> int:
     processes = process_table()
-    jobs = slurm_jobs()
+    jobs = queued_jobs()
     if args.all:
         directories = run_directories()
     elif args.run:
@@ -1738,12 +1736,12 @@ def self_check() -> None:
         return sink.getvalue()
 
     global NESTED_SAMPLING_DIR, process_table, cpu_busy_fractions, meminfo_mb, \
-        pressure, use_color, slurm_jobs
+        pressure, use_color, queued_jobs
     saved = NESTED_SAMPLING_DIR
     now = time.time()
     # No Slurm job anywhere unless a block below says otherwise: the real one
-    # would ask the squeue of whatever host runs this suite.
-    slurm_jobs = lambda: {}  # noqa: E731
+    # would ask the scheduler of whatever host runs this suite.
+    queued_jobs = lambda: {}  # noqa: E731
 
     def write_eval(run: Path, index: int, mtime: float, objective: float = 0.008,
                    wedges: int = 0, wall_seconds: float | None = None,
@@ -2621,26 +2619,26 @@ def self_check() -> None:
             assert dead_start["status"] == "stopped", dead_start
             assert any("./ri resume" in w for w in dead_start["warnings"]), dead_start
             # On a login node the job is on a compute node whose processes
-            # this host cannot see, so squeue is what says the run is going,
+            # this host cannot see, so the queue is what says the run is going,
             # and what it has written to the shared filesystem says how well.
             try:
-                slurm_jobs = lambda: {live.name: "RUNNING"}  # noqa: E731
+                queued_jobs = lambda: {live.name: "RUNNING"}  # noqa: E731
                 remote = describe(live, [], 5.0)
                 assert remote["status"] == "stalled", remote
                 assert not any("./ri resume" in w for w in remote["warnings"]), remote
                 assert describe(live, [], 1e9)["status"] == "healthy"
                 assert default_directories([]) == [live]
-                slurm_jobs = lambda: {live.name: "PENDING"}  # noqa: E731
+                queued_jobs = lambda: {live.name: "PENDING"}  # noqa: E731
                 queued = describe(live, [], 5.0)
                 assert queued["status"] == "queued", queued
                 assert queued["warnings"] == [], queued
                 assert io_capture(queued).splitlines()[0].endswith("  QUEUED"), queued
-                slurm_jobs = lambda: {fresh.name: "RUNNING"}  # noqa: E731
+                queued_jobs = lambda: {fresh.name: "RUNNING"}  # noqa: E731
                 assert describe(fresh, [], 5.0)["status"] == "starting"
                 # The job asking is the run itself, never a sign it is queued.
                 assert describe(live, [], 5.0)["status"] == "stopped"
             finally:
-                slurm_jobs = lambda: {}  # noqa: E731
+                queued_jobs = lambda: {}  # noqa: E731
             shutil.rmtree(fresh)
             # A stalled run's count can still move; a stopped one's cannot, so
             # only the first may say where it will move to.

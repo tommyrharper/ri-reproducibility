@@ -27,13 +27,13 @@ jobs:
       # their self-check assertions were written `! cmd` - a form bash exempts
       # from errexit, so they could never fail. SC2251 is what caught that.
       - name: Lint shell scripts
-        run: shellcheck -x scripts/*.sh scripts/lib/*.sh
+        run: shellcheck -x scripts/*.sh scripts/lib/*.sh sites/*/*.sh
 
       - name: Check shell syntax
-        run: bash -n scripts/*.sh scripts/lib/*.sh
+        run: bash -n scripts/*.sh scripts/lib/*.sh sites/*/*.sh
 
       - name: Check Python syntax
-        run: python3 -m compileall -q scripts config
+        run: python3 -m compileall -q scripts config sites
 
       # The TUI is the only compiled thing here that needs no Docker, so it is
       # checked where the rest of the no-Docker work is. `go vet` catches the
@@ -66,8 +66,11 @@ jobs:
           bash scripts/lib/rank-budget.sh --self-check
           bash scripts/lib/start-sidecars.sh --self-check
           bash scripts/lib/run-config.sh --self-check
-          bash scripts/lib/slurm.sh --self-check
-          bash scripts/lib/job-env.sh --self-check
+          bash sites/csd3/slurm.sh --self-check
+          bash sites/csd3/job-env.sh --self-check
+          bash sites/csd3/test-hooks.sh
+          scripts/lint-seam.sh
+          uv run --no-project python3 scripts/lib/sites.py --self-check
           bash scripts/resume-nested-sampling-run.sh --self-check
           bash scripts/lib/progress-bar.sh
           uv run --no-project python3 scripts/nested-sampling-runs.py
@@ -97,7 +100,7 @@ jobs:
         run: uv run --no-project python3 scripts/profile-nested-sampling-run.py --self-check
 
       - name: Check the shared squeue cache
-        run: uv run --no-project python3 scripts/slurm_queue.py --self-check
+        run: uv run --no-project python3 sites/csd3/queue.py --self-check
 
       - name: Check the benchmark ledger
         run: uv run --no-project python3 scripts/bench.py --self-check

@@ -29,19 +29,18 @@ def running_run_dirs(ps_output: str | None = None) -> set[str]:
             return set()
     running = {match.group(1).rstrip("/") for line in ps_output.splitlines()
                if (match := RUN_COMMAND.search(line))}
-    running.update(str((NESTED_SAMPLING_DIR / name).resolve()) for name in slurm_job_names()
+    running.update(str((NESTED_SAMPLING_DIR / name).resolve()) for name in queued_job_names()
                    if (NESTED_SAMPLING_DIR / name).is_dir())
     return running
 
 
-def slurm_job_names() -> set[str]:
-    """This user's queued and running jobs, which slurm.sh names after their run
-    directories: on a login node the ranks are on a compute node ps cannot see.
-    Shares slurm_queue.py's two-minute squeue cache with `./ri health`."""
-    sys.path.insert(0, str(Path(__file__).resolve().parent))
-    from slurm_queue import slurm_jobs
+def queued_job_names() -> set[str]:
+    """The runs this site's scheduler holds a job for: their ranks are on a
+    node ps cannot see (scripts/lib/sites.py)."""
+    sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
+    from sites import queued_jobs
 
-    return set(slurm_jobs())
+    return set(queued_jobs())
 
 
 def read_run_env(run_dir: Path) -> dict[str, str]:
@@ -376,10 +375,10 @@ def self_check() -> None:
     import shutil
     import tempfile
 
-    global NESTED_SAMPLING_DIR, running_run_dirs, slurm_job_names
+    global NESTED_SAMPLING_DIR, running_run_dirs, queued_job_names
     saved = NESTED_SAMPLING_DIR
-    # Never the squeue of whatever host runs this suite.
-    slurm_job_names = lambda: set()  # noqa: E731
+    # Never the scheduler of whatever host runs this suite.
+    queued_job_names = lambda: set()  # noqa: E731
     try:
         with tempfile.TemporaryDirectory() as tmp:
             NESTED_SAMPLING_DIR = Path(tmp)

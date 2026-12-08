@@ -48,7 +48,7 @@ if [ "${1:-}" = "--self-check" ]; then
   # No SIFs there, so the run script the resume execs into stops at its
   # image check rather than starting a search - whether or not this host
   # has apptainer.
-  export SIF_DIR="${TMP}/no-images" APPTAINER=/bin/true
+  export SIF_DIR="${TMP}/no-images" APPTAINER=/bin/true NS_IMAGES_FROM_DOCKER=0
   export NS_RANK_BUDGET_DIR="${TMP}/budget"
 
   OUT="$(NS_AVAILABLE_MB=4900 bash "$0" "${SHORT_RUN}" 2>&1 || true)"

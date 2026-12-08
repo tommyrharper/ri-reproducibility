@@ -4,6 +4,7 @@
 import argparse
 import importlib.machinery
 import importlib.util
+import os
 import subprocess
 import sys
 import tempfile
@@ -39,13 +40,16 @@ def plan(*argv):
 with tempfile.TemporaryDirectory() as _fake_bin:
     (Path(_fake_bin) / "sbatch").write_text("#!/bin/sh\n")
     (Path(_fake_bin) / "sbatch").chmod(0o755)
+    _path = f"{_fake_bin}:{os.environ['PATH']}"
+    _base = {k: v for k, v in os.environ.items() if k not in ("SLURM_JOB_ID", "NS_SBATCH")}
     check(
-        "a search submits to Slurm only outside a job, with sbatch, unless NS_SBATCH=0",
-        [False, True, False, False],
-        [ri.submits_to_slurm({"PATH": str(Path(_fake_bin) / "none")}),
-         ri.submits_to_slurm({"PATH": _fake_bin}),
-         ri.submits_to_slurm({"PATH": _fake_bin, "SLURM_JOB_ID": "1"}),
-         ri.submits_to_slurm({"PATH": _fake_bin, "NS_SBATCH": "0"})],
+        "a search leaves as a job only where the site submits: CSD3 outside a job, unless NS_SBATCH=0",
+        [False, False, True, False, False],
+        [ri.site_submits({**_base, "RI_SITE": "local", "PATH": _path}),
+         ri.site_submits({**_base, "RI_SITE": "csd3"}),
+         ri.site_submits({**_base, "RI_SITE": "csd3", "PATH": _path}),
+         ri.site_submits({**_base, "RI_SITE": "csd3", "PATH": _path, "SLURM_JOB_ID": "1"}),
+         ri.site_submits({**_base, "RI_SITE": "csd3", "PATH": _path, "NS_SBATCH": "0"})],
     )
 
 check(
@@ -292,9 +296,9 @@ check(
 )
 
 check(
-    "search and resume --account/--partition/--time/--qos become sbatch's own variables",
-    ({"SBATCH_ACCOUNT": "PROJ-CPU", "SBATCH_PARTITION": "sapphire", "SBATCH_TIMELIMIT": "12:00:00",
-      "SBATCH_QOS": "intr"},) * 2,
+    "search and resume --account/--partition/--time/--qos reach the site's submit hook",
+    ({"RI_JOB_ACCOUNT": "PROJ-CPU", "RI_JOB_PARTITION": "sapphire", "RI_JOB_TIME": "12:00:00",
+      "RI_JOB_QOS": "intr"},) * 2,
     (plan("search", "r2d2", "--account", "PROJ-CPU", "--partition", "sapphire",
           "--time", "12:00:00", "--qos", "intr")[0],
      plan("resume", "r2d2-vlaa-20260827T101500Z", "--account", "PROJ-CPU",
@@ -376,6 +380,14 @@ check(
      [["scripts/patch-wsclean-sif.sh"]], [["scripts/patch-wsclean-sif.sh", "/x.sif"]]),
     (plan("images", "export")[1], plan("images", "import", "/x")[1],
      plan("images", "patch-wsclean")[1], plan("images", "patch-wsclean", "/x.sif")[1]),
+)
+
+check(
+    "images sif/push and site dispatch",
+    ([["scripts/images.sh", "sif", "r2d2", "wsclean"]], [["scripts/images.sh", "push", "csd3"]],
+     ["scripts/lib/sites.py", "--show", "--json"]),
+    (plan("images", "sif", "r2d2", "wsclean")[1], plan("images", "push", "csd3")[1],
+     plan("site", "--json")[1][0][-3:]),
 )
 
 check(

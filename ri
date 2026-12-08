@@ -53,24 +53,21 @@ SEARCH_ENV = (
     ("output_dir", "OUTPUT_DIR"),
 )
 
-# Slurm flags, on search and resume: sbatch reads these variables itself, so
-# they reach the job with no plumbing in between (docs/cluster.md).
-SLURM_ENV = (
-    ("account", "SBATCH_ACCOUNT"),
-    ("partition", "SBATCH_PARTITION"),
-    ("time", "SBATCH_TIMELIMIT"),
-    ("qos", "SBATCH_QOS"),
+# Scheduler flags, on search and resume: the site's submit hook reads them
+# (sites/CONTRACT.md), and a site with no scheduler ignores them.
+JOB_ENV = (
+    ("account", "RI_JOB_ACCOUNT"),
+    ("partition", "RI_JOB_PARTITION"),
+    ("time", "RI_JOB_TIME"),
+    ("qos", "RI_JOB_QOS"),
 )
 
 
-def submits_to_slurm(env):
-    """Whether a search started with `env` leaves as a Slurm job at once.
-
-    The same test as ns_should_submit in scripts/lib/slurm.sh: a login node
-    with sbatch, outside an allocation, and not told NS_SBATCH=0.
-    """
-    return (not env.get("SLURM_JOB_ID") and env.get("NS_SBATCH", "1") == "1"
-            and shutil.which("sbatch", path=env.get("PATH")) is not None)
+def site_submits(env):
+    """Whether a search started with `env` leaves as a scheduler job at once:
+    the site's own answer (site_submits, scripts/lib/site.sh)."""
+    return subprocess.run(["bash", "-c", ". scripts/lib/site.sh && site_submits"],
+                          cwd=REPO_ROOT, env=env, check=False).returncode == 0
 
 
 def env_from(args, pairs):
@@ -103,8 +100,12 @@ def do_build(args):
 
 def do_images(args):
     script = "scripts/patch-wsclean-sif.sh" if args.action == "patch-wsclean" else "scripts/images.sh"
-    return {}, [[script, *([] if script != "scripts/images.sh" else [args.action]),
-                 *([args.dir] if args.dir else [])]]
+    return {}, [[script, *([] if script != "scripts/images.sh" else [args.action]), *args.dir]]
+
+
+def do_site(args):
+    return {}, [["uv", "run", "--no-project", "--python", ">=3.11", "python",
+                 "scripts/lib/sites.py", "--show", *(["--json"] if args.json else [])]]
 
 
 def do_smoke(args):
@@ -124,7 +125,7 @@ def do_shell(args):
 
 
 def do_search(args):
-    env = env_from(args, SEARCH_ENV + SLURM_ENV)
+    env = env_from(args, SEARCH_ENV + JOB_ENV)
     if args.enable_param:
         env["NS_ENABLE_PARAMS"] = ",".join(args.enable_param)
     if args.disable_param:
@@ -224,7 +225,7 @@ def do_tui(args):
 
 
 def do_resume(args):
-    return env_from(args, SLURM_ENV), [["scripts/resume-nested-sampling-run.sh", args.run]]
+    return env_from(args, JOB_ENV), [["scripts/resume-nested-sampling-run.sh", args.run]]
 
 
 def do_report(args):
@@ -331,16 +332,17 @@ def build_parser():
         help="print the environment and commands instead of running them",
     )
 
-    # The cluster: on a login node search and resume submit a job (docs/cluster.md).
+    # Where the site has a scheduler, search and resume submit a job
+    # (docs/cluster.md); elsewhere these are ignored.
     slurm = argparse.ArgumentParser(add_help=False)
     slurm.add_argument("--account", metavar="PROJECT-CPU",
-                       help="Slurm account to charge; `mybalance` lists yours [SBATCH_ACCOUNT]")
+                       help="scheduler account to charge; on CSD3 `mybalance` lists yours [RI_JOB_ACCOUNT]")
     slurm.add_argument("--partition", metavar="NAME",
-                       help="Slurm partition, default icelake [SBATCH_PARTITION]")
+                       help="scheduler partition; the site's default (./ri site) [RI_JOB_PARTITION]")
     slurm.add_argument("--time", metavar="HH:MM:SS",
-                       help="Slurm time limit, default 12:00:00, the SL3 cap (01:00:00 under --qos intr); SL1/SL2 may ask 36:00:00 [SBATCH_TIMELIMIT]")
+                       help="job time limit; the site's default (./ri site). CSD3: 12:00:00, the SL3 cap (01:00:00 under --qos intr); SL1/SL2 may ask 36:00:00 [RI_JOB_TIME]")
     slurm.add_argument("--qos", metavar="NAME",
-                       help="Slurm quality of service; CSD3's `intr` starts at once but caps the job at one hour [SBATCH_QOS]")
+                       help="scheduler quality of service; CSD3's `intr` starts at once but caps the job at one hour [RI_JOB_QOS]")
 
     parser = argparse.ArgumentParser(
         prog="./ri",
@@ -403,8 +405,12 @@ def build_parser():
                             "SIGILLs anywhere else. Reuses the same image tag, so the "
                             "next build without it puts the default one back")
 
-    images = add("images", do_images, "carry the images to the cluster as SIF files",
-                 description="export: on a Docker host, `docker save` each built image "
+    images = add("images", do_images, "make the images' SIF files and carry them to a site",
+                 description="sif: on a Docker host, turn this tree's images into "
+                             "SIFs named by what they are built from (all four, or "
+                             "the ones named). push: rsync those to SITE's images/ "
+                             "(./ri site lists the links). "
+                             "export: on a Docker host, `docker save` each built image "
                              "into DIR (default images/archives). import: on the "
                              "cluster, build images/<name>.sif from those archives with "
                              "Apptainer. rsync DIR between the two. See docs/cluster.md. "
@@ -412,9 +418,18 @@ def build_parser():
                              "with this tree's patches and layer it over images/wsclean.sif "
                              "(or into the SIF path given as DIR), keeping the old one "
                              "as wsclean.sif.orig.")
-    images.add_argument("action", choices=("export", "import", "patch-wsclean"))
-    images.add_argument("dir", nargs="?", help="archive directory (default: images/archives); "
+    images.add_argument("action", choices=("sif", "push", "export", "import", "patch-wsclean"))
+    images.add_argument("dir", nargs="*", help="archive directory (default: images/archives); "
+                                               "for sif, image names; for push, the site; "
                                                "for patch-wsclean, the output SIF")
+
+    site = add("site", do_site, "which site this machine is, and what that changes",
+               description="Prints the site this machine resolves to (RI_SITE, else "
+                           "the sites/<site>/site.toml whose `hosts` matches), the "
+                           "execution settings it gets and from which file, the hooks "
+                           "the site replaces, and the links to other sites. "
+                           "sites/CONTRACT.md has the rules.")
+    site.add_argument("--json", action="store_true", help="machine-readable")
 
     self_check = add("self-check", do_self_check, "run the checks that need the images",
         description="Runs the host-side checks, then each module's own "
@@ -619,7 +634,7 @@ def build_parser():
             "discovery - how many self-healed restarts a live run has left\n"
             "before the next crash leaves it waiting for a ./ri resume.\n"
             "\n"
-            "Reads files, runs one ps and one squeue, and samples CPU\n"
+            "Reads files, runs one ps, asks the site's queue, and samples CPU\n"
             "for a second when a run is live, so it costs a busy\n"
             "host nothing. On a login node a run's ranks are on a compute\n"
             "node this host cannot see: its Slurm job says it is QUEUED\n"
@@ -899,14 +914,14 @@ def main(argv=None):
         return 0
 
     child_env = {**os.environ, **env}
-    # --then, --plot and --report wait for a search to finish, but on a login
-    # node the search script only submits its job and returns at once: the
-    # second search would be queued alongside the first and the plot and report
-    # would read a run that has not started.
-    if args.handler is do_search and len(commands) > 1 and submits_to_slurm(child_env):
+    # --then, --plot and --report wait for a search to finish, but where the
+    # site submits, the search script only queues its job and returns at once:
+    # the second search would be queued alongside the first and the plot and
+    # report would read a run that has not started.
+    if args.handler is do_search and len(commands) > 1 and site_submits(child_env):
         print("ERROR: --then, --plot and --report cannot follow a search submitted "
-              "to Slurm from a login node; run them after the job ends, or chain "
-              "them inside an allocation (sintr, or NS_SBATCH=0 in a batch script)",
+              "as a job; run them after the job ends, or chain them inside an "
+              "allocation (docs/cluster.md)",
               file=sys.stderr)
         return 2
     for command in commands:

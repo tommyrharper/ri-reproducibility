@@ -13,6 +13,7 @@ experiment. Needs Python 3.11 (tomllib); scripts/lib/defaults.sh runs it under u
     sites.py --exports      `export NAME=value` lines for defaults.sh to eval
     sites.py --name         the site
     sites.py --show [--json]
+    sites.py --link SITE    its ssh host and repository path
     sites.py --self-check
 """
 from __future__ import annotations
@@ -159,7 +160,7 @@ def show(as_json: bool) -> None:
     width = max(map(len, values), default=0)
     for key, item in values.items():
         mark = "  <- environment" if os.environ.get(key) not in (None, "", item["value"]) else ""
-        shown = os.environ.get(key) or item["value"]
+        shown = os.environ.get(key) or item["value"].replace("{HOME}", os.environ.get("HOME", ""))
         print(f"  {key:<{width}} = {shown}  [{item['from']}]{mark}")
     print(f"hooks it replaces: {' '.join(hooks) or 'none'}")
     for name, target in links.items():
@@ -221,6 +222,12 @@ if __name__ == "__main__":
         print(resolve()[0])
     elif flags[:1] == ["--show"]:
         show("--json" in flags)
+    elif flags[:1] == ["--link"] and len(flags) == 2:
+        target = link(flags[1])
+        if not target:
+            sys.exit(f"no [link] for site '{flags[1]}'; sites with one: "
+                     f"{', '.join(name for name in site_names() if link(name)) or 'none'}")
+        print(target["ssh"], target["repo"])
     elif flags == ["--self-check"]:
         _self_check()
     else:

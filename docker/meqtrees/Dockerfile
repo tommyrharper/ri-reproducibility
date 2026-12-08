@@ -32,15 +32,20 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         > /etc/apt/sources.list.d/kernsuite.list \
     && apt-get update \
     && printf 'path-include=/usr/share/doc/makems/*\n' > /etc/dpkg/dpkg.cfg.d/zzz-include-makems-doc \
+    # The PPA's index keeps only the newest casacore-data, so the pinned
+    # measures tables are fetched as a file, which Launchpad keeps.
+    && curl -fsSL -o /tmp/casacore-data.deb \
+        "https://launchpad.net/~kernsuite/+archive/ubuntu/kern-10/+files/casacore-data_20250826-160001-5_all.deb" \
+    && echo "6acb312899332c8ba9392d46bcd642ca994c88ee8d6d19b3683bf5eec9a52e1f  /tmp/casacore-data.deb" | sha256sum -c - \
     && apt-get install -y --no-install-recommends \
-        casacore-data=20250826-160001-5 \
+        /tmp/casacore-data.deb \
         makems=1.5.6-1kern1 \
         meqtrees=1.8.0-1kern1 \
         meqtrees-timba=1.11-1kern1 \
         python3-meqtrees-cattery=1.8.0-1kern1 \
         python3-casacore=3.7.1-1kern2 \
         python3-numpy \
-    && rm -rf /var/lib/apt/lists/*
+    && rm -rf /var/lib/apt/lists/* /tmp/casacore-data.deb
 
 # Timba's stop_default_mqs() reaps the meqserver child with waitpid(WNOHANG)
 # and then sleeps a fixed 10s before re-checking, so every predict pays ~10s of

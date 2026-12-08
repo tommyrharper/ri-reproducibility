@@ -73,11 +73,12 @@ chmod +x "${_dir}/sbatch/sbatch"
 ( . "${REPO_ROOT}/scripts/lib/defaults.sh"
   export PATH="${_dir}/sbatch:${PATH}" OUTPUT_DIR="${_run}" XDG_CACHE_HOME="${_dir}/cache"
   site_submits || { echo "FAIL: a login node submits"; exit 1; }
-  RI_JOB_ACCOUNT=P-CPU RI_JOB_QOS=intr site_submit "${_run}" wsclean 200 true >/dev/null
+  # Each in its own shell, as each run is: site_submit exports for sbatch.
+  ( RI_JOB_ACCOUNT=P-CPU RI_JOB_QOS=intr site_submit "${_run}" wsclean 200 true >/dev/null )
   [ "$(cat "${_dir}/env")" = "P-CPU icelake 01:00:00 intr  " ] || { echo "FAIL: flags to sbatch, got: $(cat "${_dir}/env")"; exit 1; }
-  RI_JOB_ACCOUNT=P-CPU NS_MPI_PROCS=8 site_submit "${_run}" r2d2 8000+600 true >/dev/null
+  ( RI_JOB_ACCOUNT=P-CPU NS_MPI_PROCS=8 site_submit "${_run}" r2d2 8000+600 true >/dev/null )
   [ "$(cat "${_dir}/env")" = "P-CPU icelake 12:00:00  0 2" ] || { echo "FAIL: a sized R2D2 job takes two sockets, got: $(cat "${_dir}/env")"; exit 1; }
-  RI_JOB_ACCOUNT=P-GPU R2D2_DEVICE=cuda site_submit "${_run}" r2d2 8000+600 true >/dev/null
+  ( RI_JOB_ACCOUNT=P-GPU R2D2_DEVICE=cuda site_submit "${_run}" r2d2 8000+600 true >/dev/null )
   [ "$(cat "${_dir}/env")" = "P-GPU ampere 12:00:00  1 " ] || { echo "FAIL: a GPU job asks for one on ampere, got: $(cat "${_dir}/env")"; exit 1; }
 )
 echo "csd3 hooks self-check passed"
