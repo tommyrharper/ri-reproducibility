@@ -1,18 +1,19 @@
-# Default values for the scripts under scripts/.
+# What is searched and scored, and the defaults every machine shares.
 #
-# This file is the single source of truth for every runtime default those
-# scripts share. Change a value here and every script picks it up.
+# How a run executes on one machine (rank caps, GPU sizing, scheduler
+# defaults) is not here: sites/defaults.toml and sites/<site>/site.toml hold
+# that, and neither may set a key this file has (sites/CONTRACT.md).
 #
 # Each key is the name of the environment variable it sets, and every one
 # stays overridable from the environment: a value here is only applied when
 # the variable is unset or empty, so
 #
-#     NS_SEED=7 make nested-sampling
+#     NS_SEED=7 ./ri search wsclean
 #
 # still runs with seed 7. `{REPO_ROOT}` expands to the repository root.
 #
-# Loaded by scripts/lib/defaults.sh, which the scripts source. Upstream
-# software revisions are pinned in versions.env, not here.
+# Loaded by scripts/lib/sites.py for scripts/lib/defaults.sh, which the
+# scripts source. Upstream software revisions are pinned in versions.env.
 
 # Container images built by scripts/build.sh.
 R2D2_IMAGE = "ri-reproducibility/r2d2:cpu"
@@ -31,20 +32,6 @@ CHECKPOINTS_DIR = "{REPO_ROOT}/checkpoints"
 # path and only ever agree about this.
 R2D2_CKPT_NAME = "R2D2_A1"
 RESULTS_DIR = "{REPO_ROOT}/results"
-
-# Most concurrent R2D2 evaluations worth running, before the memory clamp in
-# scripts/lib/rank-budget.sh has its say. R2D2 is core-bound, not rank-bound:
-# measured on the 20-thread rig, paired and interleaved, throughput is flat
-# from 8 ranks (0.878, 0.917 evaluations/second) to 15 (0.898, 0.916) while
-# per-rank memory takes the run from 28GB to 53GB - per-evaluation work doubles
-# and the total does not move. Without this cap the derived rank count is
-# whatever memory allows, which buys nothing and spends the headroom a long run
-# needs. WSClean has no equivalent: it is 200MB a rank and scales to one rank
-# per core. See docs/nested-sampling-throughput.md.
-# ponytail: one number measured on one host, not a live probe. Re-measure with
-# `./ri search r2d2 --nlive 40 --num-repeats 2 --max-ndead 40 --mpi-procs N`
-# on a machine with a different core count.
-NS_R2D2_MAX_RANKS = 8
 
 # Pixels on a side of the image both imagers make, and with it the field of
 # view: source_offset_to_lm() in common.py scales the sampled
@@ -99,6 +86,20 @@ NS_KEEP_MEASUREMENT_SETS = 0
 # docs/nested-sampling-clean-loop.md for the per-metric cost and
 # docs/nested-sampling-evaluation-floor.md for why nothing cheaper is left.
 NS_WSCLEAN_MGAIN = 0.8
+# Most Measurement Set skeletons one run caches in /dev/shm before it stops
+# adding more; see publish_skeleton() in simulate_point_source_ms.py.
+NS_MS_SKELETON_CACHE_MAX = 512
+# Predicts before a simulate worker replaces its meqserver, which holds every
+# MS it has written open and so pins it in /dev/shm; see NS_MEQSERVER_RECYCLE
+# in simulate_point_source_ms.py.
+NS_MEQSERVER_RECYCLE = 20
+# Failed evaluations per run that keep their Measurement Set and images; the rest
+# keep logs and metrics. A failure storm once filled the one-million-file quota.
+NS_KEEP_FAILED_ARTEFACTS = 20
+# 1 in this many successful evaluations keeps its logs and images while a run
+# goes; the rest keep metrics.json only, bar each rank's lowest and highest
+# objectives (retain_evaluation_detail in common.py). 1 keeps everything.
+NS_KEEP_DETAIL_EVERY = 100
 
 # CLEAN's minor-iteration budget per major cycle, WSClean's `-niter`. At the
 # old value of 100 roughly four evaluations in five stopped on `maximum number
@@ -110,7 +111,7 @@ NS_WSCLEAN_MGAIN = 0.8
 # threshold; each record's `clean_stop_reason` says which of the two ended it,
 # so the question is now answerable from the summary rather than the logs.
 # Costs imaging time: deconvolution was ~7% of an evaluation at 100.
-NS_WSCLEAN_NITER = 10000
+NS_WSCLEAN_NITER = 100000
 
 # How many times a search that died with work already banked restarts itself
 # from PolyChord's checkpoint before giving up. 0 disables it. An attempt that
@@ -216,14 +217,14 @@ name = "source_l_pixels"
 kind = "image_pixels"
 fraction = 1
 default = 0.0
-enabled = false
+enabled = true
 
 [[parameter_space]]
 name = "source_m_pixels"
 kind = "image_pixels"
 fraction = 1
 default = 0.0
-enabled = false
+enabled = true
 
 # Declination of the phase centre. +34 is the VLA's latitude and this
 # `default`: overhead transit, the roundest PSF the array gets. Low declination
@@ -236,7 +237,7 @@ min = -15
 max = 75
 kind = "integer"
 default = 34
-enabled = false
+enabled = true
 
 # Correlator dump time, makems' `StepTime`: `NTimes = ceil(observation_minutes
 # * 60 / this)`, so it trades sampling density against track length. The only
@@ -253,7 +254,7 @@ min = 1
 max = 10
 kind = "integer"
 default = 2
-enabled = false
+enabled = true
 
 # The receiver bands the sampled spectral window has to fit inside, in Hz.
 # These are the VLA's; nothing in the code is VLA-specific, so pointing this

@@ -10,8 +10,6 @@ permissions:
   contents: read
 
 jobs:
-  # Linting reads the source and does not care what it is running on, so it
-  # stays on one runner rather than doubling with the matrix below.
   lint:
     name: Lint and syntax
     runs-on: ubuntu-latest
@@ -29,13 +27,13 @@ jobs:
       # their self-check assertions were written `! cmd` - a form bash exempts
       # from errexit, so they could never fail. SC2251 is what caught that.
       - name: Lint shell scripts
-        run: shellcheck -x scripts/*.sh scripts/lib/*.sh
+        run: shellcheck -x scripts/*.sh scripts/lib/*.sh sites/*/*.sh
 
       - name: Check shell syntax
-        run: bash -n scripts/*.sh scripts/lib/*.sh
+        run: bash -n scripts/*.sh scripts/lib/*.sh sites/*/*.sh
 
       - name: Check Python syntax
-        run: python3 -m compileall -q scripts config
+        run: python3 -m compileall -q scripts config sites
 
       # The TUI is the only compiled thing here that needs no Docker, so it is
       # checked where the rest of the no-Docker work is. `go vet` catches the
@@ -51,18 +49,11 @@ jobs:
           go -C tui vet ./...
           go -C tui test ./...
 
-  # These execute code, and the code branches on the platform - rank-budget.sh
-  # reads /proc/meminfo on Linux and vm_stat on macOS, and defaults.sh picks an
-  # image architecture from `uname -m`. Both hosts run real searches, so both
-  # get checked. Everything here is seconds of work and needs no Docker, which
-  # is what keeps a second runner cheap.
+  # Code that executes, but needs no Docker. Linux only: this branch runs on
+  # CSD3, and main keeps the macOS job.
   checks:
-    name: Checks (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-latest]
+    name: Checks
+    runs-on: ubuntu-latest
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
@@ -75,6 +66,11 @@ jobs:
           bash scripts/lib/rank-budget.sh --self-check
           bash scripts/lib/start-sidecars.sh --self-check
           bash scripts/lib/run-config.sh --self-check
+          bash sites/csd3/slurm.sh --self-check
+          bash sites/csd3/job-env.sh --self-check
+          bash sites/csd3/test-hooks.sh
+          scripts/lint-seam.sh
+          uv run --no-project python3 scripts/lib/sites.py --self-check
           bash scripts/resume-nested-sampling-run.sh --self-check
           bash scripts/lib/progress-bar.sh
           uv run --no-project python3 scripts/nested-sampling-runs.py
@@ -103,8 +99,19 @@ jobs:
       - name: Check the wsclean phase profiler
         run: uv run --no-project python3 scripts/profile-nested-sampling-run.py --self-check
 
+      - name: Check the shared squeue cache
+        run: uv run --no-project python3 sites/csd3/queue.py --self-check
+
+      # Both ends on the runner: a fake ssh and two clones (scripts/link.py).
+      - name: Check the link between sites
+        run: uv run --no-project python3 scripts/link.py --self-check
+
+      - name: Check the equivalence comparison
+        run: uv run --no-project python3 scripts/equivalence.py --self-check
+
       - name: Check the benchmark ledger
         run: uv run --no-project python3 scripts/bench.py --self-check
+
 
       # Only picks the runs to compare; drawing them needs the r2d2 image.
       - name: Check the likelihood-comparison run picker

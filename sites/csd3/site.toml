@@ -1,0 +1,19 @@
+# CSD3 (Cambridge HPC): Slurm, Apptainer, Lustre. docs/cluster.md.
+hosts = '^(login|cpu|gpu)-[a-z]+-[0-9]+'
+
+# A search's job patches a lagging images/wsclean.sif to this tree, once
+# (+50% evals/s, docs/csd3-speed.md round 94). 0 for an A/B on the stale SIF.
+NS_PATCH_WSCLEAN = 1
+
+# What a job asks for when --partition and --time are not given
+# (sites/csd3/slurm.sh). 12 hours is the SL3 cap; `intr` caps a job at one.
+NS_SLURM_PARTITION = "icelake"
+NS_SLURM_GPU_PARTITION = "ampere"
+NS_SLURM_TIME = "12:00:00"
+NS_SLURM_INTR_TIME = "01:00:00"
+
+# How another machine reaches this one (./ri remote, deploy, try, pull).
+# `ssh` is a Host in the caller's ssh config: the login lives there, not here.
+[link]
+ssh = "csd3"
+repo = "rds/hpc-work/ri-reproducibility"

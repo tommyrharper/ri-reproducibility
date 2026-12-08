@@ -5,18 +5,27 @@ import argparse
 import hashlib
 import os
 import shlex
+import shutil
 import subprocess
 import sys
 
 REPO_ROOT = os.path.dirname(os.path.abspath(__file__))
 
-IMAGES = ("wsclean", "r2d2", "meqtrees", "polychord")
+# CSD3's system python3 is 3.6 and the parsers below need 3.9, so an old
+# interpreter hands over to uv's before anything else runs (uv is already a
+# prerequisite for every host-side script; README.md section 3).
+if sys.version_info < (3, 9):
+    if shutil.which("uv") and not os.environ.get("RI_PYTHON_REEXEC"):
+        os.environ["RI_PYTHON_REEXEC"] = "1"
+        os.execvp("uv", ["uv", "run", "--no-project", "--python", ">=3.11", "python",
+                         os.path.abspath(__file__), *sys.argv[1:]])
+    sys.exit("./ri needs Python 3.9 or newer: install uv (README.md section 3) "
+             "or `module load` a newer python first.")
 
-# The images a search needs built before it can start.
-SEARCH_IMAGES = {
-    "wsclean": ("wsclean", "meqtrees", "polychord"),
-    "r2d2": ("r2d2", "meqtrees", "polychord"),
-}
+IMAGES = ("wsclean", "r2d2", "meqtrees", "polychord")
+# Built only on request (`./ri build r2d2-cuda`), not by `all`: 2.5GB more of
+# CUDA libraries that only an R2D2_DEVICE=cuda run uses.
+OPTIONAL_IMAGES = ("r2d2-cuda",)
 
 SEARCH_SCRIPT = {
     "wsclean": "scripts/run-nested-sampling.sh",
@@ -32,6 +41,7 @@ SEARCH_ENV = (
     ("seed", "NS_SEED"),
     ("metric", "NS_METRIC"),
     ("mpi_procs", "NS_MPI_PROCS"),
+    ("nodes", "NS_NODES"),
     ("mgain", "NS_WSCLEAN_MGAIN"),
     ("niter", "NS_WSCLEAN_NITER"),
     ("synchronous", "NS_SYNCHRONOUS"),
@@ -39,8 +49,26 @@ SEARCH_ENV = (
     ("retries", "NS_RETRIES"),
     ("stall_timeout", "NS_STALL_TIMEOUT"),
     ("omp_threads", "R2D2_OMP_THREADS"),
+    ("device", "R2D2_DEVICE"),
     ("output_dir", "OUTPUT_DIR"),
+    ("rescore", "NS_RESCORE"),
 )
+
+# Scheduler flags, on search and resume: the site's submit hook reads them
+# (sites/CONTRACT.md), and a site with no scheduler ignores them.
+JOB_ENV = (
+    ("account", "RI_JOB_ACCOUNT"),
+    ("partition", "RI_JOB_PARTITION"),
+    ("time", "RI_JOB_TIME"),
+    ("qos", "RI_JOB_QOS"),
+)
+
+
+def site_submits(env):
+    """Whether a search started with `env` leaves as a scheduler job at once:
+    the site's own answer (site_submits, scripts/lib/site.sh)."""
+    return subprocess.run(["bash", "-c", ". scripts/lib/site.sh && site_submits"],
+                          cwd=REPO_ROOT, env=env, check=False).returncode == 0
 
 
 def env_from(args, pairs):
@@ -71,6 +99,40 @@ def do_build(args):
     return env, [["scripts/build.sh", args.target]]
 
 
+def do_images(args):
+    script = "scripts/patch-wsclean-sif.sh" if args.action == "patch-wsclean" else "scripts/images.sh"
+    return {}, [[script, *([] if script != "scripts/images.sh" else [args.action]), *args.dir]]
+
+
+# The link to another site. scripts/link.py parses these itself: what follows
+# `remote --` and `try BRANCH --` is another ./ri command line.
+LINK_COMMANDS = {
+    "status": "this checkout's site, commit and runs (--json for a program)",
+    "remote": "run ./ri at another site: ./ri remote [--site S] -- <ri args>",
+    "deploy": "check a pushed commit out at another site: ./ri deploy [--site S] [REF]",
+    "try": "run a branch in its own worktree there: ./ri try BRANCH [-- <ri args>]",
+    "pull": "copy runs from another site into results/: ./ri pull [--try BRANCH] [--all] [RUN...]",
+}
+
+
+def link_command(argv):
+    """The scripts/link.py call for a link command line, else None."""
+    flags = [arg for arg in argv[:1] if arg in ("-n", "--dry-run")]
+    rest = argv[len(flags):]
+    if rest[:1] and rest[0] in LINK_COMMANDS:
+        return bool(flags), uv("scripts/link.py", *rest)
+    return None
+
+
+def do_equivalence(args):
+    return {}, [uv("scripts/equivalence.py", args.action, *args.rest)]
+
+
+def do_site(args):
+    return {}, [["uv", "run", "--no-project", "--python", ">=3.11", "python",
+                 "scripts/lib/sites.py", "--show", *(["--json"] if args.json else [])]]
+
+
 def do_smoke(args):
     if args.target == "ms-to-mat":
         env = {"MS_PATH": args.ms_path} if args.ms_path else {}
@@ -88,24 +150,16 @@ def do_shell(args):
 
 
 def do_search(args):
-    env = env_from(args, SEARCH_ENV)
-    if args.native:
-        # The search builds its images first, and build.sh reads this, so
-        # without it here a search would rebuild the portable WSClean over any
-        # native one `./ri build wsclean --native` had left under the tag.
-        env["WSCLEAN_TARGET_CPU"] = "native"
+    env = env_from(args, SEARCH_ENV + JOB_ENV)
     if args.enable_param:
         env["NS_ENABLE_PARAMS"] = ",".join(args.enable_param)
     if args.disable_param:
         env["NS_DISABLE_PARAMS"] = ",".join(args.disable_param)
-    imagers = [args.imager] + ([args.then] if args.then else [])
-    commands = []
-    if not args.no_build:
-        # dict.fromkeys, not a set: the two searches share meqtrees and
-        # polychord, and a build order that changes run to run is not one.
-        commands += [["scripts/build.sh", i]
-                     for i in dict.fromkeys(i for m in imagers for i in SEARCH_IMAGES[m])]
-    commands.append([SEARCH_SCRIPT[args.imager]])
+    if args.rescore:  # scores what it is given once: nothing to retry or benchmark
+        env.update(NS_RETRIES="0", NS_BENCH_RECORD="0")
+    # No build step here: the run script makes a missing SIF where the site
+    # builds its own, and refuses to start without one elsewhere.
+    commands = [[SEARCH_SCRIPT[args.imager]]]
     if args.then:
         # main() stops at the first command that fails, so the second search
         # runs only if the first one finished - the reason to chain rather
@@ -198,10 +252,7 @@ def do_tui(args):
 
 
 def do_resume(args):
-    # The build is the resume script's own, because only run.env knows which
-    # images this run needs - unlike ./ri search, where the imager is a flag.
-    env = {"NS_NO_BUILD": "1"} if args.no_build else {}
-    return env, [["scripts/resume-nested-sampling-run.sh", args.run]]
+    return env_from(args, JOB_ENV), [["scripts/resume-nested-sampling-run.sh", args.run]]
 
 
 def do_report(args):
@@ -240,10 +291,7 @@ def do_bench(args):
 
 
 def do_bench_run(args):
-    # Builds first, exactly as a search does: the images bake the code, so
-    # without it the benchmark times whatever was baked last.
-    env = {"WSCLEAN_TARGET_CPU": "native"} if args.native else {}
-    return env, [["scripts/build.sh", i] for i in SEARCH_IMAGES[args.imager]] + [
+    return {}, [
         uv("scripts/bench.py", "run", args.imager, "--preset", args.preset,
            "--repeat", str(args.repeat),
            *(["--mpi-procs", str(args.mpi_procs)] if args.mpi_procs is not None else []),
@@ -295,7 +343,7 @@ def do_clean(args):
 
 
 def do_disk_usage(args):
-    return {}, [["docker", "system", "df", "-v"]]
+    return {}, [["du", "-sh", "images", "results", "reports", "checkpoints", "data"]]
 
 
 # --- argument parsing --------------------------------------------------------
@@ -311,6 +359,18 @@ def build_parser():
         help="print the environment and commands instead of running them",
     )
 
+    # Where the site has a scheduler, search and resume submit a job
+    # (docs/cluster.md); elsewhere these are ignored.
+    slurm = argparse.ArgumentParser(add_help=False)
+    slurm.add_argument("--account", metavar="PROJECT-CPU",
+                       help="scheduler account to charge; on CSD3 `mybalance` lists yours [RI_JOB_ACCOUNT]")
+    slurm.add_argument("--partition", metavar="NAME",
+                       help="scheduler partition; the site's default (./ri site) [RI_JOB_PARTITION]")
+    slurm.add_argument("--time", metavar="HH:MM:SS",
+                       help="job time limit; the site's default (./ri site). CSD3: 12:00:00, the SL3 cap (01:00:00 under --qos intr); SL1/SL2 may ask 36:00:00 [RI_JOB_TIME]")
+    slurm.add_argument("--qos", metavar="NAME",
+                       help="scheduler quality of service; CSD3's `intr` starts at once but caps the job at one hour [RI_JOB_QOS]")
+
     parser = argparse.ArgumentParser(
         prog="./ri",
         description=(
@@ -319,7 +379,7 @@ def build_parser():
         ),
         epilog=(
             "Typical session:\n"
-            "  ./ri build                  # the four Docker images (slow, once)\n"
+            "  ./ri images import          # the SIFs, from archives built on a Docker host\n"
             "  ./ri smoke                  # can the imagers actually image?\n"
             "  ./ri search wsclean         # run a search\n"
             "  ./ri report                 # one HTML page per run\n"
@@ -341,10 +401,10 @@ def build_parser():
     # No dest: the `record` subcommand has its own `command` positional.
     subs = parser.add_subparsers(metavar="<command>", required=True)
 
-    def add(name, handler, help_text, **kwargs):
+    def add(name, handler, help_text, parents=(), **kwargs):
         description = kwargs.pop("description", help_text)
         sub = subs.add_parser(
-            name, help=help_text, description=description, parents=[dry_run],
+            name, help=help_text, description=description, parents=[dry_run, *parents],
             # Prose is wrapped to the terminal; anything already laid out by
             # hand (the examples above, the search command below) is not.
             formatter_class=(
@@ -358,17 +418,59 @@ def build_parser():
         return sub
 
     # Images
-    build = add("build", do_build, "build the Docker images",
-                description="Build the Docker images (docker build, so re-running "
-                            "just hits the layer cache).")
-    build.add_argument("target", nargs="?", default="all", choices=("all", *IMAGES),
-                       help="which image to build (default: all)")
+    build = add("build", do_build, "build the Docker images (on a Docker host)",
+                description="Build the Docker images on a Docker host (docker build, so "
+                            "re-running just hits the layer cache), to carry to the "
+                            "cluster with `./ri images export`. Nothing on the cluster "
+                            "builds; see docs/cluster.md.")
+    build.add_argument("target", nargs="?", default="all", choices=("all", *IMAGES, *OPTIONAL_IMAGES),
+                       help="which image to build (default: all four; r2d2-cuda "
+                            "only when named, for --device cuda)")
     build.add_argument("--native", action="store_true",
                        help="WSClean tuned for this exact CPU (WSCLEAN_TARGET_CPU=native) "
                             "rather than the default AVX2 baseline; a little faster and "
                             "SIGILLs anywhere else. Reuses the same image tag, so the "
-                            "next build without it puts the default one back - pass "
-                            "--native to ./ri search too")
+                            "next build without it puts the default one back")
+
+    images = add("images", do_images, "make the images' SIF files and carry them to a site",
+                 description="sif: on a Docker host, turn this tree's images into "
+                             "SIFs named by what they are built from (all four, or "
+                             "the ones named). push: rsync those to SITE's images/ "
+                             "(./ri site lists the links). "
+                             "export: on a Docker host, `docker save` each built image "
+                             "into DIR (default images/archives). import: on the "
+                             "cluster, build images/<name>.sif from those archives with "
+                             "Apptainer. rsync DIR between the two. See docs/cluster.md. "
+                             "patch-wsclean: on a cluster compute node, rebuild WSClean "
+                             "with this tree's patches and layer it over images/wsclean.sif "
+                             "(or into the SIF path given as DIR), keeping the old one "
+                             "as wsclean.sif.orig.")
+    images.add_argument("action", choices=("sif", "push", "export", "import", "patch-wsclean"))
+    images.add_argument("dir", nargs="*", help="archive directory (default: images/archives); "
+                                               "for sif, image names; for push, the site; "
+                                               "for patch-wsclean, the output SIF")
+
+    for name, text in LINK_COMMANDS.items():  # listed here, run by link_command
+        add(name, None, text)
+
+    equivalence = add(
+        "equivalence", do_equivalence, "do two machines, images or commits score alike",
+        description="record RUN [-n N] [-o FILE]: write N of a run's evaluations "
+                    "(parameters, noise seed, objective) to results/equivalence/<run>.jsonl. "
+                    "`./ri search <imager> --rescore FILE` then scores exactly those "
+                    "again, with no sampler, on whatever this checkout and machine run. "
+                    "check RUN [--rtol X] [--json]: compare what the rescore got with "
+                    "what was recorded; exits 1 past the tolerance. docs/sites.md.")
+    equivalence.add_argument("action", choices=("record", "check"))
+    equivalence.add_argument("rest", nargs=argparse.REMAINDER)
+
+    site = add("site", do_site, "which site this machine is, and what that changes",
+               description="Prints the site this machine resolves to (RI_SITE, else "
+                           "the sites/<site>/site.toml whose `hosts` matches), the "
+                           "execution settings it gets and from which file, the hooks "
+                           "the site replaces, and the links to other sites. "
+                           "sites/CONTRACT.md has the rules.")
+    site.add_argument("--json", action="store_true", help="machine-readable")
 
     self_check = add("self-check", do_self_check, "run the checks that need the images",
         description="Runs the host-side checks, then each module's own "
@@ -397,13 +499,13 @@ def build_parser():
                                          "simulating one (MS_PATH)")
 
     shell = add("shell", do_shell, "open a shell inside an image",
-                description="Interactive bash in one of the built images, with this "
-                            "repo's usual mounts.")
-    shell.add_argument("image", choices=IMAGES, help="which image to enter")
+                description="Interactive shell in one of the imported SIFs, with this "
+                            "repo's usual binds.")
+    shell.add_argument("image", choices=(*IMAGES, *OPTIONAL_IMAGES), help="which image to enter")
 
     # Searches
     search = add(
-        "search", do_search, "run a nested-sampling search",
+        "search", do_search, "run a nested-sampling search", parents=[slurm],
         description=(
             "Run PolyChord over the VLA.A observing-parameter space, scoring each\n"
             "sample by how badly the imager reconstructs a known 1 Jy point source.\n"
@@ -439,7 +541,10 @@ def build_parser():
                              "over them. A leading minus needs the = form, "
                              "--metric=-snr, to search the worst corner [NS_METRIC]")
     search.add_argument("--mpi-procs", type=int,
-                        help="MPI ranks; 1 is serial, for debugging [NS_MPI_PROCS]")
+                        help="MPI ranks (per node with --nodes); 1 is serial, for debugging [NS_MPI_PROCS]")
+    search.add_argument("--nodes", type=int,
+                        help="R2D2 on CPUs only: spread the search over this many whole "
+                             "nodes, each with its own pools (docs/cluster.md) [NS_NODES]")
     search.add_argument("--niter", type=int,
                         help="WSClean minor-iteration budget per major cycle. "
                              "At the old default of 100, ~80%% of evaluations "
@@ -472,6 +577,10 @@ def build_parser():
                              "[NS_KEEP_MEASUREMENT_SETS], see docs/nested-sampling-ms-open.md")
     search.add_argument("--omp-threads", type=int,
                         help="per-rank R2D2 OpenMP/BLAS threads [R2D2_OMP_THREADS]")
+    search.add_argument("--device", choices=("cpu", "cuda"),
+                        help="where R2D2's U-Net runs; cuda needs images/r2d2-cuda.sif and, "
+                             "from a login node, a -GPU --account: the job goes to the ampere "
+                             "partition with one GPU [R2D2_DEVICE]")
     search.add_argument("--retries", type=int, metavar="N",
                         help="times a search that died after scoring evaluations "
                              "restarts itself from its checkpoint, counting only "
@@ -485,6 +594,9 @@ def build_parser():
         "--output-dir",
         help="run directory, which must be inside the repository - the containers see nothing else [OUTPUT_DIR]",
     )
+    search.add_argument("--rescore", metavar="FILE",
+                        help="score the evaluations `./ri equivalence record` wrote to FILE "
+                             "again instead of searching, for `./ri equivalence check` [NS_RESCORE]")
     search.add_argument("--enable-param", action="append", metavar="NAME",
                         help="search this parameter_space dimension even if defaults.toml "
                              "has it disabled; repeatable [NS_ENABLE_PARAMS]")
@@ -493,12 +605,6 @@ def build_parser():
                              "of searching it; repeatable, and --enable-param wins if a name "
                              "is given to both [NS_DISABLE_PARAMS]. ./ri params lists names "
                              "and current state")
-    search.add_argument("--native", action="store_true",
-                        help="build WSClean for this exact CPU (WSCLEAN_TARGET_CPU=native) "
-                             "rather than the default AVX2 baseline; the binary then runs "
-                             "nowhere else, see docs/nested-sampling-throughput.md")
-    search.add_argument("--no-build", action="store_true",
-                        help="skip the image builds this search would do first")
     search.add_argument("--plot", action="store_true",
                         help="once the search - or the --then pair - has finished, plot "
                              "the newest directly comparable R2D2 and WSClean runs "
@@ -570,12 +676,13 @@ def build_parser():
             "stalls, how many evaluations scored FAILURE_OBJECTIVE - which\n"
             "PolyChord maximizes, so a broken imager looks like a spectacular\n"
             "discovery - how many self-healed restarts a live run has left\n"
-            "before the next crash leaves it waiting for a ./ri resume, and\n"
-            "any sidecar container left holding memory by a run that is gone.\n"
+            "before the next crash leaves it waiting for a ./ri resume.\n"
             "\n"
-            "Reads files, runs one ps and one docker ps, and samples CPU\n"
+            "Reads files, runs one ps, asks the site's queue, and samples CPU\n"
             "for a second when a run is live, so it costs a busy\n"
-            "host nothing. Exits 1 when something needs attention, and\n"
+            "host nothing. On a login node a run's ranks are on a compute\n"
+            "node this host cannot see: its Slurm job says it is QUEUED\n"
+            "or going, and what it has written says how well. Exits 1 when something needs attention, and\n"
             "says so on the run's headline as a warning count - coloured\n"
             "on a terminal, and never when piped or under NO_COLOR."
         ),
@@ -620,7 +727,7 @@ def build_parser():
     )
 
     resume = add(
-        "resume", do_resume, "continue a run that stopped early",
+        "resume", do_resume, "continue a run that stopped early", parents=[slurm],
         description=(
             "Continue an interrupted run in place, keeping every evaluation it\n"
             "already finished. The run directory records the settings it was\n"
@@ -630,17 +737,12 @@ def build_parser():
             "going is refused: a second job over its checkpoint and FIFO\n"
             "directories would corrupt both.\n"
             "\n"
-            "The images the run needs are built first, exactly as ./ri search\n"
-            "does - a run executes the code baked into them, so without it a\n"
-            "resume silently continues on whatever was baked last time. Free\n"
-            "when nothing changed; --no-build skips it."
+            "The run continues on the SIFs under images/ and the code in this\n"
+            "checkout, the same as ./ri search."
         ),
     )
     resume.add_argument("run", metavar="RUN",
                         help="run directory, or its name under results/nested-sampling/")
-    resume.add_argument("--no-build", action="store_true",
-                        help="skip the image builds this resume would do first, so the "
-                             "run continues on the code already baked into them")
 
     # Results
     report = add("report", do_report, "build the HTML run report",
@@ -716,8 +818,9 @@ def build_parser():
 
     bench_run = bench_subs.add_parser(
         "run", parents=[dry_run], help="run the controlled search and record it",
-        description="Build the images, run the search a preset pins the settings "
-                    "of, and add its row. Commit first: a row carries the "
+        description="Run the search a preset pins the settings of, and add its "
+                    "row; on a cluster login node the whole benchmark is one "
+                    "Slurm job. Commit first: a row carries the "
                     "commit it was measured at, and one measured on a dirty "
                     "tree is marked with a trailing +.",
     )
@@ -731,8 +834,6 @@ def build_parser():
                                 "this commit gets smaller (default: %(default)s)")
     bench_run.add_argument("--timeout", type=float, metavar="SECONDS",
                            help="stop the whole benchmark, including its process tree")
-    bench_run.add_argument("--native", action="store_true",
-                           help="build and benchmark WSClean for this exact CPU")
     bench_run.add_argument("--mpi-procs", type=int, metavar="N",
                            help="override MPI worker count for rank-scaling probes")
     bench_run.add_argument("--omp-threads", type=int, metavar="N",
@@ -798,7 +899,7 @@ def build_parser():
     plot_gui = plot_subs.add_parser(
         "gui", parents=[dry_run], help="interactive corner plots of a run (needs a display)",
         description="Open the run's samples in anesthetic's GUI. Host-side and needs "
-                    "a display, so not inside Docker or Colima.",
+                    "a display, so not on a compute node.",
     )
     plot_gui.add_argument("run", nargs="?", metavar="RUN",
                           help="run directory, chains/, or PolyChord file root "
@@ -832,15 +933,22 @@ def build_parser():
                         help="the exact command that was run, recorded verbatim")
 
     add("clean", do_clean, "remove this repo's images and smoke-test output",
-        description="Removes the images built here and the generated smoke-test "
-                    "output. Your data/, checkpoints/, results/ and reports/ are left "
-                    "alone. Run 'docker builder prune' to reclaim build cache.")
-    add("disk-usage", do_disk_usage, "what Docker is using on disk")
+        description="Removes the imported SIFs, their archives and the generated "
+                    "smoke-test output. Your data/, checkpoints/, results/ and "
+                    "reports/ are left alone.")
+    add("disk-usage", do_disk_usage, "what this checkout is using on disk")
 
     return parser
 
 
 def main(argv=None):
+    argv = sys.argv[1:] if argv is None else list(argv)
+    linked = link_command(argv)
+    if linked:
+        if linked[0]:
+            print(shlex.join(linked[1]))
+            return 0
+        return subprocess.run(linked[1], cwd=REPO_ROOT, check=False).returncode
     args = build_parser().parse_args(argv)
     # argparse.REMAINDER keeps the `--` separator; record-environment.sh adds
     # its own, so drop it here.
@@ -857,6 +965,16 @@ def main(argv=None):
         return 0
 
     child_env = {**os.environ, **env}
+    # --then, --plot and --report wait for a search to finish, but where the
+    # site submits, the search script only queues its job and returns at once:
+    # the second search would be queued alongside the first and the plot and
+    # report would read a run that has not started.
+    if args.handler is do_search and len(commands) > 1 and site_submits(child_env):
+        print("ERROR: --then, --plot and --report cannot follow a search submitted "
+              "as a job; run them after the job ends, or chain them inside an "
+              "allocation (docs/cluster.md)",
+              file=sys.stderr)
+        return 2
     for command in commands:
         try:
             result = subprocess.run(command, cwd=REPO_ROOT, env=child_env, check=False)

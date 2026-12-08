@@ -19,7 +19,6 @@ and the one after that cannot quietly give it back.
 ./ri bench run r2d2 --preset throughput --repeat 3 --interleave R2D2_OMP_THREADS 2 4
 
 # and the fixed overrides
-./ri bench run wsclean --native --repeat 3                        # host-specific WSClean build
 ./ri bench run wsclean --preset throughput --mpi-procs 16 --repeat 3
 ./ri bench run r2d2 --preset throughput --omp-threads 4 --repeat 3
 ```
@@ -43,8 +42,9 @@ Every search that finishes adds a row, not only `./ri bench run` - an ad-hoc
 `./ri search` lands in a `custom` group beside the controlled one, which is
 where a run at settings you were exploring rather than benchmarking belongs.
 
-`--native` records `WSCLEAN_TARGET_CPU=native` in `run.env` and the row's
-settings, so host-specific binaries cannot be mixed with portable-build rows.
+`WSCLEAN_TARGET_CPU` (set when the WSClean image was built, `native` for a
+host-specific binary) is in `run.env` and the row's settings, so host-specific
+binaries cannot be mixed with portable-build rows.
 On this host, three native default-preset repeats measured 70.2 eval/s median
 versus 70.6 eval/s for the portable baseline: no measurable speedup.
 
@@ -67,6 +67,8 @@ consistent ~4% false positives here.
 `NS_WSCLEAN_MGAIN`, `NS_WSCLEAN_LOG_TIME`, `R2D2_OMP_THREADS`,
 `R2D2_INTEROP_THREADS`, and the rest). Anything else is rejected, because the
 two arms would land in one cell and the comparison would read as noise.
+`NS_MPI_PROCS` is per node, so a multi-node search (`--nodes N`) is grouped
+by `NS_NODES` too; its run.env names it only when N is above 1.
 
 Interleaving a setting the preset itself pins splits the arms across two
 groups: the arm that matches the preset stays in it, the other lands in
@@ -92,10 +94,38 @@ profiler measures - the same numbers `./ri profile` prints, so
 [the profiling reference](nested-sampling-profiling.md) is what each stage
 means - the commit, the machine, and the settings the run used.
 
+`evals_per_s` is evaluations over the whole wall clock. `steady_evals_per_s`
+leaves out `startup_s` (before the first evaluations finish) and `stall_s`
+(later stretches in which no rank started an evaluation for longer than
+max(2s, 10x the median evaluation), such as a meqserver wedge sitting out
+its retry ladder). On a 3-minute GPU arm those two can be 25-105s and halve
+the headline rate, so compare short arms on the steady rate
+([CSD3 speed](csd3-speed.md), round 211).
+`startup_s` only sees start-up that opens a gap, so it reads 0.0 when every
+rank starts at once and the cold first requests are under that bound (an async
+whole node: 5-8s against 0.7s warm). `first_request_s`, the median duration of
+the evaluations started within 1s of the first, is the start-up figure there
+([CSD3 speed](csd3-speed.md), rounds 259-260).
+An R2D2 row also carries `pre_run_s`: seconds per launcher and rank phase from
+the job's start to the first evaluation, and `searched`, the last evaluation
+to the search's exit. Both are outside `wall_s`. They come from the run's
+`pre-run.tsv` (round 341).
+`converging evals/s` is not stored. The table derives it as the steady rate
+x nlive / (nlive + 0.41 x workers), where workers is
+`NS_MPI_PROCS` x `NS_NODES` - 1. A converged async search needs that many extra evaluations
+([CSD3 speed](csd3-speed.md), round 307), so raw evals/s flatters more ranks.
+Compare rank or node layouts on this line, not on the raw rate (round 309).
+`ms/R2D2 iteration` is derived too: `image_container` over `r2d2_iterations`.
+ms/eval moves with where a run lands, and identical settings can need 1.7x
+the evaluations at nlive 128, so quote evaluations beside any converged wall
+time ([CSD3 speed](csd3-speed.md), round 351).
+
 Rows are grouped by **machine, imager and settings**, and only rows in one
 group are ever compared. The machine id is derived from `/etc/machine-id` (the
 `IOPlatformUUID` on macOS), so it survives a reboot, a rename and a fresh
-checkout, and a laptop's rows can never pool with a server's. `NS_SEED` is not
+checkout, and a laptop's rows can never pool with a server's. Inside a Slurm
+job it also hashes the CPU model, since a cluster's nodes share one
+machine-id. `NS_SEED` is not
 part of the grouping - it changes which points are drawn, not the
 configuration being measured, and it is random per run, so in the key every
 ad-hoc search would be a group of one.
