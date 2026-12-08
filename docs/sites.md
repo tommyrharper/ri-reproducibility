@@ -62,3 +62,7 @@ Record on one side, `./ri pull` or copy the `.jsonl`, rescore on the other.
 The rescore must use the recorded run's `NS_IMAGE_DIM`, `--mgain` and
 `--niter` (its `run.env`). It writes no `summary.json`, so it lists as
 unfinished.
+
+Measured on the workstation (2026-12-08): WSClean rescores bit for bit; R2D2
+to ~5e-8 relative (threaded float sums). A run recorded before a parameter
+was added to `[[parameter_space]]` cannot be rescored.
