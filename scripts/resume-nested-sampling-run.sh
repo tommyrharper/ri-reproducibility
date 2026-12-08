@@ -115,6 +115,13 @@ if [ "${1:-}" = "--self-check" ]; then
   esac
   rm -f "${COUNT_RUN}/summary.json"
 
+  echo 'csd3 x/y' >"${COUNT_RUN}/.pulled-from"
+  OUT="$(bash "$0" "${COUNT_RUN}" 2>&1 || true)"
+  case "${OUT}" in
+    *"./ri remote --site csd3 -- resume wsclean-counted"*) ;;
+    *) echo "FAIL: a pulled run must be resumed where it came from, got: ${OUT}"; exit 1 ;;
+  esac
+
   echo "resume-nested-sampling-run self-check passed"
   exit 0
 fi
@@ -134,6 +141,15 @@ elif [ -d "results/nested-sampling/${RUN}" ]; then
 else
   echo "FATAL: no such run: ${RUN}" >&2
   echo "       ./ri runs lists what there is to resume" >&2
+  exit 1
+fi
+
+# A run `./ri pull` copied here: its search, and anything it has written
+# since, is at the site it came from.
+if [ -f "${RUN_DIR}/.pulled-from" ]; then
+  read -r _from _ <"${RUN_DIR}/.pulled-from"
+  echo "FATAL: ${RUN_DIR##*/} is a copy pulled from ${_from}; resume it there:" >&2
+  echo "       ./ri remote --site ${_from} -- resume ${RUN_DIR##*/}" >&2
   exit 1
 fi
 

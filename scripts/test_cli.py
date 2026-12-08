@@ -383,6 +383,21 @@ check(
 )
 
 check(
+    "link commands go to scripts/link.py whole, flags and all",
+    [(True, ["uv", "run", "scripts/link.py", "pull", "--all"]),
+     (False, ["uv", "run", "scripts/link.py", "remote", "--", "search", "wsclean", "--nlive", "8"]), None],
+    [ri.link_command(["-n", "pull", "--all"]),
+     ri.link_command(["remote", "--", "search", "wsclean", "--nlive", "8"]), ri.link_command(["runs"])],
+)
+
+check(
+    "equivalence dispatches, and --rescore scores once with no retry or ledger row",
+    ([["uv", "run", "scripts/equivalence.py", "check", "r1", "--json"]],
+     {"NS_RESCORE": "x.jsonl", "NS_RETRIES": "0", "NS_BENCH_RECORD": "0"}),
+    (plan("equivalence", "check", "r1", "--json")[1], plan("search", "wsclean", "--rescore", "x.jsonl")[0]),
+)
+
+check(
     "images sif/push and site dispatch",
     ([["scripts/images.sh", "sif", "r2d2", "wsclean"]], [["scripts/images.sh", "push", "csd3"]],
      ["scripts/lib/sites.py", "--show", "--json"]),

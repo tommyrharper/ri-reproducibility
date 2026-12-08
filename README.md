@@ -2,9 +2,11 @@
 
 **PolyChord searches this repo's R2D2-RI and WSClean parameter spaces for failure modes**; container images, smoke tests, and pinned revisions keep searches runnable and results trustworthy.
 
-**This is the `cluster` branch**: it runs on Cambridge's CSD3 under Slurm and
-Apptainer, without Docker. [`docs/cluster.md`](docs/cluster.md) is the
-authority for everything cluster-specific; `main` is the Docker branch.
+One branch runs on every machine, under Apptainer: a workstation runs a
+search in place, Cambridge's CSD3 submits it to Slurm. What differs per
+machine is a *site* ([`sites/CONTRACT.md`](sites/CONTRACT.md)); moving code,
+images and runs between sites is [`docs/sites.md`](docs/sites.md);
+[`docs/cluster.md`](docs/cluster.md) is the authority for CSD3.
 
 **Which R2D2:** the U-Net incarnation (`series: R2D2`, `layers: 1`), from R2D2-RI
 v2.0 - checkpoints `R2D2_A1_T2_Realisation1`, 25 terms. `A1` = U-Net (`A2` =
@@ -19,7 +21,7 @@ definitions and published numbers from. Do not compare search output against
 
 ```bash
 ./ri --help            # the whole surface, and --help on every subcommand
-./ri images import     # the four images, from archives built on a Docker host
+./ri site              # which machine this is, and what that changes
 ./ri search wsclean    # run a search
 ```
 
@@ -94,10 +96,9 @@ linked from the top of the index.
 
 ## 3. Host prerequisites
 
-On the cluster:
-
-- Apptainer (`apptainer` or `singularity`) and Slurm (`sbatch`, `squeue`);
-  CSD3 has both on every node, no module to load.
+- Apptainer (`apptainer` or `singularity`) on every site. CSD3 has it on
+  every node, with Slurm, no module to load.
+- Docker on the machine that builds the images (section 4).
 - `git`; also there already.
 - [`uv`](https://docs.astral.sh/uv/) for every host-side Python: install it
   into your home (`curl -LsSf https://astral.sh/uv/install.sh | sh`), then
@@ -107,27 +108,22 @@ On the cluster:
   old for the stdlib-only `./ri` dispatcher (3.9+), so `./ri` re-runs itself
   under uv's Python when it finds an old one; no `module load` needed.
 
-Plus, somewhere else, one machine with Docker to build the images on (section 4).
-
 ## 4. Building the images
 
-The four environments are still defined by the Dockerfiles under `docker/`,
-built on a Docker host and carried to the cluster as SIF files:
+The four environments are defined by the Dockerfiles under `docker/`, built
+on a Docker host and run everywhere as SIF files:
 
 ```bash
-# on a Docker host (x86-64, to match the cluster):
-./ri build              # all four; unchanged inputs skip `docker build`
-./ri images export      # docker save -> images/archives/<name>.tar
-rsync -avz images/archives/ login.hpc.cam.ac.uk:<repo>/images/archives/
-
-# on the cluster, in the same checkout:
-./ri images import      # apptainer build images/<name>.sif
+./ri images sif         # Docker host: build what changed, convert to SIFs
+./ri images push csd3   # carry them to a site without Docker
 ```
 
-`./ri search` builds nothing and refuses to start without its SIFs. Editing
+On a Docker host a search makes any SIF it lacks itself; elsewhere it refuses
+to start without them. `./ri images export` and `import` carry the images as
+archives where there is no link (docs/cluster.md). Editing
 `scripts/lib/nested_sampling/` needs no rebuild (a run binds the working tree
 over the baked copy); a Dockerfile, patch or `[[parameter_space]]` change
-means build, export and import again.
+needs new SIFs.
 
 WSClean defaults to portable `x86-64-v3`; `--native` tunes it for the build
 host's CPU, which is only right if that is the compute node's CPU. See the

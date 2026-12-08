@@ -75,6 +75,7 @@ from common import (
     self_check_worker_timeout,
     simulate_measurement_set,
     simulate_worker,
+    rescore_evaluations,
     stable_seed,
     summarize_profiling,
     window_fit_summary_line,
@@ -761,6 +762,11 @@ def main() -> None:
     warm()
     marks["warm"] = time.time()
     write_pre_run_marks(marks)
+    if os.environ.get("NS_RESCORE"):
+        rescore_evaluations(
+            Path(os.environ["NS_RESCORE"]), output_dir,
+            lambda params, eval_dir, eval_id: evaluate(params, args, eval_dir, eval_id, objective_from_metrics))
+        return
     run_start, run_started_epoch = time.monotonic(), time.time()
     write_records_in_background()
     packer = start_record_packer(evaluations_dir) if mpi_rank() == 0 else None

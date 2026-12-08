@@ -487,6 +487,7 @@ RUN_COMMAND=(
   NS_ENABLE_PARAMS="${NS_ENABLE_PARAMS:-}"
   NS_DISABLE_PARAMS="${NS_DISABLE_PARAMS:-}"
   NS_SYNCHRONOUS="${NS_SYNCHRONOUS}"
+  NS_RESCORE="${NS_RESCORE:+$(realpath "${NS_RESCORE}")}"
   NS_CHAINS_TMPFS="${NS_CHAINS_TMPFS:-1}"
   # Opt-in: every N seconds each rank's Python stacks to <run>/stacks/ (round 324).
   NS_STACK_DUMP_S="${NS_STACK_DUMP_S:-}"

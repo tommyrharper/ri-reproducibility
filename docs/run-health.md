@@ -76,7 +76,7 @@ It reads files, runs `ps` and `squeue`, and samples live-rank CPU. It starts
 and images nothing, exiting 1 when attention is needed.
 
 On a cluster login node the ranks are on a compute node whose processes this
-host cannot see, so the run's Slurm job (`scripts/lib/slurm.sh` names it after
+host cannot see, so the run's Slurm job (`sites/csd3/slurm.sh` names it after
 the run directory) stands in for them: pending is `QUEUED`, and a running job
 is read from what the run has written to the shared filesystem - `HEALTHY`,
 `STALLED` or `STARTING` by the same rules, with no rank, memory or CPU lines.

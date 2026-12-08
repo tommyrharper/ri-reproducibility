@@ -5601,7 +5601,7 @@ All log(Z)s agree within their errors.
   since it doubles the memory channels behind the U-Net's weight stream.
   It needs one job holding both shapes, for example a whole node split
   into two simultaneous 56-CPU searches pinned 0/56 and 28/28, before
-  `scripts/lib/slurm.sh` asks for it.
+  `sites/csd3/slurm.sh` asks for it.
 
 ## Round 111 (diagnostic): one socket against two, same sapphire node
 
@@ -5636,7 +5636,7 @@ All log(Z)s agree within their errors.
   this table, so most of the gain should survive.
 - Production default is a whole node (`--exclusive`), which already gets
   both sockets and per-socket copies. Only a sized (`--mpi-procs`) R2D2 job
-  is exposed: `scripts/lib/slurm.sh` asks for `--ntasks 1 --cpus-per-task N`,
+  is exposed: `sites/csd3/slurm.sh` asks for `--ntasks 1 --cpus-per-task N`,
   which Slurm may place on one socket. Asking for
   `--ntasks=2 --ntasks-per-socket=1 --cpus-per-task=N/2` fixes the shape but
   queued ~30 minutes against ~3 in round 110, so it is documented in
@@ -5646,7 +5646,7 @@ All log(Z)s agree within their errors.
 ## Round 112: `NS_SLURM_SOCKETS=2` for sized jobs
 
 Round 111's placement, as a knob instead of a by-hand `sbatch`.
-`scripts/lib/slurm.sh` now reads `NS_SLURM_SOCKETS` (default 1, unchanged):
+`sites/csd3/slurm.sh` now reads `NS_SLURM_SOCKETS` (default 1, unchanged):
 with 2 and an explicit `NS_MPI_PROCS=N`, a submitted run asks for
 `--ntasks 2 --ntasks-per-socket 1 --cpus-per-task ceil(N/2)` and counts the
 R2D2 pool's shared memory twice in `--mem`, since `auto` then loads one
@@ -5655,7 +5655,7 @@ Whole-node (`--exclusive`) and GPU jobs are unchanged; mpirun ignores the
 two tasks (`OMPI_MCA_ras/plm=^slurm`, round 110), and the batch step sees
 all the job's cores, which is how round 110's 28/28 job ran.
 
-**Verified.** `bash scripts/lib/slurm.sh --self-check` has a case for the
+**Verified.** `bash sites/csd3/slurm.sh --self-check` has a case for the
 split (`--ntasks 2 --ntasks-per-socket 1 --cpus-per-task 3 --mem 23096` for
 5 ranks at 8000+600 MB); shellcheck 0.11 (`uvx --from shellcheck-py`) is
 clean; `sbatch --test-only` on sapphire accepts the 2 x 28 shape. No search
@@ -14843,7 +14843,7 @@ with Slurm off `PATH`, through `uv run --no-project python3` as CI does (the
 system `python3` here is 3.6 and fails every script at `from __future__ import
 annotations`). `resume-nested-sampling-run.sh --self-check` was skipped, as
 the run rules ask. Every step passed except one:
-`scripts/lib/job-env.sh --self-check` failed with "the base OS alone must
+`sites/csd3/job-env.sh --self-check` failed with "the base OS alone must
 pass the check", because the shell that ran it exported
 `LOCALE_ARCHIVE_2_27=/nix/store/...` (a nix-portable login). That case ran
 `env -u NS_SCRATCH_DIR`, so it inherited every other variable from the

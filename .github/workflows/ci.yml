@@ -102,6 +102,13 @@ jobs:
       - name: Check the shared squeue cache
         run: uv run --no-project python3 sites/csd3/queue.py --self-check
 
+      # Both ends on the runner: a fake ssh and two clones (scripts/link.py).
+      - name: Check the link between sites
+        run: uv run --no-project python3 scripts/link.py --self-check
+
+      - name: Check the equivalence comparison
+        run: uv run --no-project python3 scripts/equivalence.py --self-check
+
       - name: Check the benchmark ledger
         run: uv run --no-project python3 scripts/bench.py --self-check
 

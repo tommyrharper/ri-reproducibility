@@ -590,6 +590,37 @@ def stable_seed(global_seed: int, key: str) -> int:
     return (global_seed + int(key[:8], 16)) % (2**31 - 1)
 
 
+def rescore_evaluations(recorded: Path, output_dir: Path, evaluate: Any) -> None:
+    """NS_RESCORE: score recorded parameter sets again, with no sampler.
+
+    `recorded` holds one evaluation per line as another run scored it (params,
+    noise_seed included, and objective; scripts/equivalence.py record). Each
+    rank takes its share and appends {params, recorded, objective} to
+    rescore-<rank>.jsonl, for `./ri equivalence check` to compare: the same
+    numbers from another machine, image or commit mean it runs the same
+    experiment. `evaluate(params, eval_dir, eval_id)` returns the record.
+    """
+    try:
+        from mpi4py import MPI
+
+        size = MPI.COMM_WORLD.Get_size()
+    except ImportError:
+        size = 1
+    rank = mpi_rank()
+    lines = [line for line in recorded.read_text().splitlines() if line.strip()]
+    with (output_dir / f"rescore-{rank}.jsonl").open("a") as out:
+        for index, line in enumerate(lines):
+            if index % size != rank:
+                continue
+            was = json.loads(line)
+            params = was["params"]
+            eval_dir = output_dir / "evaluations" / f"eval-{index + 1:04d}-{params_key(params)}"
+            record = evaluate(params, eval_dir, index + 1)
+            out.write(json.dumps({"params": params, "recorded": was["objective"],
+                                  "objective": record["objective"]}) + "\n")
+            out.flush()
+
+
 def sidecar_command(image: str, prefix: list[str] | None = None) -> list[str]:
     """The WSClean image's entrypoint, as the zygote wants argv[0] spelled."""
     return [*(prefix or []), "wsclean"]

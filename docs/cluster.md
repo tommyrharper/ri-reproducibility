@@ -1,8 +1,9 @@
 # Running on CSD3
 
-This branch (`cluster`) runs the searches on Cambridge's CSD3
-(<https://docs.hpc.cam.ac.uk/>) under Slurm, without Docker. It is the branch
-to use on the cluster; `main` stays the Docker one.
+CSD3 (<https://docs.hpc.cam.ac.uk/>) is the `csd3` site (`sites/csd3/`,
+`sites/CONTRACT.md`): searches run under Slurm and Apptainer, without Docker.
+`./ri images push csd3`, `./ri deploy` and `./ri pull` (docs/sites.md) do
+from another machine what this page describes by hand.
 
 ## What changes and what does not
 
@@ -99,7 +100,7 @@ squeue -u $USER                            # the job, named after the run
 ```
 
 `./ri search` and `./ri resume` submit a job when they are run outside a
-Slurm allocation on a host that has `sbatch` (`scripts/lib/slurm.sh`); inside
+Slurm allocation on a host that has `sbatch` (`sites/csd3/slurm.sh`); inside
 `sintr` or a batch script, and on a host without Slurm, they run in place as
 they always did - inside an allocation, in the job's own environment rather
 than the calling shell's (`ns_enter_job_env`; next section). The run directory is claimed on the login node, so the job is
@@ -117,7 +118,7 @@ interactive tooling on a CSD3 account may well live there (a nix-portable
 store, uv's own install, dotfiles). `ns_submit_run` submits with
 `--export=NIL` - not `NONE`, which on this Slurm rebuilds the environment by
 running the login shell, `~/.bashrc` and all, on the compute node - and the
-job starts in `scripts/lib/job-env.sh`, which:
+job starts in `sites/csd3/job-env.sh`, which:
 
 - empties the environment down to `SLURM_*`, however the job was submitted -
   and a run started by hand inside `sintr` or a batch script of your own
@@ -146,12 +147,12 @@ install -D -m 755 "$(command -v uv)" "$W/.local/bin/uv"   # a standalone uv, not
 export UV_PYTHON_INSTALL_DIR=$W/.local/share/uv/python    # also in ~/.bashrc, so ./ri agrees
 "$W/.local/bin/uv" python install "$(cat .python-version)"
 rm -rf .venv && "$W/.local/bin/uv" sync
-bash scripts/lib/job-env.sh --check                       # the job's environment, checked here
+bash sites/csd3/job-env.sh --check                       # the job's environment, checked here
 ```
 
 `--check` builds exactly what a job would get, with the settings this shell
 would hand it, and says `nothing resolves into /home or a Nix store` or what
-does. `bash scripts/lib/job-env.sh --self-check` tests the check itself.
+does. `bash sites/csd3/job-env.sh --self-check` tests the check itself.
 
 Sizing: without `--mpi-procs` the job takes a whole node (`--exclusive`;
 CSD3 refuses `--mem 0`) and the run script sizes the ranks from the allocation; with it the
@@ -278,7 +279,7 @@ two minutes. What here would otherwise break that:
 
 - `./ri health` and `./ri runs` - and so `./ri tui`, which reruns them every
   five seconds - share one cached `squeue` answer per user
-  (`scripts/slurm_queue.py`, `~/.cache/ri/`), refreshed at most every 120s
+  (`sites/csd3/queue.py`, `~/.cache/ri/`), refreshed at most every 120s
   (`RI_SQUEUE_TTL`). A submission drops the cache, so a new run shows as queued
   at once; a job that has just ended can read as live for up to two minutes.
   `ns_run_is_live` (the guard in front of `./ri resume` and `--output-dir`)

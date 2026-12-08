@@ -51,6 +51,7 @@ SEARCH_ENV = (
     ("omp_threads", "R2D2_OMP_THREADS"),
     ("device", "R2D2_DEVICE"),
     ("output_dir", "OUTPUT_DIR"),
+    ("rescore", "NS_RESCORE"),
 )
 
 # Scheduler flags, on search and resume: the site's submit hook reads them
@@ -103,6 +104,30 @@ def do_images(args):
     return {}, [[script, *([] if script != "scripts/images.sh" else [args.action]), *args.dir]]
 
 
+# The link to another site. scripts/link.py parses these itself: what follows
+# `remote --` and `try BRANCH --` is another ./ri command line.
+LINK_COMMANDS = {
+    "status": "this checkout's site, commit and runs (--json for a program)",
+    "remote": "run ./ri at another site: ./ri remote [--site S] -- <ri args>",
+    "deploy": "check a pushed commit out at another site: ./ri deploy [--site S] [REF]",
+    "try": "run a branch in its own worktree there: ./ri try BRANCH [-- <ri args>]",
+    "pull": "copy runs from another site into results/: ./ri pull [--try BRANCH] [--all] [RUN...]",
+}
+
+
+def link_command(argv):
+    """The scripts/link.py call for a link command line, else None."""
+    flags = [arg for arg in argv[:1] if arg in ("-n", "--dry-run")]
+    rest = argv[len(flags):]
+    if rest[:1] and rest[0] in LINK_COMMANDS:
+        return bool(flags), uv("scripts/link.py", *rest)
+    return None
+
+
+def do_equivalence(args):
+    return {}, [uv("scripts/equivalence.py", args.action, *args.rest)]
+
+
 def do_site(args):
     return {}, [["uv", "run", "--no-project", "--python", ">=3.11", "python",
                  "scripts/lib/sites.py", "--show", *(["--json"] if args.json else [])]]
@@ -130,8 +155,10 @@ def do_search(args):
         env["NS_ENABLE_PARAMS"] = ",".join(args.enable_param)
     if args.disable_param:
         env["NS_DISABLE_PARAMS"] = ",".join(args.disable_param)
-    # No build in front of it: the SIFs are whatever `./ri images import` last
-    # made, and the run script refuses to start if one is missing.
+    if args.rescore:  # scores what it is given once: nothing to retry or benchmark
+        env.update(NS_RETRIES="0", NS_BENCH_RECORD="0")
+    # No build step here: the run script makes a missing SIF where the site
+    # builds its own, and refuses to start without one elsewhere.
     commands = [[SEARCH_SCRIPT[args.imager]]]
     if args.then:
         # main() stops at the first command that fails, so the second search
@@ -423,6 +450,20 @@ def build_parser():
                                                "for sif, image names; for push, the site; "
                                                "for patch-wsclean, the output SIF")
 
+    for name, text in LINK_COMMANDS.items():  # listed here, run by link_command
+        add(name, None, text)
+
+    equivalence = add(
+        "equivalence", do_equivalence, "do two machines, images or commits score alike",
+        description="record RUN [-n N] [-o FILE]: write N of a run's evaluations "
+                    "(parameters, noise seed, objective) to results/equivalence/<run>.jsonl. "
+                    "`./ri search <imager> --rescore FILE` then scores exactly those "
+                    "again, with no sampler, on whatever this checkout and machine run. "
+                    "check RUN [--rtol X] [--json]: compare what the rescore got with "
+                    "what was recorded; exits 1 past the tolerance. docs/sites.md.")
+    equivalence.add_argument("action", choices=("record", "check"))
+    equivalence.add_argument("rest", nargs=argparse.REMAINDER)
+
     site = add("site", do_site, "which site this machine is, and what that changes",
                description="Prints the site this machine resolves to (RI_SITE, else "
                            "the sites/<site>/site.toml whose `hosts` matches), the "
@@ -553,6 +594,9 @@ def build_parser():
         "--output-dir",
         help="run directory, which must be inside the repository - the containers see nothing else [OUTPUT_DIR]",
     )
+    search.add_argument("--rescore", metavar="FILE",
+                        help="score the evaluations `./ri equivalence record` wrote to FILE "
+                             "again instead of searching, for `./ri equivalence check` [NS_RESCORE]")
     search.add_argument("--enable-param", action="append", metavar="NAME",
                         help="search this parameter_space dimension even if defaults.toml "
                              "has it disabled; repeatable [NS_ENABLE_PARAMS]")
@@ -898,6 +942,13 @@ def build_parser():
 
 
 def main(argv=None):
+    argv = sys.argv[1:] if argv is None else list(argv)
+    linked = link_command(argv)
+    if linked:
+        if linked[0]:
+            print(shlex.join(linked[1]))
+            return 0
+        return subprocess.run(linked[1], cwd=REPO_ROOT, check=False).returncode
     args = build_parser().parse_args(argv)
     # argparse.REMAINDER keeps the `--` separator; record-environment.sh adds
     # its own, so drop it here.
