@@ -178,6 +178,7 @@ def start(kind: str, name: str, args: list[str]) -> dict:
     container = f"ri-{kind}-{name}"
     mounts = [str(REPO), SOCKET, f"{HOME}/.local/share/uv", f"{HOME}/.cache/uv", "/tmp", "/dev/shm"]
     cmd = ["docker", "run", "-d", "--name", container, "--label", f"ri.lifeos={kind}", "--pid", "host",
+           "--log-opt", "max-size=20m", "--log-opt", "max-file=1",  # a progress bar redraws for days
            "-w", str(REPO), "-e", f"HOME={HOME}", "-e", f"DOCKER_HOST=unix://{SOCKET}",
            # the rank budget the owner's own shells keep, so searches started here and there share it
            "-e", "NS_RANK_BUDGET_DIR=/tmp/ri-ns-rank-budget-1000",
