@@ -1,0 +1,26 @@
+name: ri-lifeos
+services:
+  app:
+    build: .
+    image: ri-lifeos:local
+    restart: unless-stopped
+    # ./ri tells a live run by its ranks' processes, so it has to see the host's
+    pid: host
+    environment:
+      LIFEOS_STATE: /state
+      RI_REPO: ${HOME}/ri-reproducibility
+      RI_IMAGE: ri-lifeos:local
+      # rootless Docker: container root is the owner. Paths are the host's, as
+      # ./ri hands them to the containers it starts.
+      HOME: ${HOME}
+      DOCKER_HOST: unix://${XDG_RUNTIME_DIR:-/run/user/1000}/docker.sock
+    volumes:
+      - ${HOME}/.local/share/lifeos/state/ri-reproducibility:/state
+      - ${HOME}/ri-reproducibility:${HOME}/ri-reproducibility
+      - ${XDG_RUNTIME_DIR:-/run/user/1000}/docker.sock:${XDG_RUNTIME_DIR:-/run/user/1000}/docker.sock
+      # uv's Pythons, which the repo's .venv points into, and its cache
+      - ${HOME}/.local/share/uv:${HOME}/.local/share/uv:ro
+      - ${HOME}/.cache/uv:${HOME}/.cache/uv
+      # the csd3 host entry and any ssh master the owner has open to it
+      - ${HOME}/.ssh:/root/.ssh:ro
+    # no ports: reachable only through the LifeOS edge, which does the login
