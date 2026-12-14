@@ -97,8 +97,8 @@ def runs(fresh: bool = False) -> dict:
             refresh_runs()
         else:
             threading.Thread(target=refresh_runs, daemon=True).start()
-    elif runs_cache["runs"] is None:
-        with runs_lock:  # the first read, under way in another request
+    elif fresh or runs_cache["runs"] is None:
+        with runs_lock:  # a read under way in another request
             pass
     return {"runs": runs_cache["runs"] or [], "error": runs_cache["error"], "at": runs_cache["at"]}
 
