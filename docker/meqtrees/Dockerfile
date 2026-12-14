@@ -22,11 +22,11 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && apt-get update \
     && printf 'path-include=/usr/share/doc/makems/*\n' > /etc/dpkg/dpkg.cfg.d/zzz-include-makems-doc \
     && apt-get install -y --no-install-recommends \
-        casacore-data=20250826-160001-5 \
+        casacore-data=20261128-151504-6 \
         makems=1.5.6-1kern1 \
-        meqtrees=1.8.0-1kern1 \
-        meqtrees-timba=1.11-1kern1 \
-        python3-meqtrees-cattery=1.8.0-1kern1 \
+        meqtrees=1.8.0-2kern1 \
+        meqtrees-timba=1.11-2kern1 \
+        python3-meqtrees-cattery=1.8.0-2kern1 \
         python3-casacore=3.7.1-1kern2 \
         python3-numpy \
     && rm -rf /var/lib/apt/lists/*
