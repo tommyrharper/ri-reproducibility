@@ -121,3 +121,6 @@ jobs:
 
       - name: Check the CLI
         run: uv run --no-project scripts/test_cli.py
+
+      - name: Check the LifeOS page's server
+        run: uv run --no-project python3 lifeos/test_server.py
