@@ -6,25 +6,22 @@ _SIDECAR_PIDS=()
 _SIDECAR_COMMANDS=()
 _SIDECAR_JSON=""
 
-# Bind each container to one host /dev/shm directory for its in-flight
-# Measurement Set. It avoids copying between private container tmpfses and is
-# disabled when host /dev/shm is unavailable; readers then use the old path.
+# Shared host /dev/shm dir for in-flight Measurement Sets, so containers avoid
+# copying between private tmpfses. Off when host /dev/shm is unwritable.
 if [ -z "${NS_SCRATCH_DIR:-}" ] && [ -w /dev/shm ]; then
   NS_SCRATCH_DIR="/dev/shm/ri-ns-scratch-$$"
   mkdir -p "${NS_SCRATCH_DIR}"
 fi
 export NS_SCRATCH_DIR="${NS_SCRATCH_DIR:-}"
 
-# Backgrounded: `docker rm --force` of the three containers costs ~0.4s, and
-# waiting for it is 8% of the run's wall clock spent after every result is
-# already on disk. The orphaned `docker rm` outlives this shell and finishes.
+# Backgrounded: waiting on `docker rm` costs ~0.4s (8% of wall clock) after
+# results are on disk. It outlives this shell and finishes.
 _sidecar_remove() {
   if [ "${#SIDECAR_NAMES[@]}" -gt 0 ]; then
     docker rm --force "${SIDECAR_NAMES[@]}" >/dev/null 2>&1 &
   fi
   if [ -n "${NS_SCRATCH_DIR:-}" ]; then
-    # Containers may leave root-owned evaluation directories. Best-effort
-    # cleanup must not replace a successful search's exit status.
+    # Root-owned leftovers must not fail a successful search.
     rm -rf "${NS_SCRATCH_DIR}" 2>/dev/null || true
   fi
 }
@@ -44,34 +41,23 @@ sidecar_launch() {
   done
   name="ri-ns-sidecar-$$-${#SIDECAR_NAMES[@]}"
   SIDECAR_NAME="${name}"
-  # Which run owns this container, for the leak rule in rank-budget.sh. The pid
-  # in the name is this shell's, and this shell can die while the run it
-  # started carries on - the ranks are children of containerd-shim, not of it -
-  # so the pid alone called a live run's containers abandoned and offered them
-  # up to `docker rm --force`. OUTPUT_DIR is read from the caller's scope
-  # because both run scripts have it by the time they source this file, the
-  # same way REPO_ROOT is read below; a caller without one (the self-check)
-  # simply gets no label and falls back to the pid rule.
+  # Owning run, for rank-budget.sh's leak rule: this shell's pid can die while
+  # the run lives on, so the pid alone got live containers reaped. Without
+  # OUTPUT_DIR (self-check) the pid rule applies.
   local -a label=()
   if [ -n "${OUTPUT_DIR:-}" ]; then
     label=(--label "ri.run-dir=${OUTPUT_DIR}")
   fi
-  # macOS ships bash 3.2, where expanding an empty array under `set -u` is an
-  # "unbound variable" error rather than nothing - so a sidecar with no extra
-  # docker arguments, which is most of them, could not start there at all. The
-  # `${a[@]+"${a[@]}"}` form expands to nothing when empty on both. The slice
-  # needs its own array because the guard cannot wrap a slice.
+  # bash 3.2 (macOS) errors on empty arrays under `set -u`; `${a[@]+"${a[@]}"}`
+  # guards that, and cannot wrap a slice, hence a separate array.
   local -a entrypoint_args=()
   if [ "${#command[@]}" -gt 1 ]; then
     entrypoint_args=("${command[@]:1}")
   fi
   local -a scratch_args=()
   if [ -n "${NS_SCRATCH_DIR:-}" ]; then
-    # The path is also in the environment, not just on the argv the rank sends:
-    # the simulator assembles its Measurement Set in the destination directory
-    # when that is already this tmpfs, so that its closing move is a rename
-    # rather than a copy off the container's own /dev/shm - see
-    # scratch_root_for() in simulate_point_source_ms.py.
+    # Also in the env so the simulator builds in place and renames instead of
+    # copying - see scratch_root_for() in simulate_point_source_ms.py.
     scratch_args=(-v "${NS_SCRATCH_DIR}:${NS_SCRATCH_DIR}" -e "NS_SCRATCH_DIR=${NS_SCRATCH_DIR}")
   fi
   local -a run=(
@@ -85,24 +71,17 @@ sidecar_launch() {
     ${args[@]+"${args[@]}"}
     --entrypoint "${command[0]}" "${image}" ${entrypoint_args[@]+"${entrypoint_args[@]}"}
   )
-  # Kept so `sidecar_restore` can start this exact container again. Quoted with
-  # %q into one string because bash has no array of arrays; nothing else reads
-  # it, so the eval that replays it only ever sees this shell's own quoting.
+  # For sidecar_restore. %q-quoted string since bash has no array of arrays;
+  # the eval only ever sees this shell's own quoting.
   _SIDECAR_COMMANDS+=("$(printf '%q ' "${run[@]}")")
   "${run[@]}" >/dev/null &
   _SIDECAR_PIDS+=("$!")
   SIDECAR_NAMES+=("${SIDECAR_NAME}")
   _SIDECAR_JSON="${_SIDECAR_JSON}${_SIDECAR_JSON:+,}\"${image}\":\"${SIDECAR_NAME}\""
-  # Exported here, not in sidecar_wait: the name is known as soon as the launch
-  # is issued, so a caller can build the command that consumes it while the
-  # containers are still coming up.
+  # Exported now so callers can build commands while containers start.
   export NS_SIDECARS="{${_SIDECAR_JSON}}"
-  # INT and TERM as well as EXIT: bash does not run an EXIT trap when it dies
-  # on an uncaught signal, so a Ctrl-C or a `timeout` left the sidecars
-  # running with no parent. An abandoned R2D2 sidecar holds its whole warm
-  # worker pool - measured at 33.7GB - which then counts against every later
-  # run's memory budget (see scripts/lib/rank-budget.sh) until someone
-  # notices. Cleaning up twice is harmless; the second `docker rm` just fails.
+  # EXIT does not fire on uncaught signals; a leaked R2D2 sidecar holds ~33.7GB
+  # against later runs' memory budget. Double cleanup is harmless.
   trap '_sidecar_remove' EXIT
   trap '_sidecar_remove; exit 130' INT
   trap '_sidecar_remove; exit 143' TERM
@@ -116,8 +95,7 @@ sidecar_restore() {
       continue
     fi
     echo "sidecar_restore: ${SIDECAR_NAMES[$i]} is gone, starting it again" >&2
-    # `--rm` leaves nothing behind on a clean death, but a container the daemon
-    # still has a record of (created, exited, being removed) keeps the name.
+    # A container the daemon still records keeps the name despite `--rm`.
     docker rm --force "${SIDECAR_NAMES[$i]}" >/dev/null 2>&1 || true
     eval "${_SIDECAR_COMMANDS[$i]}" >/dev/null &
     _SIDECAR_PIDS+=("$!")
@@ -151,9 +129,7 @@ if [ "${BASH_SOURCE[0]}" = "$0" ] && [ "${1:-}" = "--self-check" ]; then
   set -euo pipefail
   REPO_ROOT="${REPO_ROOT:-$(pwd)}"
   _log="$(mktemp)"
-  # SC2329 is 0.11.0's spelling of the same finding SC2317 raised through
-  # 0.10.0; both are listed so the gate stays green across the spread apt
-  # gives across runner images.
+  # SC2329 is shellcheck 0.11's name for SC2317; both for mixed runner images.
   # shellcheck disable=SC2317,SC2329  # called indirectly, by sidecar_launch below
   docker() { printf '%s\n' "$*" >>"${_log}"; }
   sidecar_launch linux/amd64 img:a -v /sock:/sock
