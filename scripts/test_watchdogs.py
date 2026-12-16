@@ -17,10 +17,8 @@ SLOWEST_SIMULATE_SECONDS = 0.60
 SLOWEST_CONVERT_SECONDS = 1.42
 SLOWEST_PREDICT_SECONDS = 0.34
 
-# Idle single-rank predict against makems' NTimes, measured on the meqtrees
-# image (nchan makes almost no difference: 1200x4 and 1200x8 are 1.82s and
-# 1.88s). The ladder has to hold against the top of this, not against the
-# bottom, which is the whole reason both bounds scale.
+# Idle single-rank predict seconds by makems NTimes, on the meqtrees image (nchan
+# barely matters). Bounds scale so they hold at the top, not just the bottom.
 MEASURED_PREDICT_SECONDS = {9: 0.04, 120: 0.20, 300: 0.49, 449: 0.72, 600: 0.97, 897: 1.42, 1200: 1.88}
 # The largest NTimes the parameter space can ask for: 20 minutes at a 1s dump.
 MOST_TIME_SAMPLES = 1200
@@ -90,10 +88,8 @@ def check_bounds_scale_with_the_measurement_set() -> None:
         f"({common.predict_wait_seconds(9)}s to "
         f"{common.predict_wait_seconds(MOST_TIME_SAMPLES)}s); it is scalar in all but name"
     )
-    # The rank's bound carries a deliberately large fixed base, so it grows less
-    # steeply than the worker's. What has to hold is that its headroom never
-    # shrinks: every extra second the worker may spend on its two predicts is a
-    # second the rank has already agreed to wait.
+    # The rank's bound has a large fixed base, so it grows slower than the
+    # worker's; its headroom must still cover every extra worker predict second.
     for n_times in (*MEASURED_PREDICT_SECONDS, MOST_TIME_SAMPLES):
         grew = common.simulate_reply_timeout(n_times) - common.simulate_reply_timeout(9)
         allowed = common.WORKER_PREDICT_ATTEMPTS * (

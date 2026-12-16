@@ -103,10 +103,8 @@ type model struct {
 	height int
 }
 
-// What the form can launch: one imager, or one and then the other. A chained
-// pair runs as a single detached `./ri search --then`, so the second search
-// starts only if the first finished, and the two never share the host - see
-// the --then flag in ./ri and docs/nested-sampling-throughput.md.
+// What the form can launch: one imager, or one then the other via `./ri search
+// --then`, so they never share the host (docs/nested-sampling-throughput.md).
 var targets = []target{
 	{first: "wsclean"},
 	{first: "r2d2"},
@@ -129,8 +127,7 @@ type launch struct {
 }
 
 func newModel(r ri) model {
-	// No imager column: it is the run name's first word. No start time either:
-	// the name carries the timestamp, so only the age is worth the width.
+	// No imager or start-time columns: the run name carries both.
 	columns := []table.Column{
 		{Title: "run", Width: 40},
 		{Title: "status", Width: 10},
@@ -164,8 +161,7 @@ func newModel(r ri) model {
 }
 
 func (m model) Init() tea.Cmd {
-	// The scan lands in a millisecond or two and the listing a few hundred
-	// later, so the table has names and ages in it almost immediately.
+	// The fast disk scan fills the table before the slower listing lands.
 	return tea.Batch(scanRuns(m.ri), loadRuns(m.ri), tick())
 }
 
@@ -297,8 +293,7 @@ func (m *model) setRows() {
 	rows := []table.Row{}
 	for _, run := range m.visible() {
 		if run.Preliminary {
-			// Blank rather than zeroes: none of these are known yet, and a 0
-			// in the evals column would read as a run that scored nothing.
+			// Blank, not zeroes: 0 evals would look like a run that scored nothing.
 			rows = append(rows, table.Row{run.Name, "", "", run.age(), "", ""})
 			continue
 		}
@@ -341,8 +336,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, tea.Batch(cmd, tick())
 
 	case scanMsg:
-		// Only ever fills an empty table. The listing is authoritative, and a
-		// scan that lost the race must not put half-known rows back.
+		// Only fills an empty table: a late scan must not overwrite the listing.
 		if len(m.runs) == 0 {
 			m.runs = msg.runs
 			m.setRows()
@@ -411,8 +405,7 @@ func (m model) updateRuns(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.notice = "kept " + name
 			return m, nil
 		}
-		// Re-read the run rather than trust the snapshot d took: the table
-		// refreshes while the prompt is up, and a resumed run must survive.
+		// Re-read: the run may have resumed while the prompt was up.
 		run, ok := m.find(name)
 		if !ok {
 			m.notice = name + " is already gone"
@@ -532,9 +525,8 @@ func (m model) updateForm(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 	case "enter":
 		t := targets[m.imager]
-		// The first search's directory, which is the one this session can name
-		// before it exists. A chained second search claims its own, and the
-		// table picks it up on the next ./ri runs.
+		// Claim the first search's directory; a chained second search claims
+		// its own.
 		dir, err := m.ri.claimRunDir(t.first)
 		if err != nil {
 			m.err = err.Error()
@@ -543,8 +535,7 @@ func (m model) updateForm(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		args := searchArgs(t, m.fields, dir)
 		log, err := m.ri.launch(dir, args)
 		if err != nil {
-			// The directory was claimed for a run that never started, so give
-			// it back rather than leave a name no run can be given again.
+			// Release the claimed name; no run started.
 			os.Remove(filepath.Join(m.ri.root, dir))
 			m.err = err.Error()
 			return m, nil
@@ -581,8 +572,7 @@ func (m model) View() string {
 	return m.runsView()
 }
 
-// fit clips a line to the terminal so a long one cannot wrap the table off
-// screen, without leaving the separator the clip landed on dangling.
+// fit clips a line to the terminal width, trimming any dangling separator.
 func (m model) fit(line string) string {
 	if m.width > 0 {
 		line = lipgloss.NewStyle().MaxWidth(m.width).Render(line)
@@ -603,8 +593,7 @@ func (m model) runsView() string {
 		}
 		lines = append(lines, helpStyle.Render(empty))
 	}
-	// The selected run's objective and box in full, since the columns hold
-	// only initials and truncate: this is where ldr reads as its own name.
+	// The selected run's objective and box in full; columns show only initials.
 	if run, ok := m.selected(); ok {
 		detail := run.objective() + "  ·  " + run.ranges(false)
 		switch {
