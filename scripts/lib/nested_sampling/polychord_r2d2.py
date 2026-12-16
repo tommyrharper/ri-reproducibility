@@ -68,8 +68,7 @@ DEFAULT_R2D2_NUM_CHANS = 64
 DEFAULT_R2D2_ARCHITECTURE = "unet"
 DEFAULT_R2D2_CKPT_REALISATIONS = 1
 
-# Fixed container path for the checkpoint named by R2D2_CKPT_NAME; the run
-# script and `ns_refuse_missing_checkpoints` use the same name on the host.
+# Must match the name the run script and `ns_refuse_missing_checkpoints` use.
 R2D2_CKPT_PATH = f"/checkpoints/{os.environ.get('R2D2_CKPT_NAME', 'R2D2_A1')}"
 
 
@@ -112,10 +111,8 @@ def write_r2d2_config(config_path: Path, data_file: str, output_path: str) -> No
         "sigma_res_tol: 1e-4",
         f"ckpt_path: {R2D2_CKPT_PATH}",
         f"ckpt_realisations: {DEFAULT_R2D2_CKPT_REALISATIONS}",
-        # R2D2's set_common_args() calls torch.set_num_threads() itself, from
-        # psutil's CPU affinity, and that overrides the OMP_NUM_THREADS the
-        # worker's `docker exec` sets. Without this every rank asked torch for
-        # all 20 host CPUs, so the 8 default ranks ran 160 threads on 20 cores.
+        # R2D2 sets torch threads from CPU affinity, overriding OMP_NUM_THREADS;
+        # without this 8 ranks ran 160 threads on 20 cores.
         f"ncpus: {r2d2_thread_count()}",
         "",
     ]
@@ -148,11 +145,8 @@ def evaluate(
             "timing": {"simulate_seconds": simulate_seconds},
         })
 
-    # R2D2 sizes its own pixels from the data and writes no WCS, so the metrics
-    # have to be told the cell size it used. Same figure WSClean is handed as
-    # `-scale`, from the same recorded baseline, so the two score the same sky
-    # - see image_pixel_size_arcsec() in common.py. Read here rather than after
-    # the convert because the convert needs this file's noise sigma too.
+    # R2D2 writes no WCS, so metrics need its cell size - the same one WSClean
+    # gets as `-scale`. Read before the convert, which needs the noise sigma.
     simulation = json.loads((eval_dir / "simulation.json").read_text())
     if "max_proj_baseline_lambda" not in simulation["observation"]:
         raise SystemExit(
@@ -192,9 +186,7 @@ def evaluate(
 
     r2d2_stdout = eval_dir / "r2d2.stdout.log"
     r2d2_stderr = eval_dir / "r2d2.stderr.log"
-    # `imager.py` argv for this rank's long-lived R2D2 worker (see
-    # run_r2d2_imaging): a fresh `docker run` of this image cost ~2.4s warm, of
-    # which ~1.8s was container start plus torch and R2D2 imports.
+    # argv for this rank's long-lived worker, which saves ~1.8s of startup per call.
     r2d2_cmd = [
         "--config",
         str(config_path),
@@ -205,8 +197,7 @@ def evaluate(
         args.r2d2_image, args.platform, args.checkpoints_dir, r2d2_cmd, r2d2_stdout, r2d2_stderr
     )
     peak_memory_bytes = run_result.peak_memory_bytes
-    # The OOM killer's usual victim: retried against a fresh worker already,
-    # so reaching here means the host cannot run this evaluation at all.
+    # Already retried on a fresh worker (usually OOM); the host cannot run this.
     if run_result.returncode == WORKER_DIED:
         raise WorkerDied(f"r2d2 imaging worker died on evaluation {eval_id} ({eval_dir})")
     if run_result.returncode != 0:
@@ -295,7 +286,6 @@ def evaluate(
 
 
 def self_check_r2d2_config_thread_cap() -> None:
-    """`ncpus` must reach the config, or torch takes every host CPU per rank."""
     import tempfile
 
     saved = os.environ.get("R2D2_OMP_THREADS")
@@ -327,10 +317,7 @@ def self_check_worker_death_is_not_scored() -> None:
         platform: str,
     ) -> tuple[Path, list[str], None]:
         eval_dir.mkdir(parents=True, exist_ok=False)
-        # A real simulate always leaves this, and evaluate() reads it before the
-        # convert for the cell size and the noise sigma; a stub without one
-        # takes the run out on FileNotFoundError before reaching what is being
-        # checked here.
+        # evaluate() reads this before the convert.
         (eval_dir / "simulation.json").write_text(
             json.dumps({
                 "observation": {"max_proj_baseline_lambda": 1.0e5},
@@ -364,8 +351,7 @@ def self_check_worker_death_is_not_scored() -> None:
                 pass
             else:
                 raise AssertionError("a dead imaging worker was scored instead of stopping the run")
-            # And nothing was recorded, so no later merge or plot can pick up
-            # an objective for an evaluation the host never actually ran.
+            # No record, so nothing later can score a run that never happened.
             assert load_evaluations_from_dir(root) == []
 
         # A real non-zero exit is still a failure mode, and still scored.
@@ -376,7 +362,6 @@ def self_check_worker_death_is_not_scored() -> None:
             assert record["objective"] == FAILURE_OBJECTIVE
             assert "exit 3" in record["error"]
 
-        # The same split applies to a dead simulate worker.
         globals()["run_r2d2_imaging"] = imaging(0)
         globals()["convert_ms_to_mat"] = lambda *a, **k: WORKER_DIED
         with tempfile.TemporaryDirectory() as tmp:
@@ -428,9 +413,7 @@ def self_check_failure_record_persistence() -> None:
             platform: str,
         ) -> tuple[Path, list[str], None]:
             eval_dir.mkdir(parents=True, exist_ok=False)
-            # A real simulate always leaves this behind, and evaluate() reads it
-            # for the cell size R2D2's images carry no header for and for the
-            # noise sigma the .mat convert needs.
+            # evaluate() reads this for the cell size and noise sigma.
             (eval_dir / "simulation.json").write_text(
                 json.dumps({
                     "observation": {"max_proj_baseline_lambda": 1.0e5},
@@ -484,10 +467,8 @@ def main() -> None:
     output_dir.mkdir(parents=True, exist_ok=True)
     evaluations_dir = output_dir / "evaluations"
     evaluations_dir.mkdir(exist_ok=True)
-    # Before the sidecars, because warming them is where a run is most likely
-    # to die, and a run that dies with no record of its box cannot be told
-    # apart afterwards from one that searched a different one. Rank 0 alone:
-    # every rank ran this line, so twenty of them raced over one file.
+    # Before warm-up, where runs most often die, so a dead run still records
+    # its box. Rank 0 only, or every rank races on the file.
     if mpi_rank() == 0:
         write_json_atomic(output_dir / "parameter-space.json", load_parameter_space())
 
@@ -502,10 +483,7 @@ def main() -> None:
 
     objective_from_metrics, likelihood_framing = resolve_metric(args.metric)
 
-    # key -> objective, not key -> record: nothing reads the record back (the
-    # summary re-reads them all from disk below) and holding them is what made
-    # a resume of a big run cost gigabytes on every rank. `scored` is the eval
-    # id counter the list length used to supply.
+    # Objectives only: holding full records cost gigabytes per rank on resume.
     cache: dict[str, float] = {}
     scored = 0
 
@@ -526,16 +504,11 @@ def main() -> None:
             try:
                 record = evaluate(params, args, eval_dir, eval_id, objective_from_metrics)
             except WorkerDied as exc:
-                # No honest likelihood exists for an evaluation the host never
-                # ran, and any value invented here would steer the sampler.
+                # Any invented likelihood would steer the sampler.
                 abort_run(str(exc))
             except (Exception, SystemExit):
-                # Anything else is a bug in this file, and a bug here used to
-                # hang the job rather than end it. PolyChord calls the
-                # likelihood from Fortran, so the traceback unwinds this rank
-                # only and every other rank waits forever in a collective that
-                # never completes: every core busy, nothing landing, and
-                # run_with_retries never even reached because nothing exited.
+                # A bug here must abort: unwinding through Fortran kills one
+                # rank and leaves the rest hung in a collective.
                 abort_run(traceback.format_exc())
             cache[key] = float(record["objective"])
             print(json.dumps({"eval_id": eval_id, "objective": record["objective"], "params": params}), flush=True)
@@ -553,9 +526,8 @@ def main() -> None:
     resume_path = Path(settings.base_dir) / f"{settings.file_root}.resume"
     settings.write_resume = True
     settings.read_resume = resume_path.exists()
-    # Always adopt disk evaluations: retries can die before PolyChord writes a
-    # resume file, and reusing ids prevents directory collisions. A fresh
-    # retry reuses the cache; a resumed sampler skips ahead, so it may not.
+    # Always adopt: a retry can die before any resume file, and continuing ids
+    # avoids directory collisions.
     done = scored = adopt_completed_evaluations(evaluations_dir, cache)
     if done:
         where = (f"resuming from {resume_path}" if settings.read_resume
@@ -587,9 +559,7 @@ def main() -> None:
                 "max_ndead": args.max_ndead,
                 "seed": args.seed,
                 "mpi_procs": mpi_procs,
-                # Which MPI scheduling this run used, because it changes how
-                # much of the worker-time budget the profiling block can
-                # account for and a run's numbers are unreadable without it.
+                # Profiling numbers are unreadable without this.
                 "synchronous": settings.synchronous,
             },
             "r2d2_fixed_hyperparameters": {
@@ -609,14 +579,11 @@ def main() -> None:
             "profiling": summarize_profiling(all_evaluations, total_wall_seconds, mpi_procs, run_started_epoch),
             "spectral_window_fitting": window_fit_stats,
         }
-        # Rank-based, so it can only run now that every evaluation is scored.
-        # Mutates the records the summary embeds, so summary.json never names
-        # an image this just deleted.
+        # Needs every score; mutates embedded records so summary.json never
+        # names a deleted image.
         prune_run_artefacts(evaluations_dir, all_evaluations)
         summary_path = output_dir / "summary.json"
-        # Atomic: every reader treats a run with a summary.json as finished,
-        # so half of one is a finished run nobody can report on, merge or
-        # resume. See write_json_atomic().
+        # Atomic: readers treat any summary.json as a finished run.
         write_json_atomic(summary_path, summary)
         print(window_fit_summary_line(window_fit_stats))
         print(f"wrote {summary_path}")

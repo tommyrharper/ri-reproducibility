@@ -36,8 +36,7 @@ def redirect_fds(out_path: Path, err_path: Path):
             os.close(saved_err)
 
 
-# Forked workers inherit warm-up pages but reset ru_maxrss, so retain the
-# parent's high-water mark or memory reports omit import cost.
+# Forked children reset ru_maxrss; keep the parent's so reports include warm-up.
 _PEAK_FLOOR = 0
 
 
@@ -77,9 +76,8 @@ def patch_checkpoint_loading() -> None:
     original = util_model.get_DNNs
 
     def load_state_dict_from_state_dict(net, state_dict):
-        # Keyed by identity because a state dict is not hashable. The entry
-        # holds the source dict as well as the normalised one, so the id
-        # cannot be recycled onto a different dict and answer for it.
+        # Keyed by id (dicts are unhashable); the entry pins the source dict so
+        # the id cannot be recycled.
         key = id(state_dict)
         cached = _NORMALIZED_CHECKPOINT_CACHE.get(key)
         if cached is None:
@@ -109,16 +107,13 @@ def warm_imports() -> None:
     os.chdir(R2D2_HOME)
     sys.path.insert(0, str(IMAGER.parent))
     install_lazy_utils()
-    # Reuse imager.py's import block; suppress import-time output from the
-    # JSON reply stream.
+    # Reuse imager.py's imports; keep their output off the JSON reply stream.
     with redirect_fds(Path(os.devnull), Path(os.devnull)):
         try:
             runpy.run_path(str(IMAGER), run_name="__warmup__")
             import torch
 
-            # On the pinned CPU build this selects a faster MKLDNN convolution
-            # path: 59.7-60.3ms versus 65.0-70.6ms for the 128x128 U-Net,
-            # with bit-identical output across three fresh probes.
+            # Selects a faster MKLDNN conv path (~60ms vs ~68ms per U-Net), bit-identical.
             torch.backends.mkldnn.deterministic = True
             interop_threads = int(os.environ.get("R2D2_INTEROP_THREADS", "0"))
             if interop_threads:
@@ -128,13 +123,12 @@ def warm_imports() -> None:
             patch_checkpoint_loading()
             checkpoint_path = Path(os.environ.get("R2D2_CKPT_PATH", "/checkpoints/R2D2_A1"))
             if checkpoint_path.is_dir():
-                # Load before fork: tensor pages stay shared until a child
-                # writes them, instead of paying torch.load once per rank.
+                # Load before fork so ranks share tensor pages instead of each
+                # paying torch.load.
                 sys.modules["utils"].get_DNNs(
                     int(os.environ.get("R2D2_NUM_ITER", "25")), str(checkpoint_path)
                 )
-            # `create_meas_op` imports this backend lazily; preload it after
-            # patching the operator norm.
+            # `create_meas_op` imports this lazily; preload it after patching.
             from ri_measurement_operator.pysrc.measOperator import (  # noqa: F401
                 meas_op_nufft_pytorch_finufft,
             )
@@ -142,23 +136,9 @@ def warm_imports() -> None:
             traceback.print_exc()
 
 
-# FINUFFT's upsampling factor for the operator-norm matvecs only; the imaging
-# transforms keep upstream's 2.0. `get_op_norm` produces one number, the
-# `1/sqrt(2L)` target-dynamic-range heuristic, and the Lanczos solve that
-# produces it already stops at a 1e-3 relative tolerance - against which 1.25
-# costs nothing measurable: over 12 real operators from this parameter space the
-# eigenvalue moves 7.3e-8 at worst and the application count is unchanged at
-# 19.7 (the per-transform error is 5.1e-6, and averaging over a 128x128
-# eigenvector is what turns it into 1e-8).
-#
-# What it buys is the FFT: 1.25 makes the padded grid 160x160 instead of
-# 256x256, measured at 0.598ms per forward/adjoint pair against 0.893ms solo and
-# - because that FFT is what saturates memory bandwidth - a whole imaging
-# request at 51ms against 69ms with eight of them running at once. Over those 12
-# operators the whole solve is 18.1ms at 1.25, 21.4ms at 1.5 and 26.0ms at 2.0.
-# Loosening `eps` instead is nearly free here (0.829ms per pair at 1e-3 against
-# 0.893ms at 1e-6): with ~3000 visibilities against 128x128 modes this transform
-# is FFT-bound, not spreading-bound.
+# Upsampling for operator-norm matvecs only (imaging keeps 2.0): a 160x160 FFT
+# grid instead of 256x256, eigenvalue moves <=7.3e-8 vs the 1e-3 Lanczos tol.
+# See docs/nested-sampling-profiling.md "The operator norm runs on a coarser upsampling grid".
 OP_NORM_UPSAMPFAC = 1.25
 
 
@@ -193,9 +173,7 @@ def patch_nufft_plans() -> None:
                     nufft_type,
                     shape,
                     1,
-                    # pytorch_finufft's defaults for both transform types, plus the
-                    # two the operator passes itself. isign is -1 for type 1 too:
-                    # pytorch_finufft overrides FINUFFT's +1 there.
+                    # Match pytorch_finufft, which forces isign=-1 for type 1 too.
                     eps=1e-6,
                     isign=-1,
                     dtype=dtype,
@@ -203,8 +181,7 @@ def patch_nufft_plans() -> None:
                     modeord=0,
                 )
                 _NUFFT_PLAN_CACHE[cache_key] = made
-            # Workers process one request at a time, so one shared plan can be
-            # retargeted for each new operator without concurrent users.
+            # Safe to share: a worker serves one request at a time.
             made.setpts(points[0], points[1])
             plans[key] = made
         return plans[key]
@@ -253,16 +230,13 @@ def lanczos_largest_eigenvalue(matvec, size: int, dtype, v0=None, max_restarts: 
     return float(eigenvalues[0]), np.ascontiguousarray(eigenvectors[:, 0], dtype=dtype)
 
 
-# Reuse the first converged eigenvector for every operator in this worker.
-# Operators share a dominant subspace, so this cuts real solves from 19.6ms to
-# 14.0ms (24-operator median) while keeping eigenvalue variation below 4e-6,
-# far below ARPACK's 1e-3 tolerance. Freeze the first vector: rolling starts
-# have the same mean cost but a worse 25-application maximum versus 17.
+# First converged eigenvector, reused as every later solve's start (19.6ms ->
+# 14.0ms). Frozen, not rolling: rolling has a worse worst case. See
+# docs/nested-sampling-profiling.md "The start vector is the last eigenvector...".
 _reused_start_vector = None
 
 
 def patch_op_norm() -> None:
-    """Patch `MeasOp.get_op_norm` with the cached Lanczos implementation."""
     import numpy as np
     import torch
     from ri_measurement_operator.pysrc.measOperator.meas_op import MeasOp
@@ -288,8 +262,6 @@ def patch_op_norm() -> None:
         if v0 is not None and (v0.size != length or v0.dtype != dtype):
             v0 = None
 
-        # The Lanczos matvecs run on a coarser FINUFFT upsampling grid than the
-        # imaging transforms do; see OP_NORM_UPSAMPFAC.
         self._ri_upsampfac = OP_NORM_UPSAMPFAC
         try:
             self._op_norm, eigenvector = lanczos_largest_eigenvalue(matvec, length, dtype, v0)
@@ -309,23 +281,12 @@ def serve_pool(fifo_dir: str) -> None:
     """Fork one warmed worker per FIFO pair in `fifo_dir`."""
     global _PEAK_FLOOR
     bases = sorted(str(path)[: -len(".in")] for path in Path(fifo_dir).glob("*.in"))
-    # A rank attaches by write-opening `<rank>.in` - ENXIO until someone is
-    # reading it - and then read-opening `<rank>.out`, which blocks until
-    # someone is writing it. Opened only by the children, that is not until the
-    # warm-up below has finished, and the rank spends ~1.2s idle in a window
-    # where it has its own sampler to load and evaluation one's simulate and
-    # convert to run. Held here instead, both opens succeed immediately.
-    #
-    # `.out` is O_RDWR because a plain write-open would block until the rank
-    # read-opens, which is the wait this is removing; on a FIFO O_RDWR never
-    # blocks. Holding a writer on it is also what keeps the rank's reply read
-    # from hitting a spurious EOF in the moment between the fork and the child
-    # opening its own end.
+    # Hold both FIFO ends before warm-up so ranks attach at once instead of
+    # idling ~1.2s. `.out` is O_RDWR since that never blocks on a FIFO; the held
+    # writer also stops a spurious reply EOF before the child opens its end.
     keeper = {base: (os.open(f"{base}.in", os.O_RDONLY | os.O_NONBLOCK), os.open(f"{base}.out", os.O_RDWR))
               for base in bases}
     warm_imports()
-    # Set before the fork, so every child reports at least what the warm-up it
-    # inherited already cost.
     _PEAK_FLOOR = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * 1024
     children = {}
     for base in bases:
@@ -335,10 +296,8 @@ def serve_pool(fifo_dir: str) -> None:
             continue
         status = 0
         try:
-            # The child re-opens its own pair inside answer() and wants none of
-            # the inherited ends, its own included: holding the request pipe's
-            # read end open in two processes would keep a request alive after
-            # the one that should answer it has gone.
+            # Drop inherited ends: a second reader would keep a request pipe
+            # alive after its worker died.
             for fds in keeper.values():
                 for fd in fds:
                     os.close(fd)
@@ -346,16 +305,12 @@ def serve_pool(fifo_dir: str) -> None:
         except Exception:
             traceback.print_exc()
             status = 1
-        # _exit, not sys.exit: this child inherited the parent's atexit hooks and
-        # stdio buffers and must run neither.
+        # Skip inherited atexit hooks and stdio buffers.
         os._exit(status)
     while children:
         pid, _status = os.wait()
         base = children.pop(pid)
-        # Dropped as its worker goes, not at the end: while this process holds
-        # them a rank whose worker died would write into a pipe nobody reads
-        # and then wait forever for a reply. Closing here gives it the same
-        # broken pipe and empty reply it gets when there is no pool at all.
+        # Close now, else a rank whose worker died waits forever for a reply.
         for fd in keeper.pop(base, ()):
             os.close(fd)
 
@@ -369,8 +324,7 @@ def answer(fifo_base: str | None) -> None:
     if fifo_base is None:
         requests, replies = sys.stdin, os.fdopen(os.dup(1), "w")
     else:
-        # Same order the caller opens them in: opening a FIFO blocks until the
-        # other end is opened, so a mismatch here deadlocks both processes.
+        # Same order as the caller, or the blocking opens deadlock.
         requests = open(f"{fifo_base}.in")
         replies = open(f"{fifo_base}.out", "w")
     for line in requests:
@@ -474,17 +428,14 @@ def self_check_serve_pool() -> None:
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         (root / "imager.py").write_text("from utils import vprint\n" + _GUARDED_EXIT_IMAGER)
-        # Stands in for `import torch`: one line per interpreter that imports it.
+        # One line per warm-up; the 64MB shows in replies only via _PEAK_FLOOR.
         marker = root / "imports.log"
-        # The 64MB is dropped again before the fork, so it only shows up in a
-        # reply if the warm-up's high-water mark crossed the fork with it.
         package = root / "utils"
         package.mkdir()
         for submodule in _UTILS_SUBMODULES:
             (package / f"{submodule}.py").write_text("")
         (package / "misc.py").write_text(
-            # The sleep is what makes the pre-opened FIFO ends observable: a
-            # rank must be able to attach while this is still running.
+            # Lets the test attach a rank mid-warm-up.
             "import time\n"
             "time.sleep(0.5)\n"
             f"open({str(marker)!r}, 'a').write('x\\n')\n"
@@ -512,8 +463,6 @@ def self_check_serve_pool() -> None:
                     assert time.monotonic() < deadline, f"rank {rank} never got a worker"
                     time.sleep(0.01)
             os.set_blocking(write_fd, True)
-            # What the pre-opened ends buy: rank 0 attaches - both FIFOs, not
-            # just the request one - while the warm-up is still running.
             if rank == 0:
                 assert not marker.exists(), "rank 0's request pipe waited for the warm-up"
             with os.fdopen(write_fd, "w") as requests, open(f"{base}.out") as replies:
@@ -526,7 +475,6 @@ def self_check_serve_pool() -> None:
                 assert reply["returncode"] == code
                 assert reply["peak_memory_bytes"] > 64 * 1024 * 1024, reply
         assert worker.wait(timeout=30) == 0, "the pool did not exit once every worker saw EOF"
-        # The point of forking rather than starting one interpreter per rank.
         assert marker.read_text() == "x\n", f"the warm-up ran more than once: {marker.read_text()!r}"
     print("r2d2 serve pool self-check passed")
 
@@ -544,17 +492,14 @@ def self_check_lanczos_largest_eigenvalue() -> None:
         return
 
     size = 400
-    # Eigenvalues 1.0, 0.999, 0.998, ...: the ratio a power iteration converges
-    # at, mirroring what the measurement operator's spectrum looks like.
+    # Tightly packed top eigenvalues, like the real operator: slow for power iteration.
     spectrum = 1.0 - 0.001 * np.arange(size)
     rng = np.random.default_rng(0)
     basis = np.linalg.qr(rng.standard_normal((size, size)))[0]
     matrix = (basis * spectrum) @ basis.T
     largest, eigenvector = lanczos_largest_eigenvalue(lambda v: matrix @ v, size, np.float64)
 
-    # A neighbouring operator, the way one evaluation's is a neighbour of the
-    # last one's: `matrix`'s converged eigenvector must start it in fewer
-    # applications than `ones` does, which is the whole point of reusing it.
+    # A reused eigenvector must start a neighbouring operator faster than `ones`.
     nudged = matrix + 1e-3 * (basis * np.roll(spectrum, 1)) @ basis.T
     counts = {}
     for label, start in (("ones", None), ("reused", eigenvector)):
@@ -568,8 +513,7 @@ def self_check_lanczos_largest_eigenvalue() -> None:
     assert counts["reused"][1] < counts["ones"][1], counts
     assert abs(counts["reused"][0] - counts["ones"][0]) / counts["ones"][0] < 1e-3, counts
 
-    # The same 1e-5 relative-change test upstream uses, for the comparison the
-    # patch exists to make.
+    # Upstream's power iteration, 1e-5 relative-change stop.
     vector = np.ones(size) / np.sqrt(size)
     previous, applications = 1.0, 0
     while applications < 500:
@@ -580,10 +524,7 @@ def self_check_lanczos_largest_eigenvalue() -> None:
             break
         previous, vector = value, vector / value
     assert abs(value - 1.0) > 1e-4, f"the power iteration was accurate in {applications}; pick a harder spectrum"
-    # Against the power iteration rather than against an absolute number: this
-    # spectrum is the worst case the patch is aimed at, and `tol` is a knob that
-    # trades applications for accuracy, so what has to hold is the comparison
-    # the patch exists to win, not whichever digit today's `tol` happens to hit.
+    # Relative to power iteration, not an absolute digit, so tuning `tol` stays free.
     assert abs(largest - 1.0) < abs(value - 1.0) / 10, (largest, value)
     print("r2d2 op-norm self-check passed")
 
@@ -615,25 +556,17 @@ def self_check_nufft_plan_reuse() -> None:
 
     patch_nufft_plans()
     patched = operator()
-    # The forward transform interpolates off the grid, one output per sampling
-    # point, and is bitwise reproducible. The adjoint spreads onto the grid,
-    # where FINUFFT's own thread partitioning makes the summation order - and so
-    # the last bit or two - vary between two identical calls once the points are
-    # this sparse: 4e-16 relative over ten calls of upstream against itself at
-    # 200 points on 16x16, and exactly zero at the 5616-points-on-128x128 the
-    # PoC actually runs. Hence the tolerance on this one and not the other.
+    # Forward is bitwise reproducible; the adjoint's threaded spreading varies in
+    # the last bit (4e-16) at this sparsity, hence its tolerance.
     assert torch.equal(patched.forward_op(image), visibilities), "the cached plan changed the forward transform"
     assert torch.allclose(patched.adjoint_op(visibilities), adjoint, rtol=1e-12, atol=0.0), (
         "the cached plan changed the adjoint transform"
     )
-    # A batch of more than one is not what the cached plan was built for, so it
-    # has to come back from upstream rather than silently image the first row.
+    # Batches must fall back to upstream, not silently image the first row.
     batch = torch.cat((visibilities, -visibilities), dim=0)
     assert torch.allclose(patched.adjoint_op(batch), upstream.adjoint_op(batch), rtol=1e-12, atol=0.0)
 
-    # `get_op_norm` runs its matvecs on OP_NORM_UPSAMPFAC plans; the imaging
-    # transforms must still come off the 2.0 ones afterwards. Cheap to get
-    # wrong - one missed restore and every later transform silently changes.
+    # One missed upsampfac restore would silently change every later transform.
     patch_op_norm()
     assert patched.get_op_norm(True) > 0.0
     assert torch.equal(patched.forward_op(image), visibilities), "the op-norm plan leaked into imaging"
@@ -666,8 +599,7 @@ def self_check_lazy_utils() -> None:
             import utils
 
             assert utils.vprint == "from misc", utils.vprint
-            # `misc` comes before `noise`, so asking for a name it defines must
-            # not have pulled the expensive tail of the list in behind it.
+            # Finding a name in `misc` must not import later submodules.
             assert "utils.noise" not in sys.modules, "the lazy shim imported past the name it found"
             assert utils.compute_tau == "from noise", utils.compute_tau
             assert "utils.noise" in sys.modules
@@ -712,8 +644,6 @@ def self_check_checkpoint_cache() -> None:
         module.load_state_dict_from_state_dict(Net(), state_dict)
         module.load_state_dict_from_state_dict(Net(), state_dict)
         assert len(_NORMALIZED_CHECKPOINT_CACHE) == 1
-        # The entry pins its source dict, so the id it is keyed by stays that
-        # dict's for as long as the cache holds the answer.
         assert _NORMALIZED_CHECKPOINT_CACHE[id(state_dict)][0] is state_dict
     finally:
         _CHECKPOINT_CACHE.clear()

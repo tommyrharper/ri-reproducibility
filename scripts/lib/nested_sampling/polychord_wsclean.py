@@ -90,14 +90,12 @@ def evaluate(
     eval_id: int,
     objective_from_metrics: Callable[[dict[str, float]], float],
 ) -> dict[str, Any]:
-    # Opens the wall-clock interval write_evaluation_record() closes, which is
-    # what lets the profiler tell PolyChord's time from idle time.
+    # Lets the profiler separate PolyChord time from idle time.
     mark_evaluation_start()
     sim_start = time.perf_counter()
     ms_path, sim_cmd, sim_error = simulate_measurement_set(params, eval_dir, args.meqtrees_image, args.platform)
     simulate_seconds = time.perf_counter() - sim_start
-    # A dead worker is the host failing, not the algorithm, so it is never
-    # scored - see WORKER_DIED in common.py.
+    # Dead worker is a host failure, never scored.
     if sim_error is not None and sim_error.returncode == WORKER_DIED:
         raise WorkerDied(f"simulate worker died on evaluation {eval_id} ({eval_dir})")
     if sim_error is not None:
@@ -111,9 +109,7 @@ def evaluate(
             "timing": {"simulate_seconds": simulate_seconds},
         })
 
-    # R2D2 sizes its pixels from the data; WSClean has to be told. Reading the
-    # figure the simulator recorded keeps the two imaging the same sky - see
-    # image_pixel_size_arcsec() in common.py.
+    # Same cell size R2D2 derives, so both image the same sky.
     simulation = json.loads((eval_dir / "simulation.json").read_text())
     if "max_proj_baseline_lambda" not in simulation["observation"]:
         raise SystemExit(
@@ -197,10 +193,7 @@ def evaluate(
             source_m_arcsec=params["source_m_arcsec"],
         )
         objective = objective_from_metrics(metrics)
-        # Why CLEAN stopped and how far it got. Read now, while the log is
-        # still beside the evaluation: the retention policy keeps the log for
-        # only a few hundred evaluations a run, and these three fields are the
-        # part of it that has to outlive that.
+        # Read now: retention later deletes most logs.
         metrics.update(clean_convergence_from(wsclean_stdout))
     except Exception as exc:
         metrics_seconds = time.perf_counter() - metrics_start
@@ -285,8 +278,7 @@ def self_check_failure_record_persistence() -> None:
             platform: str,
         ) -> tuple[Path, list[str], None]:
             eval_dir.mkdir(parents=True, exist_ok=False)
-            # A real simulate always leaves this behind, and evaluate() reads it
-            # for the WSClean cell size.
+            # evaluate() reads this for the cell size.
             (eval_dir / "simulation.json").write_text(
                 json.dumps({"observation": {"max_proj_baseline_lambda": 1.0e5}})
             )
@@ -308,10 +300,8 @@ def self_check_failure_record_persistence() -> None:
         def failing_metrics(*args: Any, **kwargs: Any) -> dict[str, float]:
             raise ValueError("bad fits")
 
-        # An imager the OOM killer took is the host failing, not the algorithm:
-        # it has to raise rather than write a record, or FAILURE_OBJECTIVE lands
-        # on the machine's memory limit and PolyChord maximises towards it. See
-        # docs/robustness.md.
+        # OOM must raise, not score, or PolyChord maximises towards the host's
+        # memory limit. See docs/robustness.md.
         def oom_killed_wsclean(
             image: str,
             platform: str,
@@ -363,10 +353,8 @@ def main() -> None:
     output_dir.mkdir(parents=True, exist_ok=True)
     evaluations_dir = output_dir / "evaluations"
     evaluations_dir.mkdir(exist_ok=True)
-    # Before the sidecars, because warming them is where a run is most likely
-    # to die, and a run that dies with no record of its box cannot be told
-    # apart afterwards from one that searched a different one. Rank 0 alone:
-    # every rank ran this line, so twenty of them raced over one file.
+    # Before warm-up, where runs most often die, so a dead run still records
+    # its box. Rank 0 only, or every rank races on the file.
     if mpi_rank() == 0:
         write_json_atomic(output_dir / "parameter-space.json", load_parameter_space())
 
@@ -374,9 +362,7 @@ def main() -> None:
         sidecar_command(args.wsclean_image)
         sidecar_worker(args.wsclean_image, args.platform, [ZYGOTE_COMMAND])
 
-    # Before `import pypolychord`, so the rank's sidecar attachments come up
-    # while the sampler is still loading. Joined just below, right before the
-    # first evaluation can ask for one.
+    # Start before `import pypolychord` so warm-up overlaps the import.
     warm = prewarm(
         lambda: simulate_worker(args.meqtrees_image, args.platform),
         warm_wsclean,
@@ -387,10 +373,7 @@ def main() -> None:
 
     objective_from_metrics, likelihood_framing = resolve_metric(args.metric)
 
-    # key -> objective, not key -> record: nothing reads the record back (the
-    # summary re-reads them all from disk below) and holding them is what made
-    # a resume of a big run cost gigabytes on every rank. `scored` is the eval
-    # id counter the list length used to supply.
+    # Objectives only: holding full records cost gigabytes per rank on resume.
     cache: dict[str, float] = {}
     scored = 0
 
@@ -414,16 +397,11 @@ def main() -> None:
             try:
                 record = evaluate(params, args, eval_dir, eval_id, objective_from_metrics)
             except WorkerDied as exc:
-                # No honest likelihood exists for an evaluation the host never
-                # ran, and any value invented here would steer the sampler.
+                # Any invented likelihood would steer the sampler.
                 abort_run(str(exc))
             except (Exception, SystemExit):
-                # Anything else is a bug in this file, and a bug here used to
-                # hang the job rather than end it. PolyChord calls the
-                # likelihood from Fortran, so the traceback unwinds this rank
-                # only and every other rank waits forever in a collective that
-                # never completes: every core busy, nothing landing, and
-                # run_with_retries never even reached because nothing exited.
+                # A bug here must abort: unwinding through Fortran kills one
+                # rank and leaves the rest hung in a collective.
                 abort_run(traceback.format_exc())
             cache[key] = float(record["objective"])
             print(json.dumps({"eval_id": eval_id, "objective": record["objective"], "params": params}), flush=True)
@@ -437,14 +415,12 @@ def main() -> None:
     settings.max_ndead = args.max_ndead
     settings.seed = args.seed
     settings.synchronous = os.environ.get("NS_SYNCHRONOUS", "0") != "0"
-    # Checkpoint long runs; `--output-dir <interrupted run>` resumes, while a
-    # fresh run without a resume file starts clean.
+    # Resumable via `--output-dir <interrupted run>`.
     resume_path = Path(settings.base_dir) / f"{settings.file_root}.resume"
     settings.write_resume = True
     settings.read_resume = resume_path.exists()
-    # Always adopt disk evaluations: retries can die before PolyChord writes a
-    # resume file, and reusing ids prevents directory collisions. A fresh
-    # retry reuses the cache; a resumed sampler skips ahead, so it may not.
+    # Always adopt: a retry can die before any resume file, and continuing ids
+    # avoids directory collisions.
     done = scored = adopt_completed_evaluations(evaluations_dir, cache)
     if done:
         where = (f"resuming from {resume_path}" if settings.read_resume
@@ -476,9 +452,7 @@ def main() -> None:
                 "max_ndead": args.max_ndead,
                 "seed": args.seed,
                 "mpi_procs": mpi_procs,
-                # Which MPI scheduling this run used, because it changes how
-                # much of the worker-time budget the profiling block can
-                # account for and a run's numbers are unreadable without it.
+                # Profiling numbers are unreadable without this.
                 "synchronous": settings.synchronous,
             },
             "wsclean_fixed_hyperparameters": {
@@ -486,8 +460,7 @@ def main() -> None:
                 "mgain": DEFAULT_WSCLEAN_MGAIN,
                 "auto_threshold": DEFAULT_WSCLEAN_AUTO_THRESHOLD,
                 "image_dim": image_dim(),
-                # `-scale` is derived per evaluation from this and the sampled
-                # sky, not fixed; each record carries its own image_pixel_size_arcsec.
+                # `-scale` varies per evaluation; see each record's image_pixel_size_arcsec.
                 "super_resolution": DEFAULT_SUPER_RESOLUTION,
             },
             "parameter_space": load_parameter_space(),
@@ -497,14 +470,11 @@ def main() -> None:
             "profiling": summarize_profiling(all_evaluations, total_wall_seconds, mpi_procs, run_started_epoch),
             "spectral_window_fitting": window_fit_stats,
         }
-        # Rank-based, so it can only run now that every evaluation is scored.
-        # Mutates the records the summary embeds, so summary.json never names
-        # an image this just deleted.
+        # Needs every score; mutates embedded records so summary.json never
+        # names a deleted image.
         prune_run_artefacts(evaluations_dir, all_evaluations)
         summary_path = output_dir / "summary.json"
-        # Atomic: every reader treats a run with a summary.json as finished,
-        # so half of one is a finished run nobody can report on, merge or
-        # resume. See write_json_atomic().
+        # Atomic: readers treat any summary.json as a finished run.
         write_json_atomic(summary_path, summary)
         print(window_fit_summary_line(window_fit_stats))
         print(f"wrote {summary_path}")

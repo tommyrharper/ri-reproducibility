@@ -2,8 +2,8 @@
 # Clamp rank count to memory; reservations prevent concurrent overcommit.
 # Source this, then call `ns_budget_ranks <requested> <MB per rank> <label>`.
 # NS_RANK_BUDGET_DIR and NS_AVAILABLE_MB override state for checks.
-# ponytail: a fixed MB-per-rank measured on one host, not a live measurement.
-# Re-measure after a material change to the imaging stack's resident set.
+# ponytail: fixed MB-per-rank measured on one host; re-measure if the imaging
+# stack's resident set changes.
 
 # Rounded-up warm-worker RSS estimates from this repo's images.
 NS_R2D2_MB_PER_RANK="${NS_R2D2_MB_PER_RANK:-3500}"
@@ -11,9 +11,8 @@ NS_WSCLEAN_MB_PER_RANK="${NS_WSCLEAN_MB_PER_RANK:-200}"
 
 # Left free for the OS, the page cache and the non-worker parts of a run.
 NS_RANK_BUDGET_HEADROOM_MB="${NS_RANK_BUDGET_HEADROOM_MB:-4096}"
-# How long a reservation counts for. Long enough for containers to start,
-# torch to import and the first evaluations to reach a steady resident set;
-# short enough that a later run is sized from MemAvailable instead.
+# Reservation lifetime: until the run's RSS is steady, so later runs size
+# from MemAvailable instead.
 NS_RANK_BUDGET_RESERVE_SECONDS="${NS_RANK_BUDGET_RESERVE_SECONDS:-60}"
 
 _ns_available_mb() {
@@ -25,20 +24,15 @@ _ns_available_mb() {
     awk '/^MemAvailable:/ { print int($2 / 1024); found = 1 } END { exit !found }' /proc/meminfo
     return
   fi
-  # macOS runs containers in Docker's Linux VM, so use the daemon's memory
-  # minus current container usage rather than host memory.
+  # macOS: containers live in Docker's VM, so use its memory, not the host's.
   if command -v docker >/dev/null 2>&1; then
     _ns_docker_available_mb
     return
   fi
-  # No memory source means no clamping.
   return 1
 }
 
-# `docker stats --format '{{.MemUsage}}'` gives a human string per container
-# ("3.6GiB / 46.95GiB"), not raw bytes, so summing usage across containers
-# means converting each one - pulled out so the self-check can exercise the
-# unit conversion without a live daemon.
+# Sum `docker stats` human sizes ("3.6GiB") in MB; separate for the self-check.
 _ns_mem_string_to_mb() {
   awk '
     function to_mb(v,   n) {
@@ -64,11 +58,8 @@ _ns_docker_available_mb() {
   printf '%d\n' "$(( total_bytes / 1024 / 1024 - used_mb ))"
 }
 
-# The whole read-decide-reserve in ns_budget_ranks has to be atomic against
-# another run doing the same thing. flock(1) isn't stock on macOS, so fall
-# back to an mkdir spinlock - mkdir is atomic on any POSIX filesystem. A
-# stale lock (holder SIGKILLed) is pruned by checking the PID it recorded,
-# same as a stale reservation below.
+# Makes read-decide-reserve atomic across runs. macOS lacks flock(1), so fall
+# back to an mkdir spinlock, pruned when its recorded pid is dead.
 _ns_lock() {
   local dir="$1" lockdir="${1}/.lock.d" holder
   if command -v flock >/dev/null 2>&1; then
@@ -114,34 +105,9 @@ ns_run_is_live() {
   pgrep -f "$(ns_run_process_pattern "${real}")" >/dev/null 2>&1
 }
 
-# A run killed with SIGKILL leaves its `ri-ns-sidecar-*` containers running,
-# each holding ~3.4GB of warm imaging worker that nothing will ever free. That
-# is the same shape of debris as a stale reservation above, and the rule starts
-# the same way: the launcher's pid is in the container name, so a name whose
-# pid is gone is a candidate. Until now `./ri health` only named them and
-# the FATAL below only suggested looking, which meant the next run was sized
-# against - or refused for - memory a dead run was sitting on.
-#
-# The pid alone is not enough, which is what the `ri.run-dir` label is for. A
-# run script killed with SIGKILL leaves the run itself going - the ranks are
-# children of containerd-shim, not of the shell - so its containers have a dead
-# launcher pid and a live search inside them. Reaping those kills the search,
-# and `./ri health` was handing out the `docker rm -f` line for them. So a
-# container whose labelled run still has processes is never dead, whatever its
-# pid says; the pid rule is the fallback for a container started before the
-# label existed, and for common.py's per-rank fallback containers, which have
-# no run directory to name.
-#
-# The label exempts by run, so a container genuinely leaked by an earlier
-# attempt at a run that is live again would be exempted too. It cannot survive
-# to be: this function runs from ns_budget_ranks, before the new attempt's
-# ranks exist, so the run is not live at the moment the question is asked.
-#
-# Reads `<name><TAB><run dir>` so the rule can be checked without a daemon.
-# Names are `ri-ns-sidecar-<launcher pid>-<n>` (start-sidecars.sh) and
-# `ri-ns-sidecar-<rank pid>-<uuid8>` (common.py's fallback); the pid is in the
-# same position in both. Pid reuse only ever makes this skip a container, never
-# take a live one, which is the direction to be wrong in.
+# Print leaked sidecars (~3.4GB each) from `<name><TAB><run dir>` lines. Dead
+# if the pid in the name is gone, unless the labelled run is still live: a
+# killed launcher can leave its search running. Pid reuse only skips, never reaps.
 _ns_dead_sidecar_names() {
   local line name run_dir pid
   while IFS= read -r line; do
@@ -167,8 +133,7 @@ ns_reap_leaked_sidecars() {
       --format '{{.Names}}\t{{.Label "ri.run-dir"}}' 2>/dev/null \
     | _ns_dead_sidecar_names)"
   [ -n "${dead}" ] || return 0
-  # Said out loud: this is another run's wreckage being removed, and a silent
-  # `docker rm --force` is not something to do on someone else's host.
+  # Never remove someone else's containers silently.
   # shellcheck disable=SC2086  # container names cannot contain whitespace
   echo "NOTE: removing sidecar container(s) left behind by a run that is gone," \
     "which were holding memory against this run:" ${dead} >&2
@@ -182,13 +147,10 @@ ns_budget_ranks() {
   local dir="${NS_RANK_BUDGET_DIR:-${TMPDIR:-/tmp}/ri-ns-rank-budget-$(id -u)}"
   local available reserved=0 budget affordable now entry pid expiry mb
 
-  # Before the read, so the memory a dead run is still holding is counted as
-  # free rather than clamping this run down to fit around it.
+  # Before the read, so a dead run's memory counts as free.
   ns_reap_leaked_sidecars
 
-  # No memory reading (neither /proc/meminfo nor vm_stat, i.e. a platform
-  # this hasn't been taught) means no clamp: the guard is a safety net on
-  # the hosts that can support it, not a hard dependency.
+  # No memory reading means no clamp: a safety net, not a dependency.
   if ! available="$(_ns_available_mb)"; then
     printf '%s\n' "${requested}"
     return 0
@@ -204,9 +166,7 @@ ns_budget_ranks() {
     if [ "${pid}" = ".lock" ]; then
       continue
     fi
-    # Not our own: this run's reservation is replaced below, and counting it
-    # here would have a second call shrink the run on the strength of what
-    # its first call already set aside.
+    # Skip our own: it is replaced below, so counting it would shrink a rerun.
     if [ "${pid}" = "$$" ]; then
       continue
     fi
@@ -227,8 +187,6 @@ ns_budget_ranks() {
 
   if [ "${affordable}" -lt "${requested}" ]; then
     if [ "${affordable}" -lt 1 ]; then
-      # One rank does not fit, so there is nothing to run that would not be
-      # sampling the OOM killer instead of the algorithm.
       echo "FATAL: not enough free memory for a single ${label} rank:" \
         "${available}MB available, ${reserved}MB reserved by other runs," \
         "${NS_RANK_BUDGET_HEADROOM_MB}MB headroom, ${mb_per_rank}MB needed per rank." \
@@ -238,8 +196,7 @@ ns_budget_ranks() {
       _ns_unlock "${dir}"
       return 1
     fi
-    # Said out loud: a run that quietly used fewer cores than asked for would
-    # be its own surprise, and this is the line that explains a slow run.
+    # Explains an otherwise surprising slow run.
     echo "NOTE: ${label} ranks ${requested} -> ${affordable}" \
       "(${available}MB available, ${reserved}MB reserved by other runs," \
       "${mb_per_rank}MB per rank)" >&2
@@ -253,8 +210,7 @@ ns_budget_ranks() {
   printf '%s\n' "${requested}"
 }
 
-# Warn, but obey: an explicit NS_MPI_PROCS is the caller saying they know
-# better than the guard, and that is theirs to decide.
+# Warn, but obey an explicit NS_MPI_PROCS.
 ns_budget_warn_if_over() {
   local requested="$1" mb_per_rank="$2" label="$3"
   local available
@@ -271,9 +227,8 @@ ns_budget_warn_if_over() {
   fi
 }
 
-# `bash scripts/lib/rank-budget.sh --self-check` - the arithmetic, the
-# clamp, the refusal, and that a reservation is both seen by the next caller
-# and ignored once its owner is gone.
+# `bash scripts/lib/rank-budget.sh --self-check` - clamp, refusal, and
+# reservations seen by the next caller and dropped once their owner is gone.
 if [ "${BASH_SOURCE[0]}" = "$0" ] && [ "${1:-}" = "--self-check" ]; then
   set -euo pipefail
   NS_RANK_BUDGET_DIR="$(mktemp -d)"
@@ -326,10 +281,8 @@ if [ "${BASH_SOURCE[0]}" = "$0" ] && [ "${1:-}" = "--self-check" ]; then
   [ -z "$(printf 'ri-ns-sidecar-notapid-0\nsomething-else\n' | _ns_dead_sidecar_names)" ]
   [ -z "$(printf '' | _ns_dead_sidecar_names)" ]
 
-  # The orphaned run: launcher pid gone, `ri.run-dir` label naming a run that
-  # still has ranks. Reaping these is what killed the search - so the label
-  # wins over the pid. A real process with the real command line, because this
-  # is what pgrep has to see, spelled the way a rank spells it.
+  # Orphaned run: dead launcher pid, live labelled run - the label wins.
+  # Real process with a rank's argv, as pgrep sees it.
   _orphan_dir="$(mktemp -d)"
   _orphan_run="${_orphan_dir}/wsclean-vlaa-20260101T000001Z"
   mkdir -p "${_orphan_run}"
