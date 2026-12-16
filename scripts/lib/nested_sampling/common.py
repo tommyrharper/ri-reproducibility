@@ -50,12 +50,9 @@ FAILURE_OBJECTIVE = 100.0
 # Worker died mid-request; negative keeps it distinct from real exit statuses.
 WORKER_DIED = -1
 
-# The zygote reports a signal-killed child as 128 + signal (docker/wsclean/src/
-# zygote.cpp), and SIGKILL is the one signal nothing in this pipeline sends an
-# imager: it is the kernel's OOM killer. A killed imager says nothing about the
-# parameters it was given, so it is classified with WORKER_DIED rather than
-# scored - see docs/robustness.md. A crash the imager chose (SIGSEGV, SIGABRT)
-# stays scored: that is a failure mode, which is what these runs look for.
+# The zygote reports a signal-killed child as 128 + signal; SIGKILL here only
+# comes from the OOM killer, which says nothing about the parameters, so it is
+# not scored (docs/robustness.md). Imager-chosen crashes (SIGSEGV) stay scored.
 OOM_KILLED = 128 + 9
 
 
@@ -64,8 +61,7 @@ def is_infrastructure_failure(returncode: int) -> bool:
     return returncode in (WORKER_DIED, OOM_KILLED)
 
 
-# Fresh worker per attempt; increasing delays allow transient OOM pressure to
-# clear. See docs/robustness.md for retry semantics.
+# Fresh worker per attempt; growing delays let transient OOM pressure clear.
 WORKER_RETRY_DELAYS = (0.0, 1.0, 5.0, 15.0, 30.0)
 
 
@@ -76,35 +72,21 @@ def worker_attempts() -> Any:
         yield attempt
 
 
-# Reply bounds turn silent-worker deadlocks into recoverable failures. The two
-# simulate bounds scale with the Measurement Set the request asks for, because
-# the MeqTrees predict they cover is linear in makems' NTimes - measured at
-# 0.0015s per time sample and flat in channels - so a scalar that suits the 9
-# time samples of a default run is two orders of magnitude too tight for the
-# 1200 an `integration_seconds` search can ask for, and turns a merely slow
-# predict into a wedge, a dead worker, and a run that cannot restart past that
-# one point. Rationale and measurements live in docs/robustness.md.
+# Reply bounds turn silent-worker deadlocks into recoverable failures. Simulate
+# bounds scale with makems' NTimes since the predict is linear in it (9 samples
+# by default, up to 1200 in `integration_seconds` searches); docs/robustness.md.
 PREDICT_BASE_SECONDS = 3.0
 PREDICT_SECONDS_PER_TIME_SAMPLE = 0.0015
-# The predict shares its host with 19 other ranks and an imager, so it gets an
-# order of magnitude over the idle measurement before it is called wedged.
-# Lower this and a loaded host starts reporting healthy predicts as deaths.
+# The predict shares its host with 19 ranks and an imager; lower this and a
+# loaded host reports healthy predicts as deaths.
 PREDICT_CONTENTION_MARGIN = 10.0
-# What a request costs the worker either side of the predict. The makems
-# skeleton is the part that scales - measured at 0.0022s per time sample, and it
-# gets the same contention margin as the predict - and the base covers the rest:
-# the FIFO round trip, the noise, and writing the DATA column.
-#
-# 30s rather than the 10s this replaces because a search that moves
-# `declination_deg` or `integration_seconds` changes the skeleton cache key on
-# every draw - both are in the makems config the key is taken from - so every
-# evaluation now runs a real makems inside this bound instead of copying a
-# cached one. Being generous here is nearly free: the bound is only ever spent
-# in full by a worker that has genuinely died.
+# Per-request cost outside the predict: the makems skeleton scales with NTimes
+# (same margin); the base covers FIFO, noise and the DATA write. 30s because
+# searches over `declination_deg`/`integration_seconds` miss the skeleton cache
+# every draw; only a dead worker spends it in full.
 SIMULATE_BASE_SECONDS = 30.0
 SKELETON_SECONDS_PER_TIME_SAMPLE = 0.0022
-# The worker replaces its meqserver once and retries, so the rank has to sit
-# through two of its predict bounds before deciding the worker is gone.
+# The worker retries once with a fresh meqserver: the rank waits two predict bounds.
 WORKER_PREDICT_ATTEMPTS = 2
 SHELL_REPLY_TIMEOUT = 300.0
 IMAGING_REPLY_TIMEOUT = 3600.0
@@ -123,13 +105,8 @@ def predict_wait_seconds(n_times: int = 0) -> float:
 def simulate_reply_timeout(n_times: int = 0) -> float:
     """How long the rank waits on the worker: its two predict attempts, and the rest.
 
-    Derived from what the worker actually does with a request rather than from a
-    multiplier, so the ladder cannot drift: whatever the worker is allowed to
-    spend on its two predicts, the rank is already waiting longer than that.
-
-    `n_times` defaults to the smallest Measurement Set, which is also the right
-    answer for the R2D2 convert requests that share this bound and have no
-    predict in them at all.
+    Derived from the worker's own bounds so the ladder cannot drift. The default
+    `n_times` also suits R2D2 convert requests, which have no predict.
     """
     return (
         SIMULATE_BASE_SECONDS
@@ -169,16 +146,13 @@ def abort_run(message: str) -> None:
 
         MPI.COMM_WORLD.Abort(1)
     except Exception:
-        # No MPI, or it is already too broken to abort through: fall through
-        # to the hard exit, which the launcher turns into a failed run anyway.
+        # No MPI, or too broken to abort: the hard exit still fails the run.
         pass
     os._exit(1)
 
 
-# CLEAN's minor-iteration budget. At the old 100 roughly four evaluations in
-# five stopped on `maximum number of iterations` rather than on the threshold,
-# so the objective was scoring the residual after 100 components rather than
-# what CLEAN converges to; `clean_stop_reason` in each record now says which.
+# CLEAN minor-iteration budget. At 100, ~4 in 5 evaluations stopped on the
+# iteration cap instead of the threshold; `clean_stop_reason` records which.
 DEFAULT_WSCLEAN_NITER = int(os.environ.get("NS_WSCLEAN_NITER") or 1000)
 DEFAULT_WSCLEAN_AUTO_THRESHOLD = 3.0
 
@@ -206,8 +180,7 @@ def image_pixel_size_arcsec(
 def nominal_pixel_size_arcsec(start_frequency_hz: float) -> float:
     """Image scale the source position is placed against.
 
-    Nominal: VLA-A's maximum baseline, not the one the simulator records - the
-    position has to reach simulate_point_source_ms.py before the MS exists.
+    Uses VLA-A's nominal max baseline: the position is needed before the MS exists.
     """
     return image_pixel_size_arcsec(VLA_A_MAX_BASELINE_M * start_frequency_hz / SPEED_OF_LIGHT_M_S)
 
@@ -238,11 +211,8 @@ def load_defaults() -> dict[str, Any]:
 def image_dim() -> int:
     """Pixels on a side of the image both imagers make.
 
-    defaults.toml is the only place the number is written down - a default
-    here as well would be a second one, and the two would disagree the first
-    time either moved. `NS_IMAGE_DIM` still wins, because that is the contract
-    every other key in defaults.toml is read under (scripts/lib/defaults.sh),
-    and it is what `--interleave NS_IMAGE_DIM 128 32` measures with.
+    defaults.toml is the single source; `NS_IMAGE_DIM` overrides it like every
+    other default (scripts/lib/defaults.sh).
     """
     defaults = load_defaults()
     if "NS_IMAGE_DIM" not in defaults:
@@ -266,9 +236,8 @@ def load_all_parameter_specs() -> list[dict[str, Any]]:
             raise SystemExit(
                 f"defaults.toml: parameter_space '{spec.get('name', '?')}' has no default"
             )
-        # A pixel box would mean a different fraction of the sky each time
-        # NS_IMAGE_DIM moved. Here, not in load_parameter_space(), so a
-        # disabled dimension still reports its box.
+        # A pixel box would change sky fraction with NS_IMAGE_DIM. Done here, not in
+        # load_parameter_space(), so a disabled dimension still reports its box.
         if spec.get("kind") == "image_pixels":
             reach = (image_dim() / 2.0) * float(spec["fraction"])
             spec["min"], spec["max"] = -reach, reach
@@ -444,9 +413,8 @@ def fit_spectral_window(
             return finish(start, count, width_min, "count_reduced", redraws)
         cube_value = (cube_value + START_REDRAW_STEP) % 1.0
 
-    # Unreachable for any parameter space check_channel_box_against_bands()
-    # lets through unless the bands are so tightly packed that most of every
-    # one of them is unusable, in which case the box, not the draw, is wrong.
+    # Only reachable if check_channel_box_against_bands() passed a box too tight
+    # for the bands; the box, not the draw, is wrong.
     abort_run(
         f"no start frequency in {MAX_START_REDRAWS} tries left room for {count_min} channels of "
         f"{width_min / 1e6:g} MHz - lower channel_count's min or channel_width_hz's min"
@@ -492,8 +460,7 @@ class DockerRunResult:
     returncode: int
     wall_seconds: float
     peak_memory_bytes: int
-    # The command's own wall clock, as distinct from what this rank waited.
-    # Only zygote_run() can tell them apart.
+    # The command's own wall clock vs what this rank waited (only zygote_run() knows).
     binary_seconds: float = 0.0
 
 
@@ -537,8 +504,7 @@ def cube_to_params(cube: np.ndarray, track: bool = False) -> dict[str, Any]:
             value = int(round(value))
         raw[spec["name"]] = value
     fill_disabled_parameters(raw)
-    # The band-start dimension is resolved last: it fits the window to the band
-    # it lands in, which can narrow the channels or drop some of them.
+    # Band start goes last: fitting the window to its band can narrow or drop channels.
     for i, spec in enumerate(specs):
         if spec.get("kind") == "band_start":
             raw[spec["name"]], raw["channel_count"], raw["channel_width_hz"] = fit_spectral_window(
@@ -576,16 +542,14 @@ _IMAGE_ENTRYPOINTS: dict[str, list[str]] = {}
 def sidecar_container(image: str, platform: str, extra_args: list[str] | None = None) -> str:
     if image not in _SIDECAR_CONTAINERS:
         repo_root = os.environ.get("REPO_ROOT", os.getcwd())
-        # The shared MS scratch tmpfs, when the run script made one; see
-        # evaluation_scratch_dir().
+        # Shared MS scratch tmpfs, if any; see evaluation_scratch_dir().
         scratch = os.environ.get("NS_SCRATCH_DIR", "")
         scratch_mount = ["-v", f"{scratch}:{scratch}"] if scratch else []
         name = f"ri-ns-sidecar-{os.getpid()}-{uuid.uuid4().hex[:8]}"
         subprocess.run(
             [
                 "docker", "run", "--detach", "--rm", "--name", name,
-                # No network needed; "none" keeps loopback for meqserver and avoids
-                # rootless Docker's bridge setup.
+                # No network; "none" keeps loopback for meqserver, skips rootless bridge setup.
                 "--network", "none",
                 # MS and makems caches live in /dev/shm.
                 "--shm-size", "512m",
@@ -741,9 +705,8 @@ def load_fits_2d(path: Path) -> tuple[np.ndarray, dict[str, Any]]:
     if len(raw) != count * (abs(bitpix) // 8):
         raise ValueError(f"{path}: FITS data block is short")
     data = np.frombuffer(raw, dtype=">f4" if bitpix == -32 else ">f8").reshape(shape)
-    # astype, not asarray: frombuffer gives a read-only view, and asarray would
-    # hand it straight back on a host where the FITS byte order is native.
-    # compute_image_metrics writes one pixel of what it is given.
+    # astype, not asarray: frombuffer is read-only and asarray may return it
+    # as-is, but compute_image_metrics writes one pixel.
     image = np.squeeze(data.astype(np.float64))
     if image.ndim != 2:
         raise ValueError(f"{path} is not 2-D after squeezing; shape={image.shape}")
@@ -788,11 +751,7 @@ def source_pixel(
 
 @lru_cache(maxsize=64)
 def off_source_mask(shape: tuple[int, int], sx: int, sy: int) -> np.ndarray:
-    """Pixels more than 5 px from the source, cached: one mask serves a run.
-
-    Every evaluation of a search asks for the same handful of (shape, source)
-    combinations, and building one costs more than the reduction it feeds.
-    """
+    """Pixels more than 5 px from the source; cached since one mask serves a run."""
     yy, xx = np.ogrid[:shape[0], :shape[1]]
     mask = (yy - sy) ** 2 + (xx - sx) ** 2 > 25
     mask.setflags(write=False)  # callers share this array; none may edit it
@@ -813,8 +772,7 @@ def compute_image_metrics(
     image, header = load_fits_2d(image_path)
 
     y_size, x_size = image.shape
-    # R2D2 headers lack WCS, so callers must provide CDELT; guessing it can
-    # centre a good image incorrectly. WSClean headers already provide it.
+    # R2D2 headers lack WCS, so callers must pass CDELT; guessing can miscentre a good image.
     if "CDELT1" not in header or "CDELT2" not in header:
         if pixel_size_arcsec is None:
             raise ValueError(
@@ -838,8 +796,7 @@ def compute_image_metrics(
     log_snr = math.log10(snr) if math.isfinite(snr) and snr > 0 else 99.0
     peak_flux_error = abs(float(image[sy, sx]) - source_flux_jy)
 
-    # The residual differs at one pixel only. Mutate the already-owned float64
-    # array for the two residual reductions, avoiding another full-image copy.
+    # The residual differs at one pixel only: mutate the owned array, no full copy.
     source_value = image[sy, sx]
     try:
         image[sy, sx] -= source_flux_jy
@@ -879,9 +836,8 @@ PROFILING_STAGE_FIELDS = (
     "metrics_seconds",
 )
 
-# The stages an evaluation is made of, which is not every field above:
-# image_binary_seconds is the imaging *inside* image_container_seconds, and
-# adding it would count that time twice.
+# Stages that make up an evaluation; image_binary_seconds is inside
+# image_container_seconds, so adding it would double count.
 ACCOUNTED_STAGE_FIELDS = (
     "simulate_seconds",
     "convert_seconds",
@@ -1072,9 +1028,8 @@ PROFILING_VIEW_NOTE = (
     "Divide totals by workers for wall-clock stage costs; they sum to end-to-end time."
 )
 
-# Appended to the note above once the records carry evaluation intervals, and
-# omitted for the runs written before they did, whose one combined row it would
-# be describing a split of that is not on the page.
+# Appended only when records carry evaluation intervals; older runs have one
+# combined row with no split to describe.
 PROFILING_SPLIT_NOTE = (
     " Everything above the sum happened inside a likelihood evaluation; below "
     "it, PolyChord is wall clock during which no rank was inside one - the "
@@ -1106,9 +1061,8 @@ def profiling_breakdown(profiling: dict[str, Any], algorithm: str | None = None)
 
     workers = worker_procs(mpi_procs)
     budget = None if total_wall is None else total_wall * workers
-    # A budget below what the stages already accounted for would push shares
-    # over 100%; an oversubscribed host or a clock jump can produce one, so fall
-    # back to the accounted total and keep the breakdown adding up.
+    # A budget below accounted time (oversubscribed host, clock jump) would push
+    # shares over 100%, so fall back to the accounted total.
     denominator = accounted if budget is None else max(budget, accounted)
     denominator = denominator or None
 
@@ -1140,15 +1094,12 @@ def profiling_breakdown(profiling: dict[str, Any], algorithm: str | None = None)
     busy_wall = profiling.get("busy_wall_seconds")
 
     if unaccounted and busy_worker is not None and busy_wall is not None and total_wall is not None:
-        # Worker-seconds inside a likelihood call but outside every timed stage:
-        # this repo's own Python between the subprocess calls. A stage in all
-        # but name, so it joins them above the sum rather than below it.
+        # Worker-seconds in a likelihood call outside every timed stage: this repo's
+        # Python between subprocess calls. Listed as a stage, above the sum.
         harness = max(0.0, min(float(busy_worker), denominator) - accounted)
         if profiling.get("busy_seconds_reconstructed"):
-            # A reconstructed interval is the stages themselves, so there is no
-            # harness time in it to show. What the subtraction leaves is the
-            # float noise of having gone round the addition twice, and it
-            # belongs in idle with everything else that was never measured.
+            # Reconstructed intervals are the stages themselves; the remainder is
+            # float noise and belongs in idle.
             harness = 0.0
         if harness > 0.0:
             rows.append({
@@ -1161,9 +1112,8 @@ def profiling_breakdown(profiling: dict[str, Any], algorithm: str | None = None)
                 "is_sub": False,
             })
         evaluating = accounted + harness
-        # Wall clock during which no rank was inside an evaluation, charged to
-        # every worker because not one of them could spend it. Capped by what
-        # is left, so a clock that moved cannot push the rows past 100%.
+        # Wall clock with no rank evaluating, charged to every worker. Capped so a
+        # clock jump cannot push rows past 100%.
         polychord = min(denominator - evaluating,
                         max(0.0, total_wall - float(busy_wall)) * workers)
         idle = max(0.0, denominator - evaluating - polychord)
@@ -1178,9 +1128,7 @@ def profiling_breakdown(profiling: dict[str, Any], algorithm: str | None = None)
                  f"+ {format_duration(polychord)} PolyChord",
                  f"+ {format_duration(idle)} idle"]
     else:
-        # No evaluation intervals on the records - a run written before they
-        # were stamped - so the remainder stays the one bucket named after
-        # everything that could be in it.
+        # Runs written before evaluation intervals were stamped keep one combined bucket.
         remainder = [] if unaccounted is None else [
             {"key": "unaccounted", "label": UNACCOUNTED_LABEL, "seconds": unaccounted}]
         subtotal_label, subtotal = "accounted (sum of stages above)", accounted
@@ -1254,9 +1202,8 @@ def resolve_metric(metric_spec: str) -> tuple[Callable[[dict[str, float]], float
 
 
 def mpi_rank() -> int:
-    # The launcher's environment first: `import mpi4py` initialises MPI, which
-    # costs 0.24s per rank when eight of them do it at once, and prewarm() asks
-    # for the rank before anything else here has touched MPI.
+    # Launcher env first: `import mpi4py` initialises MPI (0.24s per rank with
+    # eight at once), and prewarm() asks for the rank before MPI is touched.
     launcher_rank = os.environ.get("OMPI_COMM_WORLD_RANK")
     if launcher_rank is not None:
         return int(launcher_rank)
@@ -1276,8 +1223,7 @@ def read_evaluation_record(metrics_path: Path) -> dict[str, Any] | None:
     try:
         record = json.loads(metrics_path.read_text())
     except FileNotFoundError:
-        # An evaluation that was still in flight. The ordinary case on every
-        # resume, and not worth a word.
+        # Still in flight when the run stopped: normal on resume.
         return None
     except (OSError, ValueError):
         record = None
@@ -1309,8 +1255,7 @@ def adopt_completed_evaluations(
             continue
         record = read_evaluation_record(eval_dir / "metrics.json")
         if record is None:
-            # ignore_errors because every rank runs this, and they are all
-            # removing the same directories at the same moment.
+            # Every rank removes the same directories at once.
             shutil.rmtree(eval_dir, ignore_errors=True)
             continue
         cache[params_key(record["params"])] = float(record["objective"])
@@ -1331,21 +1276,16 @@ def self_check_resume_adoption() -> None:
         cache: dict[str, float] = {}
         adopted = adopt_completed_evaluations(evaluations_dir, cache)
         assert adopted == 1
-        # Keyed the way the likelihood keys it, or the resumed run would
-        # recompute the point and collide with its own directory.
+        # Keyed like the likelihood, or resume would recompute and collide with its dir.
         assert params_key(params) in cache
-        # The objective alone, not the record: the likelihood returns this
-        # value directly and nothing else reads an adopted evaluation.
+        # The objective alone: the likelihood returns just this value.
         assert cache[params_key(params)] == 0.5
         # The next eval id continues rather than restarting at 1.
         assert adopted + 1 == 2
 
     with tempfile.TemporaryDirectory() as tmp:
-        # An evaluation that was in flight when the run stopped has a
-        # directory but no metrics.json. It has to go: it holds nothing, and
-        # simulate_measurement_set() creates directories with exist_ok=False,
-        # so leaving it would crash the resumed run when the sampler proposed
-        # that point again.
+        # An in-flight evaluation has a directory but no metrics.json. It must go:
+        # simulate_measurement_set() uses exist_ok=False, so a re-proposal would crash.
         evaluations_dir = Path(tmp)
         finished = evaluations_dir / "eval-0001-abc"
         finished.mkdir()
@@ -1360,10 +1300,8 @@ def self_check_resume_adoption() -> None:
         assert not in_flight.exists()
 
     with tempfile.TemporaryDirectory() as tmp:
-        # A metrics.json the run was killed in the middle of writing. Before
-        # this was tolerated, one zero-byte file like this ended a search for
-        # good: json.loads raised on every restart and on every ./ri resume,
-        # before either scored anything, so the retry loop gave up too.
+        # A metrics.json killed mid-write. Unhandled, json.loads raised on every
+        # restart and ended the search for good.
         evaluations_dir = Path(tmp)
         good = evaluations_dir / "eval-0001-abc"
         good.mkdir()
@@ -1381,16 +1319,13 @@ def self_check_resume_adoption() -> None:
         ]
         assert adopt_completed_evaluations(evaluations_dir, cache) == 1
         assert good.exists()
-        # Removed, not merely skipped: simulate_measurement_set() creates the
-        # directory with exist_ok=False, so a kept one crashes the run this is
-        # rescuing the moment the sampler proposes that point again.
+        # Removed, not skipped: simulate_measurement_set() uses exist_ok=False.
         assert not killed.exists()
         assert not half.exists()
 
     with tempfile.TemporaryDirectory() as tmp:
-        # The record is renamed into place rather than truncated and rewritten,
-        # so a rank killed mid-write leaves no metrics.json at all instead of
-        # half of one. A rename gives a new inode; an in-place write does not.
+        # Written by rename, so a rank killed mid-write leaves no metrics.json
+        # rather than half of one; a rename gives a new inode.
         eval_dir = Path(tmp) / "eval-0001-abc"
         eval_dir.mkdir()
         write_evaluation_record(eval_dir, {"eval_id": 1, "params": {"a": 1}, "objective": 0.5})
@@ -1414,12 +1349,10 @@ def write_json_atomic(path: Path, payload: Any) -> None:
     partial.replace(path)
 
 
-# Scored evaluations keep only replayable inputs, metrics and the three images
-# the retention policy may later keep; see docs/nested-sampling-disk-footprint.md.
-# Set NS_KEEP_MEASUREMENT_SETS=1 to retain intermediate artefacts for replay
-# benchmarks. The dirty and residual images are NOT here: which evaluations keep
-# them is a whole-run decision, taken by prune_run_artefacts() once every
-# evaluation has been scored and can be ranked.
+# Scored evaluations keep only replayable inputs, metrics and the retained images
+# (docs/nested-sampling-disk-footprint.md). NS_KEEP_MEASUREMENT_SETS=1 keeps
+# intermediates for replay benchmarks. Dirty/residual images are pruned later by
+# prune_run_artefacts(), a whole-run decision.
 PRUNED_ARTEFACTS = (
     ("sim.ms", "measurement_set"),
     ("VLAA_ANT", None),
@@ -1464,26 +1397,18 @@ def prune_evaluation_artefacts(eval_dir: Path, record: dict[str, Any]) -> None:
             record.get("paths", {}).pop(path_key, None)
 
 
-# A finished run keeps every image for the IMAGE_KEEP_ENDS worst and best
-# evaluations, then one in IMAGE_KEEP_STRIDE across the ordered middle. The
-# extremes are the failure modes the search exists to find and the contrast
-# that makes them readable; the stride keeps the ground between them legible
-# without storing an image per evaluation. Ordering is by objective, so this is
-# necessarily a whole-run decision: when an evaluation is scored, whether it
-# lands in the worst 20 depends on evaluations that have not run yet.
+# A finished run keeps images for the IMAGE_KEEP_ENDS worst and best evaluations
+# (the failure modes and their contrast) plus one in IMAGE_KEEP_STRIDE between.
+# Ranking by objective needs the whole run, so this happens at the end.
 IMAGE_KEEP_ENDS = int(os.environ.get("NS_IMAGE_KEEP_ENDS", "20"))
 IMAGE_KEEP_STRIDE = int(os.environ.get("NS_IMAGE_KEEP_STRIDE", "100"))
 
-# Both algorithms record their dirty image, reconstruction and residual dirty
-# image under these keys, so the policy needs no per-algorithm filenames.
+# Both algorithms record their images under these keys: no per-algorithm filenames.
 RETAINED_IMAGE_KEYS = ("image", "dirty", "residual")
 
 
-# WSClean prints why CLEAN stopped and how far it got, and nothing else records
-# it: an evaluation that exhausted `-niter` scored where CLEAN had got to, not
-# what it converges to, which is a different thing for a failure-mode search to
-# have found. Read out of the log while it is still beside the evaluation, so
-# the log itself does not have to be kept.
+# Why CLEAN stopped (e.g. exhausting `-niter`) matters to a failure-mode search
+# and only WSClean's log says it; read at scoring time so the log can be pruned.
 _CLEAN_STOPPED = re.compile(r"Stopped on peak [^,]+, because ([^\n]+)")
 _CLEAN_ITERATIONS = re.compile(r"Performed (\d+) iterations in total")
 _CLEAN_MAJOR = re.compile(r"(\d+) major iterations were performed")
@@ -1492,9 +1417,8 @@ _CLEAN_MAJOR = re.compile(r"(\d+) major iterations were performed")
 def clean_convergence(log_text: str) -> dict[str, Any]:
     """WSClean's stopping condition and iteration counts, from its stdout.
 
-    The last `Stopped on peak` line is the terminal one; the earlier ones are
-    per-major-cycle minor-loop exits. `Performed N iterations in total` is
-    cumulative, so the last is the run's total.
+    The last `Stopped on peak` line is terminal (earlier ones are per major
+    cycle); `Performed N iterations in total` is cumulative, so the last wins.
     """
     out: dict[str, Any] = {}
     reasons = _CLEAN_STOPPED.findall(log_text)
@@ -1527,11 +1451,9 @@ def clean_convergence_from(log_path: Path) -> dict[str, Any]:
 
 
 def evaluation_key(record: dict[str, Any]) -> str:
-    """Identify one evaluation.
+    """Identify one evaluation by its directory name.
 
-    Not eval_id: PolyChord reuses it across parameter vectors, so a run holds
-    several eval-0083-* directories and keying retention on the number alone
-    would spare or delete whole groups of evaluations together. The directory
+    Not eval_id: PolyChord reuses it across parameter vectors; the directory
     name carries the parameter hash and is unique.
     """
     eval_dir = (record.get("paths") or {}).get("eval_dir")
@@ -1546,8 +1468,7 @@ def evaluations_keeping_images(
     """The evaluation keys whose images a finished run keeps."""
     ends = IMAGE_KEEP_ENDS if ends is None else ends
     stride = IMAGE_KEEP_STRIDE if stride is None else stride
-    # A failed evaluation keeps everything: it cannot be ranked on an objective
-    # it never produced, and it is the case worth looking at.
+    # Failures keep everything: no objective to rank on, and worth a look.
     keep = {evaluation_key(r) for r in records if "error" in r}
     scored = [r for r in records if "error" not in r and r.get("objective") is not None]
     ordered = sorted(scored, key=lambda r: (r["objective"], evaluation_key(r)))
@@ -1562,10 +1483,8 @@ def evaluations_keeping_images(
 def _recorded_image_path(evaluations_dir: Path, recorded: str) -> Path | None:
     """Resolve a recorded image path against the run being pruned.
 
-    Records carry absolute paths from wherever the run was scored, so a run
-    that was copied or moved still names the original files. Resolving inside
-    evaluations_dir first, and refusing anything that lands outside it, keeps
-    pruning one run from deleting another one's images.
+    Records hold absolute paths from where the run was scored; resolving inside
+    evaluations_dir and refusing anything outside it keeps one run's prune off another's.
     """
     root = evaluations_dir.resolve()
     text = str(recorded)
@@ -1582,13 +1501,9 @@ def _recorded_image_path(evaluations_dir: Path, recorded: str) -> Path | None:
     return None
 
 
-# Logs a scored evaluation keeps only for as long as its images: `./ri profile
-# --phases` reads per-phase timings out of the imager's stdout, and the few
-# hundred evaluations a run retains are plenty for the medians it reports.
-# WSClean's stdout was 9.3 GB across 828,825 files before this, and the part of
-# it worth outliving the log - why CLEAN stopped, how far it got - is read into
-# the record by clean_convergence() at scoring time. A failed evaluation keeps
-# every log, as it keeps every other artefact.
+# Logs kept only with their images: `./ri profile --phases` reads them, and the
+# retained evaluations suffice for its medians. WSClean stdout was 9.3 GB before
+# this; clean_convergence() keeps what matters. Failures keep every log.
 PRUNED_EVALUATION_LOGS = (
     "wsclean.stdout.log",
     "wsclean.stderr.log",
@@ -1606,9 +1521,8 @@ PRUNED_EVALUATION_LOGS = (
 def prune_run_artefacts(evaluations_dir: Path, records: list[dict[str, Any]]) -> int:
     """Delete images and logs of evaluations the retention policy does not keep.
 
-    Mutates `records` so a summary never names a file this just deleted, which
-    is what lets the report fall back to its placeholder. Set
-    NS_KEEP_ALL_IMAGES=1 to keep everything.
+    Mutates `records` so a summary never names a deleted file.
+    NS_KEEP_ALL_IMAGES=1 keeps everything.
     """
     if os.environ.get("NS_KEEP_ALL_IMAGES", "0") != "0":
         return 0
@@ -1673,9 +1587,7 @@ def self_check_evaluation_pruning() -> None:
         written = write_evaluation_record(scored, record_for(scored))
         assert not (scored / "sim.ms").exists() and not (scored / "VLAA_ANT").exists()
         assert not (scored / "r2d2_data.mat").exists()
-        # The evidence a failure-mode search exists to produce is never pruned.
-        # These three survive scoring because which evaluations keep them is a
-        # whole-run decision, taken later by prune_run_artefacts().
+        # These three survive scoring; prune_run_artefacts() decides later.
         for image in ("image", "dirty", "residual"):
             assert (scored / "wsclean" / f"recon-{image}.fits").exists(), image
         # The two nothing ever reads go straight away.
@@ -1707,9 +1619,8 @@ def self_check_evaluation_pruning() -> None:
             else:
                 os.environ["NS_KEEP_MEASUREMENT_SETS"] = saved
 
-        # With a scratch directory the MS is built outside the evaluation, so a
-        # scored one has nothing to delete and a failed one has to have its
-        # inputs moved back beside its record before the scratch goes away.
+        # With a scratch directory the MS is built outside the evaluation; a failed
+        # one gets its inputs moved back beside its record.
         os.environ["NS_SCRATCH_DIR"] = str(root / "scratch")
         try:
             for name, extra in (("eval-0004-scored", {}), ("eval-0005-failed", {"error": "wsclean failed"})):
@@ -1739,12 +1650,9 @@ def self_check_evaluation_pruning() -> None:
     print("evaluation artefact pruning self-check passed")
 
 
-# Wall-clock epoch of the evaluation this rank is inside, or None between
-# them. Per rank, because each rank is its own process, and single-valued
-# because PolyChord calls the likelihood one evaluation at a time. It is what
-# turns the profiler's unaccounted remainder from one bucket into three: with a
-# start and an end on every record, the intervals say when *some* worker was
-# evaluating and when none was. See summarize_profiling().
+# Wall-clock start of the evaluation this rank is in, or None between them
+# (one at a time per rank). Lets summarize_profiling() split the unaccounted
+# remainder by when any worker was evaluating.
 _EVALUATION_STARTED_EPOCH: float | None = None
 
 
@@ -1766,13 +1674,11 @@ def self_check_image_retention() -> None:
     # A run no bigger than both ends keeps everything.
     assert evaluations_keeping_images(records[:40], ends=20, stride=100) == keys(range(40))
 
-    # A failure is kept whatever its rank, and is not ranked on an objective
-    # it never produced.
+    # A failure is kept whatever its rank, and never ranked.
     failed = records[:5] + [record(999, None, error="wsclean failed")]
     assert "eval_id:999" in evaluations_keeping_images(failed, ends=1, stride=100)
 
-    # PolyChord reuses eval_id across parameter vectors, so two evaluations can
-    # share one and must still be ranked apart.
+    # PolyChord reuses eval_id, so two evaluations sharing one are ranked apart.
     shared = [{"eval_id": 7, "objective": o,
                "paths": {"eval_dir": f"/run/evaluations/eval-0007-{h}"}}
               for o, h in ((0.1, "aaa"), (0.9, "bbb"))]
@@ -1804,9 +1710,7 @@ def self_check_image_retention() -> None:
 
         removed = prune_run_artefacts(evaluations, made)
         keep = evaluations_keeping_images(made, ends=20, stride=100)
-        # 60 scored evaluations, ends of 20: 40 at the ends plus every 100th of
-        # the 20 between, which is just the first of them - and the failure,
-        # which is kept whatever its rank.
+        # 60 scored, ends of 20: 40 ends + the first of the 20 between + the failure.
         assert len(keep) == 42, len(keep)
         dropped = 60 - 41
         assert removed == dropped * (3 + len(PRUNED_EVALUATION_LOGS)), removed
@@ -1835,8 +1739,7 @@ def self_check_clean_convergence() -> None:
               "Performed 100 iterations in total, 60 in this major iteration\n"
               "7 major iterations were performed.\n")
     got = clean_convergence(capped)
-    # The last Stopped-on-peak line is the terminal one; the earlier minor-loop
-    # exits are per-major-cycle, and `in total` is cumulative.
+    # The last Stopped-on-peak line is terminal; `in total` is cumulative.
     assert got == {"clean_stop_reason": "max-iterations", "clean_iterations": 100,
                    "clean_major_iterations": 7}, got
 
@@ -1875,10 +1778,8 @@ def write_evaluation_record(eval_dir: Path, record: dict[str, Any]) -> dict[str,
 _SIMULATE_WORKERS: dict[str, "subprocess.Popen | FifoWorker"] = {}
 
 
-# Set when a pooled worker had to be killed. Its FIFO pair died with it, so
-# reconnecting can only find a corpse, and the ENXIO wait below would be pure
-# delay in front of a retry that has to fall back to a rank-started worker
-# anyway. Per rank, because each rank is its own process.
+# Set when a pooled worker was killed: its FIFOs died with it, so skip the ENXIO
+# wait and go straight to a rank-started worker. Per rank (process).
 _FIFO_POOL_ABANDONED = False
 
 
@@ -1889,8 +1790,7 @@ def fifo_worker_pgrep_pattern(base: Path) -> str:
 class FifoWorker:
     def __init__(self, write_fd: int, reply_path: Path, container: str, base: Path) -> None:
         self.stdin = os.fdopen(write_fd, "w")
-        # Opening a FIFO blocks until the other end is open, so this must be the
-        # same order serve() uses - request pipe first, reply pipe second.
+        # Opening a FIFO blocks until the other end opens: match serve()'s order.
         self.stdout = reply_path.open("r")
         self.container = container
         self.base = base
@@ -1954,8 +1854,7 @@ def simulate_worker(meqtrees_image: str, platform: str) -> subprocess.Popen | Fi
                 stdout=subprocess.PIPE,
                 text=True,
             )
-        # The container itself is torn down by sidecar_container()'s own atexit
-        # hook, which is registered first and so runs last.
+        # sidecar_container()'s earlier atexit hook removes the container after this.
         atexit.register(worker.terminate)
         _SIMULATE_WORKERS[meqtrees_image] = worker
     return _SIMULATE_WORKERS[meqtrees_image]
@@ -1977,16 +1876,14 @@ def r2d2_worker(r2d2_image: str, platform: str, checkpoints_dir: str) -> "subpro
                     *r2d2_docker_thread_env_flags(),
                     container,
                     "python3",
-                    # Read live off the repo bind mount: the R2D2 image bakes in
-                    # no copy of this repo's scripts, so nothing to rebuild.
+                    # Read off the repo bind mount; the R2D2 image has no copy of these scripts.
                     str(repo_root / "scripts" / "lib" / "nested_sampling" / "r2d2_serve.py"),
                 ],
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
                 text=True,
             )
-        # The container itself is torn down by sidecar_container()'s own atexit
-        # hook, which is registered first and so runs last.
+        # sidecar_container()'s earlier atexit hook removes the container after this.
         atexit.register(worker.terminate)
         _R2D2_WORKERS[r2d2_image] = worker
     return _R2D2_WORKERS[r2d2_image]
@@ -2017,11 +1914,9 @@ def run_r2d2_imaging(
                 peak_memory_bytes=answer["peak_memory_bytes"],
             )
         if reply is None:
-            # ponytail: this kills the `docker exec`
-            # client and leaves the worker wedged in the sidecar.
+            # ponytail: kills the `docker exec` client, leaving the worker wedged in the sidecar.
             worker.kill()
-        # The worker died or went silent mid-request; drop it so the next
-        # attempt starts a fresh one instead of inheriting the corpse.
+        # Drop the dead or silent worker so the next attempt starts fresh.
         _R2D2_WORKERS.pop(r2d2_image, None)
     stderr_path.write_text(
         f"FATAL: r2d2 worker gave no reply, {len(WORKER_RETRY_DELAYS)} times\n"
@@ -2066,9 +1961,8 @@ def simulate_worker_request(
         if reply is None:
             worker.kill()
         _SIMULATE_WORKERS.pop(meqtrees_image, None)
-    # Appended, not written: the last attempt's worker leaves its traceback in
-    # this file, and that is the only thing on disk that says why it died.
-    # Clobbering it left "gave no reply" as the entire record of the failure.
+    # Append, not write: the dying worker's traceback here is the only record
+    # of why it died.
     with stderr_path.open("a") as note:
         note.write(f"FATAL: simulate worker gave no reply, {len(WORKER_RETRY_DELAYS)} times\n")
     return WORKER_DIED
@@ -2083,9 +1977,8 @@ def simulate_measurement_set(
     eval_dir.mkdir(parents=True, exist_ok=False)
     scratch = evaluation_scratch_dir(eval_dir)
     if scratch is not None:
-        # A restart that re-runs an evaluation whose scratch survived would hit
-        # require_clean_output() in the simulator; the run owns this directory,
-        # so clearing it is safe and normally costs an ENOENT.
+        # A restart re-running an evaluation whose scratch survived would trip
+        # require_clean_output(); the run owns this directory.
         import shutil
 
         shutil.rmtree(scratch, ignore_errors=True)
@@ -2123,10 +2016,8 @@ def simulate_measurement_set(
         str(params["dynamic_range"]),
         "--seed",
         str(params["noise_seed"]),
-        # The worker can see neither the 19 ranks it competes with nor the size
-        # of the job it is about to be handed, so the rank that can see both
-        # sizes the bounds here - and the ladder then holds by construction
-        # rather than by two constants in two images agreeing.
+        # Only the rank knows the contention and the job size, so it sizes the
+        # bounds and the ladder holds by construction.
         "--predict-wait-seconds",
         str(predict_wait_seconds(n_times)),
     ]
@@ -2192,9 +2083,7 @@ def self_check_worker_timeout() -> None:
             read_fd, self._write_fd = os.pipe()
             self.stdout = os.fdopen(read_fd, "r")
             if broken_stdin:
-                # A worker that died while nothing was talking to it: the pipe
-                # is closed at the far end, so the next write raises rather
-                # than the next read returning "".
+                # Died while idle: the write raises rather than a read returning "".
                 request_read, request_write = os.pipe()
                 os.close(request_read)
                 self.stdin = os.fdopen(request_write, "w")
@@ -2214,8 +2103,7 @@ def self_check_worker_timeout() -> None:
     answered = Worker('{"returncode": 3}\n')
     assert worker_reply(answered.stdout, 5.0) == '{"returncode": 3}\n'
     assert worker_reply(Worker(None).stdout, 0.05) is None
-    # And the death worker_reply cannot see: a worker that went before the
-    # request was written to it at all.
+    # A worker gone before the request was written, which worker_reply cannot see.
     assert worker_send(Worker(None).stdin, "x\n") is True
     assert worker_send(Worker(None, broken_stdin=True).stdin, "x\n") is False
 
@@ -2230,8 +2118,7 @@ def self_check_worker_timeout() -> None:
         return worker
 
     try:
-        # No delays and a bound nothing can meet, so the retry path runs in
-        # milliseconds instead of waiting out the real per-request bound.
+        # No delays and an unmeetable bound, so retries run in milliseconds.
         globals()["WORKER_RETRY_DELAYS"] = (0.0, 0.0)
 
         globals()["simulate_worker"] = spawn(None)
@@ -2239,8 +2126,7 @@ def self_check_worker_timeout() -> None:
             stderr_path = Path(tmp) / "simulate.stderr.log"
             assert simulate_worker_request("meqtrees", "linux/amd64", {"argv": []}, stderr_path, reply_timeout=0.05) == WORKER_DIED
             assert "gave no reply" in stderr_path.read_text()
-        # Every silent worker is killed rather than left holding its meqserver,
-        # and each attempt gets a fresh one instead of the corpse.
+        # Each silent worker is killed and replaced, not reused.
         assert len(workers) == 2, len(workers)
         assert all(worker.killed for worker in workers)
 
@@ -2253,12 +2139,8 @@ def self_check_worker_timeout() -> None:
             assert not stderr_path.exists()
         assert len(workers) == 1 and not workers[0].killed
 
-        # A worker killed between two evaluations - the OOM killer taking an
-        # idle 3.4GB R2D2 worker is the real shape of this - leaves a broken
-        # pipe, so the write fails before the request is sent. That has to be
-        # the same retry as a death mid-request: unhandled, the BrokenPipeError
-        # unwound out of the likelihood and MPI_Abort ended the whole run on
-        # the first attempt, with no retry made and no WORKER_DIED reported.
+        # A worker killed between evaluations (OOM taking an idle R2D2 worker) fails
+        # the write; that must retry like a mid-request death, not MPI_Abort the run.
         workers.clear()
 
         def spawn_broken_then_answering(*_args: Any, **_kwargs: Any) -> Worker:
@@ -2288,15 +2170,13 @@ def self_check_worker_pool_connect() -> None:
         base = Path(tmp) / str(mpi_rank())
         os.mkfifo(f"{base}.in")
         os.mkfifo(f"{base}.out")
-        # O_RDWR is the one open mode a FIFO never blocks on, and it puts the
-        # reader on .in and the writer on .out that a live worker would.
+        # O_RDWR never blocks on a FIFO and gives the ends a live worker would.
         ends = [os.open(f"{base}.in", os.O_RDWR), os.open(f"{base}.out", os.O_RDWR)]
         original = dict(os.environ)
         try:
             os.environ["NS_SIMULATE_FIFO_DIR"] = tmp
             os.environ["NS_R2D2_FIFO_DIR"] = tmp
-            # The run script already started these; naming them here keeps the
-            # check off docker entirely.
+            # Pre-registered so the check never touches docker.
             _SIDECAR_CONTAINERS["meqtrees-self-check"] = "self-check"
             _SIDECAR_CONTAINERS["r2d2-self-check"] = "self-check"
             for worker in (
@@ -2326,9 +2206,8 @@ def self_check_parameter_space() -> None:
     for spec in specs:
         assert spec["name"] in PARAMETER_TEX_LABELS, spec
         assert float(spec["min"]) < float(spec["max"]), spec
-    # TOML keeps int and float apart, and cube_to_params rounds this one. Asserted
-    # by shape rather than by value: the ranges in defaults.toml are meant to be
-    # retuned, and pinning them here only means editing two files instead of one.
+    # TOML keeps int and float apart and cube_to_params rounds this one. Checked by
+    # shape, not value: defaults.toml ranges get retuned.
     channel_count = next(spec for spec in specs if spec["name"] == "channel_count")
     assert channel_count["kind"] == "integer", channel_count
     assert isinstance(channel_count["min"], int) and isinstance(channel_count["max"], int), channel_count
@@ -2340,9 +2219,8 @@ def self_check_parameter_toggle() -> None:
     saved_off = os.environ.get("NS_DISABLE_PARAMS")
     saved_on = os.environ.get("NS_ENABLE_PARAMS")
     try:
-        # Against the file's own enabled set, not against every spec: more than
-        # one dimension ships disabled, and naming an already-disabled one is a
-        # no-op rather than a second removal.
+        # Against the file's enabled set: several dimensions ship disabled, and
+        # naming one is a no-op.
         os.environ["NS_DISABLE_PARAMS"] = "source_offset_fraction,channel_width_hz"
         os.environ.pop("NS_ENABLE_PARAMS", None)
         enabled_in_file = [spec for spec in load_all_parameter_specs() if spec.get("enabled", True)]
@@ -2351,16 +2229,12 @@ def self_check_parameter_toggle() -> None:
         assert {"source_offset_fraction", "channel_width_hz"}.isdisjoint({spec["name"] for spec in specs}), specs
         assert len(specs) == len(enabled_in_file) - 1, specs
 
-        # A disabled dimension is one fewer cube dimension to draw, but still a
-        # params key: simulate_measurement_set() indexes them directly, so a
-        # missing one is a KeyError mid-run. Not asserted by value - defaults.toml
-        # owns those and they get retuned, which is what stops this from being a
-        # second file to edit every time one moves.
+        # A disabled dimension still needs a params key: simulate_measurement_set()
+        # indexes them directly. Values belong to defaults.toml, so not asserted.
         raw: dict[str, Any] = {spec["name"]: float(spec.get("min", 0.0)) for spec in specs}
         fill_disabled_parameters(raw)
         assert {spec["name"] for spec in load_all_parameter_specs()} <= set(raw), raw
-        # The one value that is a claim rather than a setting: the offset
-        # disables back to the centred source the simulator hard-coded.
+        # The one claim, not a setting: a disabled offset means the centred source.
         assert raw["source_offset_fraction"] == 0.0, raw
 
         os.environ["NS_DISABLE_PARAMS"] = "channel_count"
@@ -2388,9 +2262,8 @@ def self_check_image_dim() -> None:
         image_dim.cache_clear()
         assert image_dim() == 64, "NS_IMAGE_DIM has to win, or --interleave measures nothing"
 
-        # defaults.toml is the only place the size is written down, so one
-        # without it has to stop the run rather than quietly pick a number:
-        # the sky a run searches would depend on which caller it came from.
+        # defaults.toml is the only source of the size, so its absence must stop
+        # the run rather than let callers pick different numbers.
         del os.environ["NS_IMAGE_DIM"]
         with tempfile.TemporaryDirectory() as tmp:
             (Path(tmp) / "defaults.toml").write_text("NS_NLIVE = 8\n")
@@ -2420,8 +2293,7 @@ def self_check_source_offset() -> None:
     l_arcsec, m_arcsec = source_offset_to_lm(0.35, 1.4e9)
     assert l_arcsec > 0.0 and m_arcsec > 0.0, (l_arcsec, m_arcsec)
     l_double_freq, _ = source_offset_to_lm(0.35, 2.8e9)
-    # Doubling frequency doubles the baseline in wavelengths, which halves the
-    # cell size and so the offset it corresponds to in arcsec.
+    # Doubling frequency halves the cell size, so the offset in arcsec halves too.
     assert math.isclose(l_double_freq, l_arcsec / 2.0, rel_tol=1e-9), (l_double_freq, l_arcsec)
     l_half_fraction, _ = source_offset_to_lm(0.175, 1.4e9)
     assert math.isclose(l_half_fraction, l_arcsec / 2.0, rel_tol=1e-9), (l_half_fraction, l_arcsec)
@@ -2433,11 +2305,8 @@ def self_check_source_offset() -> None:
     sx, sy = source_pixel(header, cx, cy, 3.0, 5.0, 128, 128)
     assert (sx, sy) == (cx - 3, cy + 5), (sx, sy)
 
-    # Pinned against an actual WSClean image (a real header, a real 1 Jy
-    # point source at this exact offset), not just the FITS/WCS formula: the
-    # `l` sign was wrong here once - source_pixel() agreed with itself but not
-    # with where WSClean actually put the source - and only running a real
-    # search caught it, not this self-check. See the PR that added this line.
+    # Pinned against a real WSClean image: the `l` sign was once wrong in a way
+    # source_pixel() agreed with but WSClean did not, and only a real search caught it.
     real_header = {
         "CRPIX1": 65.0, "CRPIX2": 65.0,
         "CDELT1": -0.000376683333333333, "CDELT2": 0.000376683333333333,
@@ -2445,22 +2314,15 @@ def self_check_source_offset() -> None:
     sx, sy = source_pixel(real_header, 64, 64, 6.87503877002526, 11.907916453689596, 128, 128)
     assert (sx, sy) == (59, 73), (sx, sy)
 
-    # R2D2 writes no WCS at all, so compute_image_metrics() has to supply one.
-    # Both cases below are real R2D2 reconstructions from a search with
-    # `source_offset_fraction` enabled: the (l, m) and max projected baseline
-    # the simulator recorded, against the pixel the brightest pixel of the
-    # reconstruction was actually measured at. This is the check that would
-    # have caught the missing header, and the one that pins the l-axis sign
-    # and the centre pixel for R2D2 the way `real_header` above pins WSClean.
+    # R2D2 writes no WCS, so compute_image_metrics() must supply one. These are
+    # real R2D2 reconstructions with `source_offset_fraction` enabled; they pin the
+    # l-axis sign and centre pixel for R2D2 as `real_header` does for WSClean.
     import tempfile
 
     from astropy.io import fits
 
-    # The 128 belongs to the recording, not to what this run is configured to
-    # image: the expected pixels are where those reconstructions put the source
-    # in a 128-wide image, and with no CRPIX to read, compute_image_metrics()
-    # takes the centre from the array shape - so another width is another
-    # centre, and these expectations no longer describe anything.
+    # 128 is the recording's width, not this run's: with no CRPIX the centre comes
+    # from the array shape, so another width breaks these expectations.
     for l_as, m_as, max_proj_baseline_lambda, expected in (
         (20.529971838368628, 35.5589543020127, 32152.12622557544, (54, 81)),
         (12.833132485007466, 22.22763748429558, 57746.84392542726, (53, 83)),
@@ -2469,8 +2331,7 @@ def self_check_source_offset() -> None:
         image = np.zeros((128, 128))
         image[expected[1], expected[0]] = 1.0
         with tempfile.TemporaryDirectory() as tmp:
-            # PrimaryHDU alone writes what R2D2 writes: SIMPLE/BITPIX/NAXIS
-            # and nothing else. No CRPIX either, so this also pins the centre.
+            # PrimaryHDU alone writes what R2D2 does: no WCS, no CRPIX.
             path = Path(tmp) / "r2d2_model_image.fits"
             fits.PrimaryHDU(image).writeto(path)
             metrics = compute_image_metrics(
@@ -2479,16 +2340,14 @@ def self_check_source_offset() -> None:
                 source_m_arcsec=m_as,
                 pixel_size_arcsec=scale,
             )
-            # The 1 Jy spike sits exactly where the source was, so a metric
-            # that located it sees a perfect image; one pixel out and the
-            # residual carries the whole 1 Jy twice over.
+            # The 1 Jy spike sits on the source, so a correct metric sees a perfect
+            # image; one pixel out and the residual carries the whole 1 Jy twice over.
             assert metrics["peak_flux_abs_error_jy"] == 0.0, (l_as, m_as, metrics["peak_flux_abs_error_jy"])
             assert metrics["total_rms_jy"] == 0.0, (l_as, m_as, metrics["total_rms_jy"])
             assert metrics["relative_l2_error"] == 0.0, metrics["relative_l2_error"]
 
-            # A header with no WCS and no scale to stand in for it must say so
-            # rather than quietly centring the source and scoring a good image
-            # as a catastrophic one, which is what makes such a bug invisible.
+            # No WCS and no scale must raise, not silently centre the source and
+            # score a good image as catastrophic.
             try:
                 compute_image_metrics(path, 1.0, 0.0, 0, source_l_arcsec=l_as, source_m_arcsec=m_as)
             except ValueError:
@@ -2496,12 +2355,9 @@ def self_check_source_offset() -> None:
             else:
                 raise AssertionError("a header-less image with no pixel_size_arcsec must raise")
 
-    # A cube with everything at 0.5 fixes the offset fraction at its box's
-    # midpoint; band_start's own resolution can move start_frequency_hz, so
-    # only the sign and non-zero-ness of the offset are pinned here. Forced on
-    # rather than read from defaults.toml: this dimension is toggled off and on
-    # between runs, and the arithmetic above it still has to be right on the
-    # runs that enable it.
+    # Cube 0.5 puts the offset fraction at its box midpoint; band_start may move
+    # start_frequency_hz, so only sign and non-zero are pinned. Forced on because
+    # runs toggle this dimension.
     saved_on = os.environ.get("NS_ENABLE_PARAMS")
     try:
         os.environ["NS_ENABLE_PARAMS"] = "source_offset_fraction"
@@ -2524,8 +2380,7 @@ def self_check_source_offset() -> None:
         for axis, arcsec in (("l", corner["source_l_arcsec"]), ("m", corner["source_m_arcsec"])):
             expected = float(by_name[f"source_{axis}_pixels"]["max"])
             assert math.isclose(arcsec / scale, expected), (axis, arcsec / scale, expected)
-        # CDELT1 is negative in a real header, so source_pixel() mirrors l:
-        # what is pinned is the distance from the centre.
+        # CDELT1 is negative, so source_pixel() mirrors l: pin the distance from centre.
         centre = image_dim() // 2
         header = {"CDELT1": -scale / 3600.0, "CDELT2": scale / 3600.0}
         sx, sy = source_pixel(
@@ -2535,8 +2390,7 @@ def self_check_source_offset() -> None:
         away = round(float(by_name["source_l_pixels"]["max"]))
         assert (abs(sx - centre), sy - centre) == (away, away), (sx, sy, away)
 
-        # Enabled alongside the polar dimension the offsets would add, and
-        # the same position would come from many draws.
+        # With the polar dimension too, offsets would add and many draws give one position.
         os.environ["NS_ENABLE_PARAMS"] = "source_offset_fraction,source_l_pixels"
         load_parameter_space.cache_clear()
         try:
@@ -2597,13 +2451,11 @@ def self_check_spectral_window() -> None:
         )
         assert band is not None, params
         seen.add(band["name"])
-        # Fitting only ever gives ground: it narrows channels or drops them,
-        # and never past the floors the parameter space set.
+        # Fitting only narrows or drops channels, never past the parameter-space floors.
         assert width_min <= width <= float(width_spec["max"]), params
         assert count_min <= count <= int(count_spec["max"]), params
-        # theta -> cube -> params is the sampler's own round trip; a fitted
-        # window has to be a fixed point of the fitting, or the likelihood
-        # would see different parameters from the ones PolyChord stored.
+        # A fitted window must be a fixed point of theta -> cube -> params, or the
+        # likelihood would see different parameters from PolyChord's.
         theta = prior_vector(cube, params)
         again = cube_to_params(cube_like_from_theta(theta))
         assert again.keys() == params.keys()
@@ -2620,9 +2472,8 @@ def self_check_spectral_window() -> None:
     assert counted["redraws"] >= counted["redrawn_draws"], counted
     assert counted["seconds"] > 0.0, counted
 
-    # The bottom of the cube is the bottom of the lowest band, where a window
-    # always fits as sampled; the top is the very top of the highest band,
-    # where nothing does, so it is redrawn into a band that has room.
+    # Cube bottom is the lowest band's bottom, where a window fits; the top fits
+    # nowhere, so it is redrawn into a band with room.
     edges = np.zeros(len(specs))
     assert cube_to_params(edges)["start_frequency_hz"] == float(bands[0]["min"])
     edges[index] = 1.0
@@ -2630,9 +2481,8 @@ def self_check_spectral_window() -> None:
     top_stop = top["start_frequency_hz"] + top["channel_count"] * top["channel_width_hz"]
     assert any(float(b["min"]) <= top["start_frequency_hz"] and top_stop <= float(b["max"]) for b in bands)
 
-    # Each rung of the ladder, forced directly: a start frequency with room for
-    # the window, for a narrowed one, for the minimum width with fewer
-    # channels, and for nothing at all.
+    # Each rung forced directly: room for the window, a narrowed one, minimum
+    # width with fewer channels, and nothing.
     band = bands[-1]
     top_of_band = float(band["max"])
     for room, count, width, expect in (
@@ -2652,8 +2502,7 @@ def self_check_spectral_window() -> None:
     assert any(float(b["min"]) <= start and start + count * width <= float(b["max"]) for b in bands)
     assert count >= count_min and width >= width_min
 
-    # A box whose smallest window fits no band cannot be fitted at all, and is
-    # fatal at load rather than mid-run.
+    # A box whose smallest window fits no band is fatal at load, not mid-run.
     try:
         check_channel_box_against_bands(
             [{"name": "channel_count", "min": 32, "max": 64}, {"name": "channel_width_hz", "min": 1.0e9, "max": 2.0e9}]
@@ -2825,10 +2674,8 @@ def self_check_backfilled_intervals() -> None:
             },
         }
 
-    # Two workers, four one-second evaluations in the last four seconds of a
-    # ten-second run: 4s of the 20s budget inside an evaluation, 6s of wall
-    # clock with nothing in flight (12s across the two workers), and the 4s
-    # left over is one worker waiting for the other.
+    # Two workers, four 1s evaluations in the last 4s of a 10s run: 4s of the 20s
+    # budget evaluating, 12s idle across both, 4s one waiting on the other.
     with tempfile.TemporaryDirectory() as raw:
         summary = run_dir(Path(raw), [1006.0, 1007.0, 1009.0, 1010.0])
         filled = backfill_busy_seconds(summary)
@@ -2837,15 +2684,12 @@ def self_check_backfilled_intervals() -> None:
         split = profiling_breakdown(filled)
         assert [(row["key"], round(row["seconds"], 3)) for row in split["remainder_rows"]] == [
             ("polychord", 12.0), ("idle", 4.0)], split["remainder_rows"]
-        # Reconstructed intervals are the stages themselves, so the harness row
-        # - which would be nothing but the float noise of the subtraction -
-        # is not among them.
+        # Reconstructed intervals are the stages, so no harness row (only float noise).
         assert "harness" not in [row["key"] for row in split["rows"]], split["rows"]
         assert PROFILING_UNSPLIT_NOTE not in split["note"]
 
-    # Directories copied or restored all carry the time of the copy, and no
-    # timeline can be read out of them: four worker-seconds of imaging cannot
-    # fit in the 0.01s of wall clock these mtimes claim. Left unsplit.
+    # Copied directories share the copy's mtime, so no timeline can be read
+    # (4 worker-seconds cannot fit in 0.01s). Left unsplit.
     with tempfile.TemporaryDirectory() as raw:
         summary = run_dir(Path(raw), [1010.0, 1010.0, 1010.005, 1010.01])
         filled = backfill_busy_seconds(summary)
@@ -2854,8 +2698,7 @@ def self_check_backfilled_intervals() -> None:
         assert [row["label"] for row in unsplit["remainder_rows"]] == [UNACCOUNTED_LABEL]
         assert PROFILING_UNSPLIT_NOTE in unsplit["note"]
 
-    # An evaluation whose directory has gone: its time would be charged to
-    # PolyChord, which is worse than not splitting at all.
+    # A missing evaluation directory would charge its time to PolyChord: worse than no split.
     with tempfile.TemporaryDirectory() as raw:
         summary = run_dir(Path(raw), [1006.0, 1007.0, 1009.0, 1010.0])
         (Path(summary["evaluations"][0]["paths"]["eval_dir"]) / "metrics.json").unlink()
