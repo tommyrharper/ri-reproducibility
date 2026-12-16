@@ -105,12 +105,9 @@ def _resolve_source_run_dir(run_dir: Path, entry: Any) -> Path:
 
 
 def whole_rows(data: bytes) -> bytes:
-    """The rows of a chain file that were finished being written.
+    """The fully written rows of a chain file.
 
-    A run still going appends to these as they are read, so the last row can be
-    half a line - and numpy refuses a file whose column count changes at all,
-    so one torn row loses the whole chain.
-    """
+    A live run's last row can be torn, and numpy rejects the whole file for it."""
     lines = data.split(b"\n")
     lines.pop()  # the tail after the last newline: empty, or a row mid-write
     rows = [line for line in lines if line.strip()]
@@ -142,10 +139,7 @@ def _scratch_dir(prefix: str) -> Path:
 def snapshot_chains(run_dir: Path) -> Path:
     """Copy a run's chains aside, and return the run directory to read instead.
 
-    Two reasons not to read a live run in place: PolyChord is still writing
-    these files, and a reader that writes its own .paramnames beside the chain
-    root - the sample viewer does - would be writing into a running search.
-    """
+    PolyChord is still writing them, and the viewer writes .paramnames beside them."""
     run_dir = Path(run_dir)
     if not (run_dir / "chains").is_dir():
         raise SystemExit(f"No chains/ under {run_dir} yet; the run has not written any.")
@@ -182,10 +176,8 @@ def read_chains_at(chain_root: Path):
     try:
         return read(chain_root)
     except ValueError:
-        # What a chain caught mid-write raises, and every caller here can meet
-        # one: the report and the viewer both read runs that are still going.
-        # Retry on a copy with the torn row dropped rather than give up on the
-        # whole chain for one incomplete line.
+        # A chain caught mid-write by a live run; retry on a copy without the
+        # torn row.
         return read(snapshot_chain_root(chain_root))
 
 

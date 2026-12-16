@@ -143,12 +143,9 @@ def pyplot():
 
 
 def legend_order(labels):
-    """Labels in a fixed order, whatever order they were drawn in.
+    """Labels in a fixed order, so the two overlay panels' legends match.
 
-    The two overlay panels differ only in which posterior is on top, so a
-    legend that reordered itself with them would read as the colours having
-    swapped. Anything unrecognised keeps its place at the end.
-    """
+    Unrecognised labels go last, in their original order."""
     known = [name for name in COLORS if name in labels]
     return known + [name for name in labels if name not in COLORS]
 
@@ -156,10 +153,7 @@ def legend_order(labels):
 def overlay(under, over, params):
     """Both posteriors in one corner plot, `over` drawn on top of `under`.
 
-    Whichever is drawn second hides the other where they overlap, so the two
-    orders are two different pictures - hence the pair of panels, and the
-    title saying which one this is.
-    """
+    The top one hides the other where they overlap, hence a panel per order."""
     axes = under.plot_2d(params, label=under.label, color=COLORS[under.label], **PLOT_KW)
     over.plot_2d(axes, label=over.label, color=COLORS[over.label], **PLOT_KW)
     fig = axes.iloc[0, 0].figure

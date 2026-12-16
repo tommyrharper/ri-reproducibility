@@ -56,10 +56,8 @@ R2D2_OMP_THREADS="${R2D2_OMP_THREADS:-1}"
 # shellcheck source=scripts/lib/r2d2-docker-thread-env.sh
 source "${REPO_ROOT}/scripts/lib/r2d2-docker-thread-env.sh"
 
-# The report writes to the bind mount, so once python3 has exited nothing about
-# the container matters - but `docker run --rm` keeps the CLI blocked for ~0.13s
-# of every invocation while it tears the rootfs down. Name it and remove it from
-# an EXIT trap instead, so the teardown runs after the script has reported.
+# `docker run --rm` blocks ~0.13s on teardown; remove the named container from a
+# background EXIT trap instead.
 CONTAINER="nested-sampling-report-$$-${RANDOM}"
 trap 'docker rm -f "${CONTAINER}" >/dev/null 2>&1 &' EXIT
 
