@@ -113,6 +113,41 @@ def count_evaluations(run_dir: Path) -> int:
         return 0
 
 
+# A finished run's count never changes, and taking it is a stat per evaluation: kept by run name,
+# trusted while summary.json is unchanged (pruning rewrites it).
+def counts_file() -> Path:
+    return NESTED_SAMPLING_DIR / ".evaluation-counts.json"
+
+
+def load_counts() -> dict:
+    try:
+        counts = json.loads(counts_file().read_text())
+    except (OSError, ValueError):
+        return {}
+    return counts if isinstance(counts, dict) else {}
+
+
+def save_counts(counts: dict) -> None:
+    tmp = counts_file().with_name(f".evaluation-counts.{os.getpid()}.tmp")
+    try:
+        tmp.write_text(json.dumps(counts))
+        os.replace(tmp, counts_file())
+    except OSError:  # a read-only checkout still lists, just slower
+        tmp.unlink(missing_ok=True)
+
+
+def finished_count(run_dir: Path, kept: dict, counts: dict) -> int:
+    try:
+        stat = (run_dir / "summary.json").stat()
+    except OSError:
+        return count_evaluations(run_dir)
+    key = [stat.st_mtime_ns, stat.st_size]
+    old = kept.get(run_dir.name)
+    count = old[2] if isinstance(old, list) and len(old) == 3 and old[:2] == key else count_evaluations(run_dir)
+    counts[run_dir.name] = [*key, count]
+    return count
+
+
 RUN_ARTIFACTS = ("run.env", "run.log", "summary.json", "evaluations", "chains")
 
 
@@ -169,7 +204,7 @@ def format_started(started: float, now: float | None = None) -> str:
     return f"{label} {time.strftime('%H:%M', time.localtime(started))} ({ago})"
 
 
-def describe(run_dir: Path, running: set[str]) -> dict[str, object]:
+def describe(run_dir: Path, running: set[str], kept: dict, counts: dict) -> dict[str, object]:
     run_env = read_run_env(run_dir)
     space = read_parameter_space(run_dir)
     if not run_env.get("NS_METRIC") or not space:
@@ -184,8 +219,8 @@ def describe(run_dir: Path, running: set[str]) -> dict[str, object]:
     if from_defaults:
         space = default_parameter_space()
     algorithm = run_env.get("NS_ALGORITHM") or run_dir.name.split("-", 1)[0]
-    evaluations = count_evaluations(run_dir)
     complete = summary_is_complete(run_dir)
+    evaluations = finished_count(run_dir, kept, counts) if complete else count_evaluations(run_dir)
     resumable = any((run_dir / "chains").glob("*.resume"))
     if complete:
         status = "complete"
@@ -216,7 +251,11 @@ def find_runs(running: set[str] | None = None) -> list[dict[str, object]]:
     if running is None:
         running = running_run_dirs()
     runs = sorted([d for d in NESTED_SAMPLING_DIR.iterdir() if d.is_dir() and any((d / artifact).exists() for artifact in RUN_ARTIFACTS)], key=lambda d: (started_at(d), d.name), reverse=True)
-    return [describe(d, running) for d in runs]
+    kept, counts = load_counts(), {}
+    described = [describe(d, running, kept, counts) for d in runs]
+    if counts != kept:
+        save_counts(counts)
+    return described
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -307,6 +346,11 @@ def self_check() -> None:
 
             runs = {r["name"]: r for r in find_runs(running=set())}
             assert runs[done.name]["status"] == "complete", runs[done.name]
+            # A finished run's count is kept, and taken again once its summary.json changes.
+            score(done / "evaluations" / "eval-0002-a")
+            assert {r["name"]: r for r in find_runs(running=set())}[done.name]["evaluations"] == 1
+            (done / "summary.json").write_text("{ }")
+            assert {r["name"]: r for r in find_runs(running=set())}[done.name]["evaluations"] == 2
             assert runs[stopped.name]["status"] == "resumable", runs[stopped.name]
             assert runs[stopped.name]["evaluations"] == 2, runs[stopped.name]
             assert runs[stopped.name]["algorithm"] == "wsclean"
