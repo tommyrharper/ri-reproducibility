@@ -13,6 +13,7 @@ import hashlib
 import os
 import re
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 
 IMAGE_PREFIX = "/images/"
 # A year, the longest max-age worth expressing (RFC 9111 suggests capping here).
@@ -74,10 +75,8 @@ def self_check():
 
     with tempfile.TemporaryDirectory() as tmp_dir:
         os.makedirs(os.path.join(tmp_dir, "images"))
-        with open(os.path.join(tmp_dir, "index.html"), "w") as f:
-            f.write("<p>report</p>")
-        with open(os.path.join(tmp_dir, "images", "abc123.png"), "wb") as f:
-            f.write(b"not really a png")
+        Path(tmp_dir, "index.html").write_text("<p>report</p>")
+        Path(tmp_dir, "images", "abc123.png").write_bytes(b"not really a png")
 
         handler = functools.partial(ReportHandler, directory=tmp_dir)
         with ThreadingHTTPServer(("127.0.0.1", 0), handler) as httpd:
@@ -95,14 +94,12 @@ def self_check():
 
     with tempfile.TemporaryDirectory() as tmp_dir:
         generator = os.path.join(tmp_dir, "generate_report.py")
-        with open(generator, "w") as f:
-            f.write("# pretend generator\n")
+        Path(generator).write_text("# pretend generator\n")
         version = hashlib.sha256(open(generator, "rb").read()).hexdigest()[:12]
         index = os.path.join(tmp_dir, "index.html")
 
         def write_index(stamp):
-            with open(index, "w") as f:
-                f.write(f'<meta name="report-version" content="{stamp}">')
+            Path(index).write_text(f'<meta name="report-version" content="{stamp}">')
 
         write_index(version)
         assert stale_report_warning(tmp_dir, generator) is None
