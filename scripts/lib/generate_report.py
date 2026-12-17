@@ -142,8 +142,7 @@ def cached_png(key, render):
         os.makedirs(image_dir, exist_ok=True)
         # Write-then-rename: a truncated PNG would be reused by every later run.
         tmp = f"{path}.{os.getpid()}.tmp"
-        with open(tmp, "wb") as f:
-            f.write(data)
+        Path(tmp).write_bytes(data)
         os.replace(tmp, path)
     return f"{IMAGE_SUBDIR}/{name}"
 
@@ -2584,8 +2583,7 @@ def write_html_doc(out_path, title, subtitle, body, live=False):
 </body>
 </html>
 """
-    with open(out_path, "w") as f:
-        f.write(html_doc)
+    Path(out_path).write_text(html_doc)
     print(f"wrote {out_path}")
 
 
@@ -2868,12 +2866,10 @@ def _self_check_page_status():
     assert page_status(tmp_dir, "run-a") == "current"
     with open(path) as f:
         stale = f.read().replace(REPORT_VERSION, "deadbeef0000")
-    with open(path, "w") as f:
-        f.write(stale)
+    Path(path).write_text(stale)
     assert page_status(tmp_dir, "run-a") == "outdated"
     # A page written before versioning existed carries no meta tag at all.
-    with open(os.path.join(tmp_dir, run_page_name("run-b")), "w") as f:
-        f.write("<!doctype html><html><head><title>old</title></head></html>")
+    Path(os.path.join(tmp_dir, run_page_name("run-b"))).write_text("<!doctype html><html><head><title>old</title></head></html>")
     assert page_status(tmp_dir, "run-b") == "outdated"
     shutil.rmtree(tmp_dir)
 
@@ -2946,8 +2942,7 @@ def _self_check_torn_summary():
         with open(os.path.join(whole, "summary.json"), "w") as f:
             json.dump({"algorithm": "wsclean", "evaluations": []}, f, indent=2)
         # Where a kill tears it: mid-record, inside the evaluations list.
-        with open(os.path.join(torn, "summary.json"), "w") as f:
-            f.write('{\n  "evaluations": [\n    {\n      "eval')
+        Path(os.path.join(torn, "summary.json")).write_text('{\n  "evaluations": [\n    {\n      "eval')
         assert summary_is_complete(os.path.join(whole, "summary.json"))
         assert not summary_is_complete(os.path.join(torn, "summary.json"))
         # A full disk leaves an empty file; a running run has none.
@@ -2976,8 +2971,7 @@ def _self_check_likelihood_comparisons():
         image_dir = os.path.join(tmp_dir, IMAGE_SUBDIR)
         assert likelihood_comparison_pairs(os.path.join(tmp_dir, "absent")) == []
         for name in ("a-vs-b.png", "a-vs-b-side-by-side.png", "c-vs-d.png"):
-            with open(os.path.join(comparisons, name), "wb") as f:
-                f.write(b"png-" + name.encode())
+            Path(os.path.join(comparisons, name)).write_bytes(b"png-" + name.encode())
         # Newest first: `c-vs-d` was written last, so it leads.
         os.utime(os.path.join(comparisons, "c-vs-d.png"), (2 << 30, 2 << 30))
         pairs = likelihood_comparison_pairs(comparisons)
@@ -3616,8 +3610,7 @@ def _self_check_unpruned_gallery():
         run_dir = os.path.join(tmp_dir, "r2d2-live")
         os.makedirs(os.path.join(run_dir, "evals"))
         image = os.path.join(run_dir, "evals", "kept.fits")
-        with open(image, "wb") as f:
-            f.write(b"not really a fits")
+        Path(image).write_bytes(b"not really a fits")
         count = 500
         summary_path = os.path.join(run_dir, LIVE_SUMMARY_NAME)
         with open(summary_path, "w") as f:
@@ -3705,8 +3698,7 @@ def _self_check_pagination():
 
         out_path = os.path.join(tmp_dir, "page.html")
         write_html_doc(out_path, "t", "s", table_page)
-        with open(out_path) as f:
-            doc = f.read()
+        doc = Path(out_path).read_text()
         # The paginator ships, and no-JS readers are told why only page one shows.
         assert "[data-page-size]" in doc, doc
         assert "JavaScript is off" in doc, doc
@@ -3721,8 +3713,7 @@ def _self_check_pagination():
         run_dir = os.path.join(tmp_dir, "r2d2-run")
         os.makedirs(os.path.join(run_dir, "evals"))
         kept = os.path.join(run_dir, "evals", "kept.fits")
-        with open(kept, "wb") as f:
-            f.write(b"not really a fits")
+        Path(kept).write_bytes(b"not really a fits")
         summary_path = os.path.join(run_dir, "summary.json")
         with open(summary_path, "w") as f:
             json.dump({
