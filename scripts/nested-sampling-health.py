@@ -403,8 +403,7 @@ def evaluation_scan(run_dir: Path, procs: int = 0,
                 float(cost.group(1)) if cost else None,
                 float(peak.group(1)) if peak else None))
         try:
-            with open(os.path.join(entry.path, "meqserver-wedged.log")) as f:
-                wedged_lines += len(f.read().splitlines())
+            wedged_lines += len(Path(entry.path, "meqserver-wedged.log").read_text().splitlines())
         except OSError:
             pass
     records.sort()
