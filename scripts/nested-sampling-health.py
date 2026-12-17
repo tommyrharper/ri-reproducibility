@@ -383,24 +383,28 @@ def evaluation_scan(run_dir: Path, procs: int = 0,
     directories = 0
     records: list[Evaluation] = []
     wedged_lines = 0
-    for entry in evaluations.glob("eval-*"):
-        if not entry.is_dir():
-            continue
+    # os.scandir and str paths, not Path.glob: thousands of evaluations, and pathlib was half the scan
+    try:
+        entries = [e for e in os.scandir(evaluations) if e.name.startswith("eval-") and e.is_dir()]
+    except OSError:  # no evaluations directory yet
+        entries = []
+    for entry in entries:
         directories += 1
-        metrics = entry / "metrics.json"
         try:
-            when, text = metrics.stat().st_mtime, metrics.read_text()
+            with open(os.path.join(entry.path, "metrics.json")) as f:
+                when, text = os.fstat(f.fileno()).st_mtime, f.read()
         except OSError:
             pass  # in flight, or a leftover the next run will sweep
         else:
             cost = WALL_SECONDS_PATTERN.search(text)
             peak = PEAK_MEMORY_PATTERN.search(text)
             records.append(Evaluation(
-                when, FAILURE_OBJECTIVE_MARKER in text, entry,
+                when, FAILURE_OBJECTIVE_MARKER in text, Path(entry.path),
                 float(cost.group(1)) if cost else None,
                 float(peak.group(1)) if peak else None))
         try:
-            wedged_lines += len((entry / "meqserver-wedged.log").read_text().splitlines())
+            with open(os.path.join(entry.path, "meqserver-wedged.log")) as f:
+                wedged_lines += len(f.read().splitlines())
         except OSError:
             pass
     records.sort()
