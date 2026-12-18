@@ -2864,9 +2864,7 @@ def _self_check_page_status():
     path = os.path.join(tmp_dir, run_page_name("run-a"))
     write_html_doc(path, "t", "s", "<p>b</p>")
     assert page_status(tmp_dir, "run-a") == "current"
-    with open(path) as f:
-        stale = f.read().replace(REPORT_VERSION, "deadbeef0000")
-    Path(path).write_text(stale)
+    Path(path).write_text(Path(path).read_text().replace(REPORT_VERSION, "deadbeef0000"))
     assert page_status(tmp_dir, "run-a") == "outdated"
     # A page written before versioning existed carries no meta tag at all.
     Path(os.path.join(tmp_dir, run_page_name("run-b"))).write_text("<!doctype html><html><head><title>old</title></head></html>")
