@@ -15,7 +15,7 @@ pre.out { margin: 0; padding: .8rem 1rem; overflow-x: auto; font-size: .78rem; l
 .row .tag { margin-left: auto; }
 .range { display: flex; align-items: center; gap: .4rem; }
 .range input { width: 7.5rem; }
-.cmd { overflow-wrap: anywhere; }
+.cmd { overflow-wrap: anywhere; white-space: pre-wrap; }
 </style>
 </head>
 <body>
@@ -213,6 +213,9 @@ const FIELDS = [
   ['omp-threads', 'R2D2 threads per rank', null, 'from the host', 'r2d2'],
   ['retries', 'Retries', 'NS_RETRIES'], ['stall-timeout', 'Stall timeout (s)', 'NS_STALL_TIMEOUT'],
 ];
+// 'both' starts one search per imager, side by side
+const imagers = b => b.imager === 'both' ? ['wsclean', 'r2d2'] : [b.imager];
+const shown = f => !f[4] || draft.imager === 'both' || [draft.imager, draft.then].includes(f[4]);
 const SLURM = [['account', 'Account'], ['partition', 'Partition', 'icelake'], ['time', 'Time limit', '12:00:00'], ['nodes', 'Nodes', '1']];
 
 function seg(value, choices, set) {
@@ -225,17 +228,19 @@ function toggle(label, checked, set) {
 }
 function body() {
   const space = params?.space || [];
-  const used = Object.fromEntries(FIELDS.filter(f => !f[4] || [draft.imager, draft.then].includes(f[4])).map(f => [f[0], draft.flags[f[0]]]).filter(([, v]) => v != null));
+  const used = Object.fromEntries(FIELDS.filter(shown).map(f => [f[0], draft.flags[f[0]]]).filter(([, v]) => v != null));
   const on = p => draft.dims[p.name] ?? (p.enabled !== false);
+  const both = draft.imager === 'both', local = draft.where === 'local' && !both;
   return {
-    where: draft.where, imager: draft.imager, then: draft.then, flags: used, synchronous: draft.synchronous,
-    plot: draft.where === 'local' && draft.plot, report: draft.where === 'local' && draft.report,
+    where: draft.where, imager: draft.imager, then: both ? '' : draft.then, flags: used, synchronous: draft.synchronous,
+    plot: local && draft.plot, report: local && draft.report,
     enable: space.filter(p => p.enabled === false && on(p)).map(p => p.name),
     disable: space.filter(p => p.enabled !== false && !on(p)).map(p => p.name),
     slurm: draft.where === 'csd3' ? { account: csd3?.settings?.account, ...draft.slurm } : {},
   };
 }
-function preview(b) {
+const preview = b => imagers(b).map(i => command({ ...b, imager: i })).join('\n');
+function command(b) {
   const args = ['./ri', 'search', b.imager];
   if (b.then) args.push('--then', b.then);
   for (const [k, v] of Object.entries(b.flags)) if (String(v).trim()) args.push(`--${k}=${String(v).trim()}`);
@@ -259,13 +264,14 @@ function newView() {
   return h('form', { className: 'stack', onsubmit: startRun },
     h('div', { className: 'card pad' },
       h('div', { className: 'head' }, h('span', { textContent: 'Where' }), seg(draft.where, [['local', 'This server'], ['csd3', 'CSD3']], v => { draft.where = v; if (v === 'csd3' && !csd3) load('csd3'); })),
-      h('div', { className: 'head' }, h('span', { textContent: 'Imager' }), seg(draft.imager, [['wsclean', 'WSClean'], ['r2d2', 'R2D2']], v => { draft.imager = v; })),
-      h('div', { className: 'head' }, h('span', { textContent: 'Then' }), seg(draft.then, [['', 'Nothing'], ['wsclean', 'WSClean'], ['r2d2', 'R2D2']], v => { draft.then = v; }))),
-    h('div', { className: 'card' }, h('div', { className: 'fields' }, FIELDS.filter(f => !f[4] || [draft.imager, draft.then].includes(f[4])).map(field))),
+      h('div', { className: 'head' }, h('span', { textContent: 'Imager' }), seg(draft.imager, [['wsclean', 'WSClean'], ['r2d2', 'R2D2'], ['both', 'Both']], v => { draft.imager = v; })),
+      draft.imager !== 'both' && h('div', { className: 'head' }, h('span', { textContent: 'Then' }), seg(draft.then, [['', 'Nothing'], ['wsclean', 'WSClean'], ['r2d2', 'R2D2']], v => { draft.then = v; }))),
+    h('div', { className: 'card' }, h('div', { className: 'fields' }, FIELDS.filter(shown).map(field))),
     h('ul', { className: 'rows card' },
       h('li', {}, toggle('Synchronous rounds', draft.synchronous === true, v => { draft.synchronous = v ? true : null; })),
-      draft.where === 'local' && h('li', {}, toggle('Plot R2D2 against WSClean after', draft.plot, v => { draft.plot = v; })),
-      draft.where === 'local' && h('li', {}, toggle('Rebuild the report after', draft.report, v => { draft.report = v; }))),
+      draft.where === 'local' && draft.imager !== 'both' && h('li', {}, toggle('Plot R2D2 against WSClean after', draft.plot, v => { draft.plot = v; })),
+      draft.where === 'local' && draft.imager !== 'both' && h('li', {}, toggle('Rebuild the report after', draft.report, v => { draft.report = v; }))),
+    draft.imager === 'both' && h('p', { className: 'hint', textContent: 'Two searches at once, sharing this host\'s cores and memory, so neither one\'s timings stand alone.' }),
     h('h2', { textContent: 'Dimensions searched' }),
     h('p', { className: 'hint', textContent: 'For this run only. Ranges and the defaults are on Parameters.' }),
     h('ul', { className: 'rows card' }, params.space.map(p => h('li', {},
@@ -285,19 +291,25 @@ function newView() {
 async function startRun(e) {
   e.preventDefault();
   const b = body();
+  const each = imagers(b).map(i => ({ ...b, imager: i }));
   if (b.where === 'csd3') {
     fail('');
-    const l = { kind: 'search', name: b.imager, where: 'csd3', state: 'starting', at: Date.now() / 1000, args: preview(b).split(' ').slice(1) };
     location.hash = 'csd3';
-    csd3 = { ...(csd3 || {}), submitting: l }; render();
-    try { const d = await post('api/search', b, { offline: false }); csd3.submitting = null; csd3.submitted = d; }
-    catch (err) { csd3.submitting = null; fail(err.message); }
+    csd3 = { ...(csd3 || {}), submitting: { text: preview(b) }, submitted: null }; render();
+    const out = [];
+    try { for (const bi of each) { const d = await post('api/search', bi, { offline: false }); out.push((d.output || '').trim() || `job ${d.job}`); } }
+    catch (err) { fail(err.message); }
+    csd3.submitting = null; csd3.submitted = out.length ? { text: out.join('\n\n') } : null;
     return render();
   }
-  const l = { kind: 'search', name: `${b.imager}-vlaa-…`, where: 'local', state: 'starting', at: Date.now() / 1000, args: preview(b).split(' ').slice(1) };
   location.hash = 'runs';
-  const d = await act('api/search', b, () => data?.launches.unshift(l), () => data?.launches.splice(data.launches.indexOf(l), 1));
-  if (d) { Object.assign(l, d); render(); load('runs'); }
+  for (const bi of each) {
+    const l = { kind: 'search', name: `${bi.imager}-vlaa-…`, where: 'local', state: 'starting', at: Date.now() / 1000, args: command(bi).split(' ').slice(1) };
+    const d = await act('api/search', bi, () => data?.launches.unshift(l), () => data?.launches.splice(data.launches.indexOf(l), 1));
+    if (!d) return;
+    Object.assign(l, d); render();
+  }
+  load('runs');
 }
 
 // --- parameters ------------------------------------------------------------------
@@ -359,7 +371,7 @@ function csd3View() {
     c.connected && c.rds === false && h('p', { className: 'hint', textContent: 'RDS holds the checkout and its results, so runs and new searches wait for it. Slurm jobs and Cancel still work while Slurm answers.' }),
     connect,
     sub && h('section', { className: 'stack' }, h('h2', { textContent: c.submitting ? 'Submitting…' : 'Submitted' }),
-      h('div', { className: 'card' }, h('pre', { className: 'out', textContent: c.submitting ? `./ri ${sub.args.join(' ')}` : (sub.output || '').trim() || `job ${sub.job}` }))),
+      h('div', { className: 'card' }, h('pre', { className: 'out', textContent: sub.text }))),
     c.connected && h('section', { className: 'stack' }, h('h2', { textContent: 'Slurm jobs' }),
       c.jobs.length ? h('ul', { className: 'rows card' }, c.jobs.map(j => h('li', {}, h('div', { className: 'row' },
         h('span', { className: `dot ${j.state === 'RUNNING' ? 'live' : j.state === 'PENDING' ? 'warn' : ''}` }),
