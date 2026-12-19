@@ -2310,12 +2310,9 @@ INDEX_SCRIPT = """
     }
   }
 
-  // stopPropagation only - not preventDefault. The checkbox's own toggle is
-  // itself a cancelable default action of this same click event: calling
-  // preventDefault here would stop the card link from navigating but would
-  // just as much revert the checkbox back to unchecked. Stopping propagation
-  // before the event would reach the wrapping <a> keeps the checkbox's native
-  // behaviour intact while the anchor never sees the click at all.
+  // stopPropagation, not preventDefault: the checkbox's toggle is this click's
+  // default action, so preventDefault would uncheck it. Stopping propagation
+  // keeps the toggle while the wrapping <a> never sees the click.
   items.forEach(function (el) {
     var label = el.querySelector(".compare-select");
     if (label) label.addEventListener("click", function (e) { e.stopPropagation(); });

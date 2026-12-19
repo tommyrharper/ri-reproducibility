@@ -1,13 +1,10 @@
-# Primarily used for `docker compose config` validation and interactive
-# shells (`./ri shell wsclean` / `./ri shell r2d2`). Actual smoke-test and
-# nested-sampling runs use plain `docker run` (see scripts/) so that per-run
-# bind mounts and commands stay explicit and easy to reason about
-# individually.
+# For `docker compose config` validation and interactive shells
+# (`./ri shell wsclean` / `./ri shell r2d2`). Smoke tests and nested-sampling
+# runs use plain `docker run` (see scripts/) so per-run mounts and commands
+# stay explicit.
 #
-# No `platform:` is pinned here. Docker builds and runs for the host
-# architecture by default and applies DOCKER_DEFAULT_PLATFORM itself when it
-# is set, so pinning one would only hardcode the wrong architecture on half
-# the hosts this repo runs on.
+# No `platform:` pinned: Docker uses the host architecture, or
+# DOCKER_DEFAULT_PLATFORM when set, so a pin would be wrong on half the hosts.
 services:
   wsclean:
     build:
