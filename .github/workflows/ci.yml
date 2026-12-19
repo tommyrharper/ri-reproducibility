@@ -24,10 +24,9 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends shellcheck
 
-      # scripts/lib/*.sh too, not just the entrypoints: the libraries hold the
-      # rank budgeting, the sidecar launcher and the restart loop, and three of
-      # their self-check assertions were written `! cmd` - a form bash exempts
-      # from errexit, so they could never fail. SC2251 is what caught that.
+      # scripts/lib/*.sh too: they hold the rank budgeting, sidecar launcher and
+      # restart loop, and SC2251 caught self-check asserts written `! cmd`,
+      # which bash exempts from errexit, so they could never fail.
       - name: Lint shell scripts
         run: shellcheck -x scripts/*.sh scripts/lib/*.sh
 
@@ -51,11 +50,9 @@ jobs:
           go -C tui vet ./...
           go -C tui test ./...
 
-  # These execute code, and the code branches on the platform - rank-budget.sh
-  # reads /proc/meminfo on Linux and vm_stat on macOS, and defaults.sh picks an
-  # image architecture from `uname -m`. Both hosts run real searches, so both
-  # get checked. Everything here is seconds of work and needs no Docker, which
-  # is what keeps a second runner cheap.
+  # Both platforms: rank-budget.sh reads /proc/meminfo or vm_stat, defaults.sh
+  # picks an image architecture from `uname -m`, and both hosts run real
+  # searches. Seconds of work and no Docker, so a second runner is cheap.
   checks:
     name: Checks (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
