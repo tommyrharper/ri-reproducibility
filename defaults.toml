@@ -129,26 +129,21 @@ NS_RETRIES = 2
 # _ns_stall_watchdog in scripts/lib/progress-bar.sh.
 NS_STALL_TIMEOUT = 7200
 
-# The parameter space the sampler searches, read by `load_parameter_space()`
-# in scripts/lib/nested_sampling/common.py. The order is the order of
-# PolyChord's unit cube, so reordering it invalidates existing chains,
-# `kind = "integer"` rounds the scaled value to the nearest integer, and
-# `kind = "band_start"` takes its range from the `[[receiver_band]]` list
-# below instead of from `min`/`max`.
+# The parameter space the sampler searches (`load_parameter_space()` in
+# scripts/lib/nested_sampling/common.py). The order is PolyChord's unit
+# cube's, so reordering invalidates existing chains. `kind = "integer"` rounds
+# to the nearest integer; `kind = "band_start"` takes its range from
+# `[[receiver_band]]` below instead of `min`/`max`.
 #
-# Every entry takes `default` (the pin when the dimension is disabled) and
-# `enabled` (true if omitted). Set `enabled = false` to pin a dimension out
-# of the search instead of deleting it: `cube_to_params()` fixes it at
-# `default` rather than drawing it from the cube, so disabling a dimension
-# does not require every downstream reader to special-case a missing key.
-# This is the toggle `./ri search --enable-param` / `--disable-param` and
-# `./ri params` also work through - see "Toggling dimensions on and off" in
-# docs/nested-sampling.md. Toggling changes PolyChord's dimension count, so
-# it invalidates existing chains the same way reordering does.
+# Every entry takes `default` and `enabled` (true if omitted). `enabled =
+# false` pins the dimension at `default` (`cube_to_params()`) instead of
+# deleting it, so no reader needs a special case for a missing key. `./ri
+# search --enable-param` / `--disable-param` and `./ri params` toggle it (see
+# "Toggling dimensions on and off" in docs/nested-sampling.md). Toggling
+# changes PolyChord's dimension count, so it invalidates existing chains too.
 #
-# Arrays of tables rather than environment variables, so defaults.sh skips
-# them; they have to stay at the end of the file, because every key after a
-# `[[table]]` header belongs to that table.
+# Arrays of tables, so defaults.sh skips them; they must stay at the end of
+# the file, since every key after a `[[table]]` header belongs to that table.
 
 [[parameter_space]]
 name = "log10_dynamic_range"
@@ -255,25 +250,21 @@ kind = "integer"
 default = 2
 enabled = false
 
-# The receiver bands the sampled spectral window has to fit inside, in Hz.
-# These are the VLA's; nothing in the code is VLA-specific, so pointing this
-# repo at another telescope is a matter of replacing the list (any number of
-# bands, in any order, gaps allowed).
+# Receiver bands (Hz) the sampled spectral window must fit inside. These are
+# the VLA's; nothing else is VLA-specific, so another telescope only needs its
+# own list (any number, any order, gaps allowed).
 #
-# A `kind = "band_start"` parameter is not scaled onto a plain min/max box:
-# each band that can hold the sampled `channel_count` x `channel_width_hz`
-# window gets an equal share of the unit-cube dimension, and the start
-# frequency is uniform inside that band's placeable range - so
-# `start_frequency_hz + channel_count * channel_width_hz` never leaves the
-# band the start frequency landed in. Equal share per band rather than
-# uniform across the union of them, otherwise the 32 MHz-wide 4-band would be
-# drawn about once in every 1500 evaluations and never actually searched.
+# A `kind = "band_start"` parameter gives each band that can hold the
+# `channel_count` x `channel_width_hz` window an equal share of its unit-cube
+# dimension and draws the start uniformly inside that band's placeable range,
+# so the window never leaves its band. Equal shares, not uniform over the
+# union, or the 32 MHz-wide 4-band would be drawn about once in 1500
+# evaluations.
 #
-# Each band also takes `enabled` (default true), the same toggle
-# `[[parameter_space]]` has. `enabled = false` drops the band from the search
-# without deleting it, so the frequency range is the union of the enabled
-# bands only. Changing which bands are enabled changes the prior on
-# `start_frequency_hz`, so it invalidates existing chains.
+# Each band takes `enabled` (default true), as `[[parameter_space]]` does:
+# false drops it from the search without deleting it. Changing which bands are
+# enabled changes the prior on `start_frequency_hz`, so it invalidates
+# existing chains.
 
 [[receiver_band]]
 name = "4"
