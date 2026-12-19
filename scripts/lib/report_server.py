@@ -1,10 +1,8 @@
 #!/usr/bin/env python3
-"""Static file server for the generated report, with cache headers that suit it.
+"""Static file server for the generated report.
 
-`python3 -m http.server` revalidates every file on every visit, which over an
-ssh tunnel means a round trip per thumbnail each time a page is reopened. The
-report's images are content-addressed (see cached_png() in generate_report.py),
-so their URL changes whenever their bytes do and they never need revalidating.
+Its images are content-addressed (cached_png() in generate_report.py), so they are served as never
+needing revalidation: `python3 -m http.server` revalidates each one per visit, a round trip each over ssh.
 """
 
 import argparse
