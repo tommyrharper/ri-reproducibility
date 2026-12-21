@@ -372,7 +372,7 @@ def free_bytes(path: Path) -> tuple[int, int] | None:
 class Evaluation(NamedTuple):
     when: float
     failed: bool
-    path: Path
+    path: str
     wall_seconds: float | None
     peak_memory_bytes: float | None
 
@@ -399,11 +399,12 @@ def evaluation_scan(run_dir: Path, procs: int = 0,
             cost = WALL_SECONDS_PATTERN.search(text)
             peak = PEAK_MEMORY_PATTERN.search(text)
             records.append(Evaluation(
-                when, FAILURE_OBJECTIVE_MARKER in text, Path(entry.path),
+                when, FAILURE_OBJECTIVE_MARKER in text, entry.path,
                 float(cost.group(1)) if cost else None,
                 float(peak.group(1)) if peak else None))
         try:
-            wedged_lines += len(Path(entry.path, "meqserver-wedged.log").read_text().splitlines())
+            with open(os.path.join(entry.path, "meqserver-wedged.log")) as f:
+                wedged_lines += len(f.read().splitlines())
         except OSError:
             pass
     records.sort()
@@ -480,7 +481,7 @@ def evaluation_scan(run_dir: Path, procs: int = 0,
     # Sample across the run: parameter-dependent sizes drift as sampling narrows;
     # deterministic strides keep unchanged readings stable.
     stride = max(1, len(records) // DISK_SAMPLE)
-    sample = [r.path for r in records[::stride]]
+    sample = [Path(r.path) for r in records[::stride]]
     per_evaluation = (statistics.mean(_dir_bytes(where) for where in sample)
                       if sample else None)
     rate = (len(times) * 60 / span if span >= MIN_RATE_SPAN_SECONDS else None)
