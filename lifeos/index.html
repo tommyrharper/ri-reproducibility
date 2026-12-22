@@ -402,13 +402,12 @@ function csd3View() {
 }
 function csd3Run(r, c) {
   const live = c.connected && c.rds;
-  const job = c.jobs.find(j => j.name === `report-${r.name}`);
   const page = suffix => `csd3-report/${encodeURIComponent(r.name)}${suffix}.html`;
   const buttons = [
     r.report && h('a', { className: 'button small', href: page(''), target: '_blank', textContent: 'Report' }),
     r.report && h('a', { className: 'button small', href: page('-images'), target: '_blank', textContent: 'Images' }),
-    live && !r.report && r.status === 'complete' && h('button', { className: 'small', disabled: !!(job || r.building || c.copying || !c.slurm),
-      textContent: job || r.building ? 'Building report…' : 'Build report', onclick: () => buildCsd3Report(r) }),
+    live && !r.report && r.status === 'complete' && h('button', { className: 'small', disabled: !!(r.building || c.copying || !c.slurm),
+      textContent: r.building === 'copying' ? 'Copying report…' : r.building ? 'Building report…' : 'Build report', onclick: () => buildCsd3Report(r) }),
     live && (r.status === 'resumable' || r.status === 'incomplete') && h('button', { className: 'small', textContent: 'Resume', onclick: () => resumeRun(r.name, 'csd3') }),
   ].filter(Boolean);
   return h('li', {}, h('div', { className: 'row' },
