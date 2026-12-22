@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import atexit
 import json
+import math
 import shutil
 import tempfile
 from contextlib import contextmanager
@@ -189,10 +190,12 @@ def _mathtext_label(tex: str) -> str:
 
 
 # Plotting raw Hz makes matplotlib add a 1e10 offset text that collides with
-# the axis label, so plots read these in scaled units.
+# the axis label, so plots read these in scaled units. A log-uniform parameter
+# is flat only in its logarithm.
 PLOT_UNITS = {
-    "start_frequency_hz": (1e9, r"\nu_{\mathrm{start}}\,[\mathrm{GHz}]"),
-    "channel_width_hz": (1e6, r"\Delta\nu\,[\mathrm{MHz}]"),
+    "start_frequency_hz": (lambda hz: hz / 1e9, r"\nu_{\mathrm{start}}\,[\mathrm{GHz}]"),
+    "channel_width_hz": (lambda hz: hz / 1e6, r"\Delta\nu\,[\mathrm{MHz}]"),
+    "flux_ratio": (lambda ratio: ratio.map(math.log10), r"\mathrm{log}_{10}(S_{\mathrm{max}}/S_{\mathrm{min}})"),
 }
 
 
@@ -220,7 +223,7 @@ def label_chain_samples(samples, param_names: list[str]):
             new_tuples.append(col)
     labelled = samples.copy()
     for i, scale in scales.items():
-        labelled.iloc[:, i] = labelled.iloc[:, i] / scale
+        labelled.isetitem(i, scale(labelled.iloc[:, i]))
     labelled.columns = pd.MultiIndex.from_tuples(new_tuples, names=samples.columns.names)
     return labelled
 

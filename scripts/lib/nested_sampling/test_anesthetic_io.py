@@ -56,8 +56,22 @@ def check_spread_integers() -> None:
         assert list(spread.columns) == list(frame.columns)
 
 
+def check_plot_units() -> None:
+    import numpy as np
+    from anesthetic import NestedSamples
+    from anesthetic_io import label_chain_samples
+
+    names = ["start_frequency_hz", "flux_ratio"]
+    frame = NestedSamples(data=np.array([[1e9, 1.0], [2e9, 100.0]]), columns=names, labels=["$a$", "$b$"],
+                          logL=[1.0, 2.0], logL_birth=-1.0)
+    plotted = label_chain_samples(frame, names)
+    assert plotted["start_frequency_hz"].to_numpy().ravel().tolist() == [1.0, 2.0]
+    assert plotted["flux_ratio"].to_numpy().ravel().tolist() == [0.0, 2.0]
+
+
 def main() -> None:
     check_spread_integers()
+    check_plot_units()
     with tempfile.TemporaryDirectory() as tmp:
         repo_root = Path(tmp)
         nested_dir = repo_root / "results" / "nested-sampling"
@@ -103,7 +117,7 @@ def main() -> None:
 
         matplotlib.use("Agg")
         # Anesthetic's triangular compression intermittently misnormalizes this small chain.
-        axes = like.plot_2d(PARAM_NAMES[:2], ncompress=False)
+        axes = like.plot_2d(PARAM_NAMES[:2], kind="kde", ncompress=False)
         assert axes is not None
 
         print("OK: merged mismatched-.paramnames sources without duplicate columns")

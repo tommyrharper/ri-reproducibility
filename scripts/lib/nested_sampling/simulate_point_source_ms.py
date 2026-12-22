@@ -69,8 +69,8 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--source-l-arcsec", type=float, default=0.0)
     parser.add_argument("--source-m-arcsec", type=float, default=0.0)
     parser.add_argument(
-        "--extra-source-arcsec", nargs=2, type=float, action="append", default=[], metavar=("L", "M"),
-        help="Another --source-flux-jy source at this (l, m); repeatable",
+        "--extra-source", nargs=3, type=float, action="append", default=[], metavar=("L", "M", "FLUX"),
+        help="Another source at this (l, m) in arcsec, of this flux in Jy; repeatable",
     )
     parser.add_argument("--declination-deg", type=float, default=DEFAULT_DECLINATION_DEG)
     parser.add_argument("--dynamic-range", type=float, required=True)
@@ -784,7 +784,7 @@ def run_meqtrees_predict(
     l_rad: float,
     m_rad: float,
     wait_seconds: float | None = None,
-    extra_lm_rad: list[tuple[float, float]] | tuple = (),
+    extra_sources: list[tuple[float, float, float]] | tuple = (),
 ) -> None:
     # Not a default argument: self-checks patch the global at runtime.
     wait_seconds = PREDICT_WAIT_SECONDS if wait_seconds is None else wait_seconds
@@ -800,7 +800,7 @@ def run_meqtrees_predict(
                 f"source_m_rad = {m_rad!r}",
                 # Always written, as "none" when empty: TDLOptions.config.read()
                 # merges, so a missing key keeps the previous compile's sources.
-                "extra_sources_lm_rad = " + (";".join(f"{l!r} {m!r}" for l, m in extra_lm_rad) or "none"),
+                "extra_sources = " + (";".join(f"{l!r} {m!r} {flux!r}" for l, m, flux in extra_sources) or "none"),
                 "",
             ]
         )
@@ -888,18 +888,18 @@ def _compile_and_predict(tdlconf: Path, key: str, output_ms: Path, wait_seconds:
 def point_source_visibilities(
     uvw: np.ndarray, freqs_hz: np.ndarray, source_flux_jy: float, l_rad: float, m_rad: float, n_corr: int,
     rng: np.random.Generator | None = None, sigma: float = 0.0,
-    extra_lm_rad: list[tuple[float, float]] | tuple = (),
+    extra_sources: list[tuple[float, float, float]] | tuple = (),
 ) -> np.ndarray:
     """Stokes-I point source at (l, m): what the Meow forest predicts, to float32
     rounding, at ~1/30 of its cost. self_check_analytic_predict() is the guard.
-    extra_lm_rad adds more sources of the same flux (self_check_multi_source_predict()).
+    extra_sources adds more, as (l rad, m rad, flux Jy) (self_check_multi_source_predict()).
     sigma > 0 adds add_complex_noise(rng, ..., sigma, xxyy=True)'s noise."""
     delay_m = _source_delay_m(uvw, l_rad, m_rad)
-    if extra_lm_rad:
+    if extra_sources:
         # Summed before the noise, which is then the same draw a lone source gets.
         data = _phase_ramp(delay_m, freqs_hz, source_flux_jy, n_corr, _fastramp())
-        for l_extra, m_extra in extra_lm_rad:
-            data += _phase_ramp(_source_delay_m(uvw, l_extra, m_extra), freqs_hz, source_flux_jy, n_corr, _fastramp())
+        for l_extra, m_extra, flux_jy in extra_sources:
+            data += _phase_ramp(_source_delay_m(uvw, l_extra, m_extra), freqs_hz, flux_jy, n_corr, _fastramp())
         if sigma:
             add_complex_noise(rng, data, sigma, xxyy=True)
         return data
@@ -918,8 +918,8 @@ def _source_delay_m(uvw: np.ndarray, l_rad: float, m_rad: float) -> np.ndarray:
     return uvw @ np.array([l_rad, m_rad, n_minus_1])
 
 
-def extra_lm_rad_of(args: argparse.Namespace) -> list[tuple[float, float]]:
-    return [(math.radians(l / 3600.0), math.radians(m / 3600.0)) for l, m in args.extra_source_arcsec]
+def extra_sources_of(args: argparse.Namespace) -> list[tuple[float, float, float]]:
+    return [(math.radians(l / 3600.0), math.radians(m / 3600.0), flux) for l, m, flux in args.extra_source]
 
 
 def _plain_pcg(rng: np.random.Generator) -> bool:
@@ -1200,8 +1200,8 @@ def write_visibilities(ms, uvw: np.ndarray, freqs_hz: np.ndarray, args: argparse
     noise_sigma_jy = noise_sigma_of(args)
     l_rad = math.radians(args.source_l_arcsec / 3600.0)
     m_rad = math.radians(args.source_m_arcsec / 3600.0)
-    # ponytail: unpolarized equal-flux point sources only; full Stokes models
-    # and per-source fluxes are a follow-up ceiling.
+    # ponytail: unpolarized point sources only; full Stokes models are a
+    # follow-up ceiling.
     # The MeqTrees predict this replaced was half the stage on CSD3 (0.79s of
     # 1.51s in the 9-parameter space); docs/csd3-speed.md.
     rng = np.random.default_rng(args.seed)
@@ -1210,7 +1210,7 @@ def write_visibilities(ms, uvw: np.ndarray, freqs_hz: np.ndarray, args: argparse
     if n_chan != len(freqs_hz):
         raise SystemExit(f"FATAL: DATA has {n_chan} channels, SPW has {len(freqs_hz)}")
     data = point_source_visibilities(uvw, freqs_hz, args.source_flux_jy, l_rad, m_rad, n_corr,
-                                     rng, noise_sigma_jy / math.sqrt(2.0), extra_lm_rad_of(args))
+                                     rng, noise_sigma_jy / math.sqrt(2.0), extra_sources_of(args))
 
     ms.putcol("DATA", data)
     for optional_col in ("MODEL_DATA", "CORRECTED_DATA"):
@@ -1283,7 +1283,7 @@ def simulation_metadata(args: argparse.Namespace, output_ms: Path | None, uvw: n
             "flux_jy": args.source_flux_jy,
             "l_arcsec": args.source_l_arcsec,
             "m_arcsec": args.source_m_arcsec,
-            "extra_lm_arcsec": args.extra_source_arcsec,
+            "extra_l_arcsec_m_arcsec_flux_jy": args.extra_source,
         },
         "observation": {
             "max_proj_baseline_lambda": max_proj_baseline_lambda,
@@ -1338,7 +1338,7 @@ def write_mat_only(args: argparse.Namespace, output_ms: Path) -> dict[str, objec
 
     vis = point_source_visibilities(uvw, freqs_hz, args.source_flux_jy, math.radians(args.source_l_arcsec / 3600.0),
                                     math.radians(args.source_m_arcsec / 3600.0), 1,
-                                    extra_lm_rad=extra_lm_rad_of(args))[:, :, 0]
+                                    extra_sources=extra_sources_of(args))[:, :, 0]
     if noise_sigma_jy:
         # The whole column's stream is drawn, as the fill does, so correlation 0
         # gets the same numbers; only its slice is added.
@@ -1693,11 +1693,11 @@ def self_check_analytic_predict() -> None:
 
 
 def self_check_multi_source_predict() -> None:
-    """Extra sources must add to the prediction, each where it was placed, in
+    """Extra sources must add to the prediction, each where and as bright as placed, in
     the Meow forest and in point_source_visibilities() alike."""
     a, b, c = (1e-5, 2e-5), (-3e-5, 1e-5), (2e-5, -4e-5)
 
-    def predict(scratch: Path, name: str, first: tuple[float, float], extras: list) -> tuple[np.ndarray, np.ndarray]:
+    def predict(scratch: Path, name: str, first: tuple[float, float], extras: list, flux: float = 1.0) -> tuple[np.ndarray, np.ndarray]:
         ms = scratch / name / "sim.ms"
         built = parse_args([
             "--output-ms", str(ms), "--observation-minutes", "4.0",
@@ -1706,18 +1706,19 @@ def self_check_multi_source_predict() -> None:
         ])
         make_ms_skeleton(write_makems_config(built, ms), ms, built)
         corr_sel, n_corr = determine_corr_selection(ms)
-        run_meqtrees_predict(ms, corr_sel, 1.0, *first, wait_seconds=300.0, extra_lm_rad=extras)
+        run_meqtrees_predict(ms, corr_sel, flux, *first, wait_seconds=300.0, extra_sources=extras)
         with table(str(ms), readonly=True, ack=False) as opened:
             predicted = np.asarray(opened.getcol("DATA"), dtype=np.complex128)
             uvw = opened.getcol("UVW")
         with table(str(ms / "SPECTRAL_WINDOW"), readonly=True, ack=False) as spw:
             freqs_hz = spw.getcol("CHAN_FREQ")[0]
-        analytic = point_source_visibilities(uvw, freqs_hz, 1.0, *first, n_corr, extra_lm_rad=extras)
+        analytic = point_source_visibilities(uvw, freqs_hz, flux, *first, n_corr, extra_sources=extras)
         return predicted, analytic.astype(np.complex128)
 
     with tempfile.TemporaryDirectory(dir=SCRATCH_ROOT) as scratch:
-        together, analytic = predict(Path(scratch), "abc", a, [b, c])
-        apart = sum(predict(Path(scratch), f"one-{i}", lm, [])[0] for i, lm in enumerate((a, b, c)))
+        together, analytic = predict(Path(scratch), "abc", a, [(*b, 0.01), (*c, 0.1)])
+        apart = sum(predict(Path(scratch), f"one-{i}", lm, [], flux)[0]
+                    for i, (lm, flux) in enumerate(((a, 1.0), (b, 0.01), (c, 0.1))))
         # The extras-less compile after an extras one is the stale-config case.
         assert np.allclose(together, apart, atol=1e-5), np.abs(together - apart).max()
         # Three float32 roundings, one a source.

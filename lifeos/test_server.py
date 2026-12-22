@@ -30,6 +30,15 @@ class Server(unittest.TestCase):
         with self.assertRaises(server.Refused):
             server.set_entry(TOML, "parameter_space", "nope", {"enabled": True})
 
+    def test_a_log_range_is_edited_and_stays_above_zero(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "defaults.toml"
+            path.write_text('[[parameter_space]]\nname = "flux_ratio"\nmin = 1.0\nmax = 10.0\nkind = "log"\n')
+            with mock.patch.object(server, "DEFAULTS", path):
+                self.assertEqual(server.edit_param({"name": "flux_ratio", "max": 100})["space"][0]["max"], 100.0)
+                with self.assertRaises(server.Refused):
+                    server.edit_param({"name": "flux_ratio", "min": 0})
+
     def test_search_args(self):
         args = server.search_args({"imager": "r2d2", "then": "wsclean", "flags": {"nlive": "50", "max-ndead": "-1", "seed": ""},
                                    "synchronous": False, "enable": ["source_offset_fraction"], "disable": ["declination_deg"]})  # fmt: skip

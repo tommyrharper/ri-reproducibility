@@ -331,7 +331,7 @@ function paramsView() {
   const range = p => {
     if (p.kind === 'band_start') return subText('Starts inside the receiver bands below.');
     if (p.kind === 'image_pixels') return subText(`Anywhere in the image (fraction ${p.fraction}).`);
-    const box = key => h('input', { type: 'number', step: 'any', value: p[key], 'aria-label': `${p.name} ${key}`,
+    const box = key => h('input', { type: 'number', step: 'any', value: p[key], ariaLabel: `${p.name} ${key}`,
       onchange: e => e.target.value !== '' && save(p.name, { min: key === 'min' ? Number(e.target.value) : p.min, max: key === 'max' ? Number(e.target.value) : p.max }, p) });
     return h('span', { className: 'range' }, box('min'), 'to', box('max'));
   };
@@ -340,13 +340,13 @@ function paramsView() {
     section(h('h2', { textContent: 'Parameter space' }),
       rowList(params.space.map(p => h('li', {}, h('div', { className: 'row' },
         titled(p.name, range(p)),
-        h('span', { className: 'switch' }, h('input', { type: 'checkbox', role: 'switch', 'aria-label': `Search ${p.name}`, checked: p.enabled !== false,
+        h('span', { className: 'switch' }, h('input', { type: 'checkbox', role: 'switch', ariaLabel: `Search ${p.name}`, checked: p.enabled !== false,
           onchange: e => save(p.name, { enabled: e.target.checked }, p) }))))))),
     section(h('h2', { textContent: 'Receiver bands' }),
       rowList(params.bands.map(band => h('li', {}, h('div', { className: 'row' },
         titled(band.name,
           subText(`${hz(band.min)} to ${hz(band.max)}`)),
-        h('span', { className: 'switch' }, h('input', { type: 'checkbox', role: 'switch', 'aria-label': `Band ${band.name}`, checked: band.enabled !== false,
+        h('span', { className: 'switch' }, h('input', { type: 'checkbox', role: 'switch', ariaLabel: `Band ${band.name}`, checked: band.enabled !== false,
           onchange: e => save(band.name, { band: true, enabled: e.target.checked }, band) }))))))),
   ];
 }

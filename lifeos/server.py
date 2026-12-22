@@ -327,7 +327,7 @@ def edit_param(body: dict) -> dict:
     if "enabled" in body:
         changes["enabled"] = bool(body["enabled"])
     if "min" in body or "max" in body:
-        if p.get("kind") not in (None, "integer"):
+        if p.get("kind") not in (None, "integer", "log"):
             raise Refused(f"{name}'s range comes from its kind ({p['kind']}), not from min and max")
         cast = int if p.get("kind") == "integer" else float
         try:
@@ -336,6 +336,8 @@ def edit_param(body: dict) -> dict:
             raise Refused("min and max are numbers") from None
         if lo >= hi:
             raise Refused("min must be below max")
+        if p.get("kind") == "log" and lo <= 0:
+            raise Refused(f"{name} is drawn log-uniformly, so min must be above 0")
         changes.update(min=lo, max=hi)
     DEFAULTS.write_text(set_entry(DEFAULTS.read_text(), "parameter_space", name, changes))
     return params()
