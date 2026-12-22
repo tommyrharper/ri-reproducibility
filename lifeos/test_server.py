@@ -1,10 +1,14 @@
 """python3 lifeos/test_server.py: the defaults.toml editor and the search flags, which need no Docker."""
 
 import socket
+import tempfile
 import threading
 import tomllib
 import unittest
+import urllib.error
+import urllib.request
 from pathlib import Path
+from unittest import mock
 
 import server
 
@@ -46,6 +50,31 @@ class Server(unittest.TestCase):
             with self.subTest(length=length), socket.create_connection(httpd.server_address, timeout=3) as s:
                 s.sendall(f"POST {path} HTTP/1.1\r\nHost: x\r\nContent-Length: {length}\r\n\r\n".encode())
                 self.assertIn(b" 413 ", s.recv(100))
+
+    def test_csd3_reports_are_served_from_the_copy_and_nothing_beside_it(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name) / "csd3-report"
+        root.mkdir()
+        (root / "index.html").write_text("all runs")
+        (root.parent / "settings.json").write_text("{}")
+        httpd = server.ThreadingHTTPServer(("127.0.0.1", 0), server.Handler)
+        self.addCleanup(httpd.server_close)
+        self.addCleanup(httpd.shutdown)
+        threading.Thread(target=httpd.serve_forever, daemon=True).start()
+        base = f"http://127.0.0.1:{httpd.server_port}/csd3-report/"
+        with mock.patch.object(server, "CSD3_REPORT", root):
+            with urllib.request.urlopen(base) as page:
+                self.assertEqual(page.read(), b"all runs")
+            with self.assertRaises(urllib.error.HTTPError) as refused:
+                urllib.request.urlopen(base + "../settings.json")
+            refused.exception.close()
+            self.assertEqual(refused.exception.code, 404)
+
+    def test_csd3_report_refuses_a_name_that_is_not_a_run(self):
+        for bad in ("../x", "a b", "x;id", "x\n;id", ""):
+            with self.subTest(bad=bad), self.assertRaises(server.Refused):
+                server.csd3_report({"name": bad})
 
 
 if __name__ == "__main__":

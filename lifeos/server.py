@@ -4,6 +4,7 @@ import json
 import os
 import re
 import shlex
+import shutil
 import subprocess
 import threading
 import time
@@ -22,6 +23,8 @@ HOME = os.environ.get("HOME", "/root")
 SOCKET = os.environ.get("DOCKER_HOST", "unix:///var/run/docker.sock").removeprefix("unix://")
 RESULTS = REPO / "results" / "nested-sampling"
 REPORT = REPO / "reports" / "nested-sampling-report"
+CSD3_REPORT = STATE / "csd3-report"  # a copy of CSD3's, readable while CSD3 is not
+CSD3_RUNS = STATE / "csd3-runs.json"  # the last list read, likewise
 DEFAULTS = REPO / "defaults.toml"
 MASTER = STATE / "csd3.sock"  # the ssh master Connect opens
 MAX_BODY = 1 << 20
@@ -363,11 +366,16 @@ def ssh(command: str, timeout: float = 30) -> subprocess.CompletedProcess:
 
 
 def csd3_ri(args: str, timeout: float = 60) -> str:
+    return csd3_sh(f"./ri {args}", timeout)
+
+
+def csd3_sh(command: str, timeout: float = 60) -> str:
+    """Run a command in the checkout on CSD3."""
     repo = settings()["repo"]
     cd = f"cd {repo}" if repo.startswith("~/") and " " not in repo else f"cd {shlex.quote(repo)}"
-    done = ssh(f"export PATH=$HOME/.local/bin:/rds/user/$USER/hpc-work/.local/bin:$PATH && {cd} && ./ri {args}", timeout)
+    done = ssh(f"export PATH=$HOME/.local/bin:/rds/user/$USER/hpc-work/.local/bin:$PATH && {cd} && {command}", timeout)
     if done.returncode:
-        raise Refused((done.stderr or done.stdout).strip()[-800:] or f"./ri exited {done.returncode}")
+        raise Refused((done.stderr or done.stdout).strip()[-800:] or f"CSD3 exited {done.returncode}")
     return done.stdout
 
 
@@ -391,10 +399,13 @@ def check_csd3() -> None:
             s["jobs"] = [dict(zip(("id", "name", "state", "elapsed", "limit", "nodes", "reason"), line.split("|")))
                          for line in q.stdout.splitlines() if line.count("|") == 6]  # fmt: skip
             if s["rds"]:
-                s["runs"] = [trim(r) for r in json.loads(csd3_ri("runs --json", 60))]
+                write(CSD3_RUNS, {"at": time.time(), "runs": [trim(r) for r in json.loads(csd3_ri("runs --json", 60))]})
+                copy_reports()
     except (Refused, ValueError) as e:
         s["error"] = str(e)
     finally:
+        last = read(CSD3_RUNS, {})
+        s.update(runs=last.get("runs"), runs_at=last.get("at"))
         csd3_cache.clear()
         csd3_cache.update(s)
         csd3_lock.release()
@@ -410,7 +421,64 @@ def csd3(fresh: bool = False) -> dict:
     elif fresh:
         with csd3_lock:
             pass
-    return csd3_cache
+    listed = csd3_cache.get("runs")
+    return {**csd3_cache, "copying": 0 < copy_state["began"] < time.time() - 5,  # the usual few-second look shows nothing
+            "copy_error": copy_state["error"],
+            "report": (CSD3_REPORT / "index.html").is_file(),
+            "runs": listed and [{**r, "report": (CSD3_REPORT / f"{r['name']}.html").is_file()} for r in listed]}  # fmt: skip
+
+
+copy_lock = threading.Lock()
+copy_state: dict = {"at": 0.0, "began": 0.0, "error": ""}
+
+
+def copy_reports() -> None:
+    """Bring CSD3's report pages here in the background, at most once a minute."""
+    if time.time() - copy_state["at"] > 60 and copy_lock.acquire(blocking=False):
+        threading.Thread(target=rsync_reports, daemon=True).start()
+
+
+def rsync_reports() -> None:
+    copy_state["began"] = time.time()
+    try:
+        path = master()
+        if not path:
+            raise Refused("not connected to CSD3")
+        source = settings()["repo"].removeprefix("~/")  # rsync starts in the home directory
+        # no --delete: a report cleaned off CSD3 stays readable here. -u: nor is a page built here since replaced
+        done = subprocess.run(["rsync", "-rtzu", "--timeout=120", "-e", f"ssh -o BatchMode=yes -o ControlMaster=no -o ControlPath={path}",
+                               f"csd3:{source}/reports/nested-sampling-report/", f"{CSD3_REPORT}/"],
+                              capture_output=True, text=True, timeout=3600)  # fmt: skip
+        copy_state["error"] = done.stderr.strip()[-300:] if done.returncode else ""
+    except (Refused, OSError, subprocess.TimeoutExpired) as e:
+        copy_state["error"] = str(e)
+    finally:
+        copy_state.update(at=time.time(), began=0.0)
+        copy_lock.release()
+
+
+def csd3_report(body: dict) -> dict:
+    """Submit a job that builds one run's report: a login node must not hold a big run's summary."""
+    name = str(body.get("name", ""))
+    if not NAME.match(name):
+        raise Refused(f"no run {name}")
+    run = f"results/nested-sampling/{name}"
+    account = re.sub(r"-GPU$", "-CPU", settings()["account"])
+    # The generator holds ~11x a summary.json in memory (62 GB for 5.5 GB), and reads this run's and any the
+    # index has not covered yet; icelake gives 3370 MiB a core
+    facts = "reports/nested-sampling-report/.index-facts.json"
+    out = csd3_sh(f"test -f {run}/summary.json || {{ echo no summary for {name} >&2; exit 1; }}; newer=$(test -f {facts} && echo -newer {facts}); "
+                  f"size=$({{ stat -c %s {run}/summary.json; find results/nested-sampling -mindepth 2 -maxdepth 2 "
+                  "-name summary.json $newer -printf '%s\\n'; } | sort -n | tail -1) && "
+                  "cores=$((size * 14 / (3370 << 20) + 2)) && "
+                  # intr starts at once but takes one job at a time
+                  "report() { sbatch --parsable -p icelake -N 1 -n 1 -c $((cores < 76 ? cores : 76)) -t 01:00:00 "
+                  f"-A {shlex.quote(account)} -J report-{name} -o {run}/report-%j.out --wrap './ri report --run {run}' \"$@\"; }}; "
+                  "report --qos=intr 2>/dev/null || report", 60)  # fmt: skip
+    job = {"id": out.strip().split(";")[0], "name": f"report-{name}", "state": "PENDING", "elapsed": "0:00",
+           "limit": "1:00:00", "nodes": "1", "reason": ""}  # fmt: skip
+    csd3_cache.update(at=0, jobs=[*csd3_cache.get("jobs", []), job])  # shown until squeue is next read
+    return {"name": name, "job": job["id"]}
 
 
 def csd3_search(body: dict) -> dict:
@@ -483,6 +551,7 @@ POSTS = {
     "/api/params": edit_param,
     "/api/csd3/connect": csd3_connect,
     "/api/csd3/disconnect": csd3_disconnect,
+    "/api/csd3/report": csd3_report,
     "/api/csd3/cancel": csd3_cancel,
     "/api/csd3/settings": csd3_settings,
 }
@@ -498,6 +567,18 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Cache-Control", cache)
         self.end_headers()
         self.wfile.write(data)
+
+    def send_file(self, path: Path, cache: str) -> None:
+        with path.open("rb") as f:  # copied through: an evaluations page can be 900 MB
+            self.send_response(200)
+            self.send_header("Content-Type", TYPES.get(path.suffix, "application/octet-stream"))
+            self.send_header("Content-Length", str(os.fstat(f.fileno()).st_size))
+            self.send_header("Cache-Control", cache)
+            self.end_headers()
+            try:
+                shutil.copyfileobj(f, self.wfile, 1 << 20)
+            except (BrokenPipeError, ConnectionResetError):
+                pass  # the reader left
 
     def json(self, status: int, data) -> None:
         self.send(status, json.dumps(data).encode())
@@ -525,14 +606,15 @@ class Handler(BaseHTTPRequestHandler):
             return self.answer(params)
         if url.path == "/api/csd3":
             return self.answer(lambda: csd3("fresh" in q))
-        if url.path.startswith("/report/"):
-            path = (REPORT / url.path.removeprefix("/report/")).resolve()
-            if path.is_dir():
-                path = path / "index.html"
-            if path.is_relative_to(REPORT.resolve()) and path.is_file():
-                # images are content-addressed (scripts/lib/report_server.py)
-                cache = "max-age=31536000, immutable" if "/images/" in url.path else "max-age=60"
-                return self.send(200, path.read_bytes(), TYPES.get(path.suffix, "application/octet-stream"), cache)
+        for prefix, root in (("/report/", REPORT), ("/csd3-report/", CSD3_REPORT)):
+            if url.path.startswith(prefix):
+                path = (root / url.path.removeprefix(prefix)).resolve()
+                if path.is_dir():
+                    path = path / "index.html"
+                if path.is_relative_to(root.resolve()) and path.is_file():
+                    # images are content-addressed (scripts/lib/report_server.py)
+                    cache = "max-age=31536000, immutable" if "/images/" in url.path else "max-age=60"
+                    return self.send_file(path, cache)
         self.json(404, {"error": "not found"})
 
     def do_POST(self):
