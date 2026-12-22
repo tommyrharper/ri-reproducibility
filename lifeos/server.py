@@ -180,10 +180,12 @@ def record(launch: dict) -> None:
 
 def start(kind: str, name: str, args: list[str]) -> dict:
     container = f"ri-{kind}-{name}"
-    mounts = [str(REPO), SOCKET, f"{HOME}/.local/share/uv", f"{HOME}/.cache/uv", "/tmp", "/dev/shm"]
+    mounts = [str(REPO), SOCKET, f"{HOME}/.local/share/uv", f"{HOME}/.cache/uv", f"{HOME}/.cache/ri", "/nix/store", "/tmp", "/dev/shm"]
     cmd = ["docker", "run", "-d", "--name", container, "--label", f"ri.lifeos={kind}", "--pid", "host",
+           "--privileged",  # Apptainer mounts its images; Docker here is rootless, so this is still only the owner
            "--log-opt", "max-size=20m", "--log-opt", "max-file=1",  # a progress bar redraws for days
            "-w", str(REPO), "-e", f"HOME={HOME}", "-e", f"DOCKER_HOST=unix://{SOCKET}",
+           "-e", f"RI_SITE={os.environ.get('RI_SITE', '')}",  # a container's hostname matches no site
            # the rank budget the owner's own shells keep, so searches started here and there share it
            "-e", "NS_RANK_BUDGET_DIR=/tmp/ri-ns-rank-budget-1000",
            *[a for m in mounts for a in ("-v", f"{m}:{m}")], IMAGE, "/app/launch.sh", "./ri", *args]  # fmt: skip

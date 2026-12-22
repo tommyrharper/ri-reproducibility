@@ -6,3 +6,7 @@ hosts = '^Ubuntu-jammy-latest-amd64-base'
 RI_WORK_DIR = "{HOME}"
 SIF_DIR = "{HOME}/.cache/ri/images"
 NS_IMAGES_FROM_DOCKER = 1
+
+# Not on PATH here. To make it again:
+# nix build nixpkgs#apptainer --out-link ~/.cache/ri/apptainer-nix
+APPTAINER = "{HOME}/.cache/ri/apptainer-nix/bin/apptainer"

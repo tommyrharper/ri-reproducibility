@@ -10,6 +10,8 @@ services:
       LIFEOS_STATE: /state
       RI_REPO: ${HOME}/ri-reproducibility
       RI_IMAGE: ri-lifeos:local
+      # a container's hostname matches no site
+      RI_SITE: hetzner
       # rootless Docker: container root is the owner. Paths are the host's, as
       # ./ri hands them to the containers it starts.
       HOME: ${HOME}
