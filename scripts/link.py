@@ -122,13 +122,15 @@ def do_deploy(args) -> int:
 def do_try(args) -> int:
     _, link = target(args.site)
     where, branch = f"../ri-try/{slug(args.branch)}", shlex.quote(f"origin/{args.branch}")
-    # The branch's code on production's images and checkpoints: neither is in git.
+    # The branch's code on production's images, checkpoints and work directory
+    # (which holds a job's uv): none is in git.
     script = (
         f"cd {shlex.quote(link['repo'])} && {FETCH} || exit 1\n"
         'production="$(pwd -P)"\n'
         f"[ -d {shlex.quote(where)} ] || git worktree add --quiet --detach {shlex.quote(where)} {branch} || exit 1\n"
         f"cd {shlex.quote(where)} && git checkout --quiet --detach {branch} || exit 1\n"
         'SIF_DIR="${SIF_DIR:-${production}/images}" CHECKPOINTS_DIR="${CHECKPOINTS_DIR:-${production}/checkpoints}" '
+        'RI_WORK_DIR="${RI_WORK_DIR:-$(dirname "${production}")}" '
         'PATH="${production}/../.local/bin:${PATH}" '
         f"./ri {shlex.join(args.ri or ['status'])}"
     )
