@@ -23,6 +23,7 @@ for _var in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS"):
 from anesthetic_io import (  # noqa: E402
     NESTED_SAMPLING_DIR,
     find_chain_root,
+    keep_ticks_off_panel_edges,
     load_nested_samples,
     weight_by_likelihood,
 )
@@ -200,17 +201,19 @@ def overlay(under, over, params, colors):
         ordered = legend_order(by_label, colors)
         # In the empty upper triangle, clear of the title.
         fig.legend([by_label[name] for name in ordered], ordered, loc="upper right", bbox_to_anchor=(0.99, 0.96))
-    return panel(fig, len(params), f"{over.label} over {under.label}")
+    return panel(axes, len(params), f"{over.label} over {under.label}")
 
 
 def corner(samples, params, color, title):
     axes = samples.plot_2d(params, label=title, color=color, **PLOT_KW)
-    return panel(axes.iloc[0, 0].figure, len(params), title)
+    return panel(axes, len(params), title)
 
 
-def panel(fig, n_params: int, title: str):
+def panel(axes, n_params: int, title: str):
     """The figure as an image, an inch a parameter so the axis labels do not collide."""
     plt = pyplot()
+    fig = axes.iloc[0, 0].figure
+    keep_ticks_off_panel_edges(axes)
     fig.set_size_inches(*[max(6, n_params)] * 2)
     fig.suptitle(title)
     fig.tight_layout()

@@ -796,25 +796,10 @@ def share_anesthetic_axes_subclasses():
 LIKELIHOOD_INCHES_PER_PARAM = 1.5
 
 
-# anesthetic's MaxNLocator(prune='both') still keeps ticks hugging a panel
-# edge (+-15 on a +-16 range), whose labels then collide with the neighbour's.
-def keep_ticks_off_panel_edges(grid, margin=0.05):
-    from matplotlib.axes import Axes
-    from matplotlib.ticker import FixedLocator, MaxNLocator
-
-    for ax in grid.to_numpy().ravel():
-        if not isinstance(ax, Axes):
-            continue
-        for axis, (lo, hi) in ((ax.xaxis, ax.get_xlim()), (ax.yaxis, ax.get_ylim())):
-            pad = margin * (hi - lo)
-            inner = MaxNLocator(3).tick_values(lo + pad, hi - pad)
-            axis.set_major_locator(FixedLocator([t for t in inner if lo + pad <= t <= hi - pad]))
-
-
 def _render_likelihood_png(run_dir, param_names):
     load_plot_libs()
     try:
-        from anesthetic_io import load_nested_samples, weight_by_likelihood
+        from anesthetic_io import keep_ticks_off_panel_edges, load_nested_samples, weight_by_likelihood
     except ImportError:
         return None
 
@@ -3118,6 +3103,7 @@ def _self_check_index_toolbar():
 def _self_check_ticks_off_panel_edges():
     load_plot_libs()
     from anesthetic.plot import make_2d_axes
+    from anesthetic_io import keep_ticks_off_panel_edges
 
     fig, grid = make_2d_axes(["l", "m"])
     for ax in grid.to_numpy().ravel():
