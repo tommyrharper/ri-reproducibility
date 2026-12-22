@@ -37,6 +37,7 @@ const actions = (...kids) => h('div', { className: 'actions' }, ...kids);
 const quietLine = textContent => h('p', { className: 'quiet', textContent });
 const hintLine = textContent => h('p', { className: 'hint', textContent });
 const subText = textContent => h('span', { className: 'sub', textContent });
+const titled = (textContent, ...kids) => h('span', { className: 'text' }, h('span', { className: 'title', textContent }), ...kids);
 const rowList = (...kids) => h('ul', { className: 'rows card' }, ...kids);
 const ago = t => {
   const s = Math.max(0, Date.now() / 1000 - t);
@@ -122,7 +123,7 @@ function runRow(r, href) {
   const sub = [r.algorithm, `${num(r.evaluations)} evaluations`, s.NS_NLIVE && `nlive ${s.NS_NLIVE}`, s.NS_METRIC, when(r.started)].filter(Boolean).join(' · ');
   return h('li', {}, h('a', { className: 'row', href },
     h('span', { className: `dot ${TONE[r.status] || ''}` }),
-    h('span', { className: 'text' }, h('span', { className: 'title', textContent: r.name }), subText(sub)),
+    titled(r.name, subText(sub)),
     h('span', { className: `tag ${TONE[r.status] || ''}`, textContent: r.status })));
 }
 
@@ -338,12 +339,12 @@ function paramsView() {
     hintLine('The defaults every new search starts from: this edits defaults.toml in ~/ri-reproducibility. Every run keeps its own copy.'),
     section(h('h2', { textContent: 'Parameter space' }),
       rowList(params.space.map(p => h('li', {}, h('div', { className: 'row' },
-        h('span', { className: 'text' }, h('span', { className: 'title', textContent: p.name }), range(p)),
+        titled(p.name, range(p)),
         h('span', { className: 'switch' }, h('input', { type: 'checkbox', role: 'switch', 'aria-label': `Search ${p.name}`, checked: p.enabled !== false,
           onchange: e => save(p.name, { enabled: e.target.checked }, p) }))))))),
     section(h('h2', { textContent: 'Receiver bands' }),
       rowList(params.bands.map(band => h('li', {}, h('div', { className: 'row' },
-        h('span', { className: 'text' }, h('span', { className: 'title', textContent: band.name }),
+        titled(band.name,
           subText(`${hz(band.min)} to ${hz(band.max)}`)),
         h('span', { className: 'switch' }, h('input', { type: 'checkbox', role: 'switch', 'aria-label': `Band ${band.name}`, checked: band.enabled !== false,
           onchange: e => save(band.name, { band: true, enabled: e.target.checked }, band) }))))))),
@@ -381,14 +382,14 @@ function csd3View() {
     c.connected && section(h('h2', { textContent: 'Slurm jobs' }),
       c.jobs.length ? rowList(c.jobs.map(j => h('li', {}, h('div', { className: 'row' },
         h('span', { className: `dot ${j.state === 'RUNNING' ? 'live' : j.state === 'PENDING' ? 'warn' : ''}` }),
-        h('span', { className: 'text' }, h('span', { className: 'title', textContent: j.name }),
+        titled(j.name,
           subText(`job ${j.id} · ${j.state.toLowerCase()} · ${j.elapsed} of ${j.limit} · ${j.nodes} node${j.nodes === '1' ? '' : 's'} · ${j.reason}`)),
         j.state !== 'CANCELLING' && h('button', { className: 'small danger', textContent: 'Cancel', onclick: () => cancelJob(j) })))))
         : h('p', { className: 'empty', textContent: c.slurm ? 'No jobs queued or running.' : 'Slurm is not answering.' })),
     c.runs && section(h('h2', { textContent: 'Runs on CSD3' }),
       c.runs.length ? rowList(c.runs.slice(0, 60).map(r => h('li', {}, h('div', { className: 'row' },
         h('span', { className: `dot ${TONE[r.status] || ''}` }),
-        h('span', { className: 'text' }, h('span', { className: 'title', textContent: r.name }),
+        titled(r.name,
           subText([r.algorithm, `${num(r.evaluations)} evaluations`, r.settings.NS_NLIVE && `nlive ${r.settings.NS_NLIVE}`, r.settings.NS_NODES && `${r.settings.NS_NODES} nodes`, when(r.started)].filter(Boolean).join(' · '))),
         (r.status === 'resumable' || r.status === 'incomplete') ? h('button', { className: 'small', textContent: 'Resume', onclick: () => resumeRun(r.name, 'csd3') })
           : h('span', { className: `tag ${TONE[r.status] || ''}`, textContent: r.status })))))
