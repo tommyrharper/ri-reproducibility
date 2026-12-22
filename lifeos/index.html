@@ -34,6 +34,8 @@ function h(tag, props, ...kids) {
 }
 const section = (...kids) => h('section', { className: 'stack' }, ...kids);
 const actions = (...kids) => h('div', { className: 'actions' }, ...kids);
+const quietLine = textContent => h('p', { className: 'quiet', textContent });
+const hintLine = textContent => h('p', { className: 'hint', textContent });
 const rowList = (...kids) => h('ul', { className: 'rows card' }, ...kids);
 const ago = t => {
   const s = Math.max(0, Date.now() / 1000 - t);
@@ -132,7 +134,7 @@ const FILTERS = [
 ];
 
 function runsView() {
-  if (!data) return h('p', { className: 'quiet', textContent: 'Reading the runs…' });
+  if (!data) return quietLine('Reading the runs…');
   const test = FILTERS.find(f => f[0] === ui.filter)[2];
   const q = ui.q.trim().toLowerCase();
   const list = data.runs.filter(r => test(r) && (!q || r.name.toLowerCase().includes(q)));
@@ -178,7 +180,7 @@ const hz = v => v >= 1e9 ? `${fixed(v / 1e9)} GHz` : `${fixed(v / 1e6)} MHz`;
 
 function runView(name) {
   const back = h('a', { className: 'back', href: '#runs', textContent: 'Runs' });
-  if (!detail || detail.run.name !== name) return [back, h('h2', { textContent: name }), h('p', { className: 'quiet', textContent: 'Reading the run…' })];
+  if (!detail || detail.run.name !== name) return [back, h('h2', { textContent: name }), quietLine('Reading the run…')];
   const r = detail.run, s = r.settings || {}, sum = detail.summary || {}, worst = sum.worst_evaluation;
   const resumable = r.status === 'resumable' || r.status === 'incomplete';
   return [
@@ -255,7 +257,7 @@ function command(b) {
 }
 
 function newView() {
-  if (!params) return h('p', { className: 'quiet', textContent: 'Reading defaults.toml…' });
+  if (!params) return quietLine('Reading defaults.toml…');
   const d = params.defaults, b = body();
   const field = ([flag, label, key, hint]) => h('label', {}, label,
     h('input', { value: draft.flags[flag] ?? '', placeholder: key ? String(d[key] ?? '') : hint, autocomplete: 'off', spellcheck: false,
@@ -274,9 +276,9 @@ function newView() {
       h('li', {}, toggle('Synchronous rounds', draft.synchronous === true, v => { draft.synchronous = v ? true : null; })),
       draft.where === 'local' && draft.imager !== 'both' && h('li', {}, toggle('Plot R2D2 against WSClean after', draft.plot, v => { draft.plot = v; })),
       draft.where === 'local' && draft.imager !== 'both' && h('li', {}, toggle('Rebuild the report after', draft.report, v => { draft.report = v; }))),
-    draft.imager === 'both' && h('p', { className: 'hint', textContent: 'Two searches at once, sharing this host\'s cores and memory, so neither one\'s timings stand alone.' }),
+    draft.imager === 'both' && hintLine('Two searches at once, sharing this host\'s cores and memory, so neither one\'s timings stand alone.'),
     h('h2', { textContent: 'Dimensions searched' }),
-    h('p', { className: 'hint', textContent: 'For this run only. Ranges and the defaults are on Parameters.' }),
+    hintLine('For this run only. Ranges and the defaults are on Parameters.'),
     rowList(params.space.map(p => h('li', {},
       toggle(p.name, draft.dims[p.name] ?? (p.enabled !== false), v => { draft.dims[p.name] = v; })))),
     draft.where === 'csd3' && [
@@ -318,7 +320,7 @@ async function startRun(e) {
 // --- parameters ------------------------------------------------------------------
 
 function paramsView() {
-  if (!params) return h('p', { className: 'quiet', textContent: 'Reading defaults.toml…' });
+  if (!params) return quietLine('Reading defaults.toml…');
   const save = (name, change, p) => {
     const was = { ...p };
     act('api/params', { name, ...change }, () => Object.assign(p, change), () => { Object.keys(p).forEach(k => delete p[k]); Object.assign(p, was); })
@@ -332,7 +334,7 @@ function paramsView() {
     return h('span', { className: 'range' }, box('min'), 'to', box('max'));
   };
   return [
-    h('p', { className: 'hint', textContent: 'The defaults every new search starts from: this edits defaults.toml in ~/ri-reproducibility. Every run keeps its own copy.' }),
+    hintLine('The defaults every new search starts from: this edits defaults.toml in ~/ri-reproducibility. Every run keeps its own copy.'),
     section(h('h2', { textContent: 'Parameter space' }),
       rowList(params.space.map(p => h('li', {}, h('div', { className: 'row' },
         h('span', { className: 'text' }, h('span', { className: 'title', textContent: p.name }), range(p)),
@@ -350,7 +352,7 @@ function paramsView() {
 // --- CSD3 --------------------------------------------------------------------------
 
 function csd3View() {
-  if (!csd3 || csd3.checking) return h('p', { className: 'quiet', textContent: 'Asking CSD3… while RDS or Slurm hangs this takes half a minute.' });
+  if (!csd3 || csd3.checking) return quietLine('Asking CSD3… while RDS or Slurm hangs this takes half a minute.');
   const c = csd3, word = v => v == null ? 'unknown' : v ? 'answering' : 'not answering';
   const status = facts([
     ['ssh', c.connected ? 'connected' : 'not connected'],
@@ -371,7 +373,7 @@ function csd3View() {
       actions(h('button', { className: 'small', textContent: 'Check again', onclick: () => { csd3 = { ...csd3, checking: true }; render(); get('api/csd3?fresh').then(d => { csd3 = d; render(); }).catch(e => fail(e.message)); } }))),
     status,
     c.error && h('p', { className: 'note', textContent: c.error }),
-    c.connected && c.rds === false && h('p', { className: 'hint', textContent: 'RDS holds the checkout and its results, so runs and new searches wait for it. Slurm jobs and Cancel still work while Slurm answers.' }),
+    c.connected && c.rds === false && hintLine('RDS holds the checkout and its results, so runs and new searches wait for it. Slurm jobs and Cancel still work while Slurm answers.'),
     connect,
     sub && section(h('h2', { textContent: c.submitting ? 'Submitting…' : 'Submitted' }),
       h('div', { className: 'card' }, h('pre', { className: 'out', textContent: sub.text }))),
