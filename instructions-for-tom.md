@@ -169,3 +169,9 @@ Faster way in the future is along the lines of:
 ```
 ./ri search wsclean --then r2d2 --plot --report
 ```
+
+Latest runs using 10k nlive:
+```bash
+./ri search r2d2    --account WBARKER-SL3-CPU --nodes 4 --nlive 10000 --num-repeats 25 --max-ndead=-1 --seed 1001
+./ri search wsclean --account WBARKER-SL3-CPU           --nlive 10000 --num-repeats 25 --max-ndead=-1 --seed 1001
+```
