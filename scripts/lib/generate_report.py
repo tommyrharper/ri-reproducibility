@@ -6,6 +6,7 @@ import hashlib
 import html
 import io
 import json
+import math
 import os
 import re
 import sys
@@ -1125,6 +1126,13 @@ def render_shared_truth_image(image_path, source_flux_jy, figsize=(3.2, 3.2), dp
     )
 
 
+def param_value(params, name):
+    """common.py stores the sampled log10_dynamic_range as dynamic_range."""
+    if name == "log10_dynamic_range" and name not in params and params.get("dynamic_range"):
+        return math.log10(params["dynamic_range"])
+    return params.get(name)
+
+
 def render_eval_card(ev, parameter_space, run_dirs, metric, is_best):
     eval_id = ev.get("eval_id", "?")
     params = ev.get("params") or {}
@@ -1134,7 +1142,7 @@ def render_eval_card(ev, parameter_space, run_dirs, metric, is_best):
     params_caption = " · ".join(
         f"{html.escape(name)}={fmt_value(value)}"
         for spec in parameter_space
-        if (name := spec.get("name")) and (value := params.get(name)) is not None
+        if (name := spec.get("name")) and (value := param_value(params, name)) is not None
     )
     recon_html = render_eval_recon(image_path, eval_id)
     return f"""
@@ -1459,7 +1467,7 @@ def render_eval_table(evaluations, param_names, metric_keys):
         rows.append(
             "<tr>"
             + f"<td>{html.escape(str(ev.get('eval_id', '?')))}</td>"
-            + "".join(f"<td>{fmt_value(params.get(name))}</td>" for name in param_names)
+            + "".join(f"<td>{fmt_value(param_value(params, name))}</td>" for name in param_names)
             + "".join(f"<td>{fmt_value(metrics.get(key))}</td>" for key in metric_keys)
             + f"<td>{fmt_value(ev.get('objective'))}</td>"
             "</tr>"
@@ -1608,7 +1616,7 @@ h1 { font-size: 1.4rem; }
   font-family: ui-monospace, monospace;
   opacity: 0.85;
 }
-.purpose { opacity: 0.8; font-size: 0.9rem; }
+.purpose { opacity: 0.8; font-size: 0.9rem; overflow-wrap: anywhere; }
 .headline { font-size: 1.1rem; margin: 0.5rem 0; }
 .headline .delta { font-size: 0.85rem; opacity: 0.7; }
 table.kv { border-collapse: collapse; width: 100%; font-size: 0.85rem; margin: 0.5rem 0; }
@@ -3698,6 +3706,7 @@ def _self_check_pagination():
         # Every row is still on the page: page one, the blob, and the header.
         assert table_page.count("<tr>") == count + 1, table_page.count("<tr>")
         assert "highest objectives" not in table_page, table_page
+        assert param_value({"dynamic_range": 1000.0}, "log10_dynamic_range") == math.log10(1000.0)
 
         full, MAX_EVAL_ROWS = MAX_EVAL_ROWS, 3
         try:
