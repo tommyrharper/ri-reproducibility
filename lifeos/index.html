@@ -386,19 +386,41 @@ function csd3View() {
           subText(`job ${j.id} · ${j.state.toLowerCase()} · ${j.elapsed} of ${j.limit} · ${j.nodes} node${j.nodes === '1' ? '' : 's'} · ${j.reason}`)),
         j.state !== 'CANCELLING' && h('button', { className: 'small danger', textContent: 'Cancel', onclick: () => cancelJob(j) })))))
         : h('p', { className: 'empty', textContent: c.slurm ? 'No jobs queued or running.' : 'Slurm is not answering.' })),
-    c.runs && section(h('h2', { textContent: 'Runs on CSD3' }),
-      c.runs.length ? rowList(c.runs.slice(0, 60).map(r => h('li', {}, h('div', { className: 'row' },
-        h('span', { className: `dot ${TONE[r.status] || ''}` }),
-        titled(r.name,
-          subText([r.algorithm, `${num(r.evaluations)} evaluations`, r.settings.NS_NLIVE && `nlive ${r.settings.NS_NLIVE}`, r.settings.NS_NODES && `${r.settings.NS_NODES} nodes`, when(r.started)].filter(Boolean).join(' · '))),
-        (r.status === 'resumable' || r.status === 'incomplete') ? h('button', { className: 'small', textContent: 'Resume', onclick: () => resumeRun(r.name, 'csd3') })
-          : h('span', { className: `tag ${TONE[r.status] || ''}`, textContent: r.status })))))
+    c.runs && section(
+      h('div', { className: 'head' }, h('h2', { textContent: 'Runs on CSD3' }),
+        c.report && actions(h('a', { className: 'button small', href: 'csd3-report/', target: '_blank', textContent: 'All reports' }))),
+      c.copying && quietLine('Copying reports from CSD3…'),
+      c.copy_error && h('p', { className: 'note', textContent: `Could not copy the reports: ${c.copy_error}` }),
+      !(c.connected && c.rds) && hintLine(`As last read ${ago(c.runs_at)}. Reports already copied here still open.`),
+      c.runs.length ? rowList(c.runs.slice(0, 60).map(r => csd3Run(r, c)))
         : h('p', { className: 'empty', textContent: 'No runs yet.' })),
     h('details', { className: 'more' }, h('summary', { textContent: 'Checkout on CSD3' }),
       h('form', { className: 'pad', onsubmit: saveRepo },
         h('label', { className: 'fields' }, h('input', { name: 'repo', value: c.settings?.repo || '', spellcheck: false, autocomplete: 'off' })),
         actions(h('button', { type: 'submit', className: 'small', textContent: 'Save' })))),
   ];
+}
+function csd3Run(r, c) {
+  const live = c.connected && c.rds;
+  const job = c.jobs.find(j => j.name === `report-${r.name}`);
+  const page = suffix => `csd3-report/${encodeURIComponent(r.name)}${suffix}.html`;
+  const buttons = [
+    r.report && h('a', { className: 'button small', href: page(''), target: '_blank', textContent: 'Report' }),
+    r.report && h('a', { className: 'button small', href: page('-images'), target: '_blank', textContent: 'Images' }),
+    live && !r.report && r.status === 'complete' && h('button', { className: 'small', disabled: !!(job || r.building || c.copying || !c.slurm),
+      textContent: job || r.building ? 'Building report…' : 'Build report', onclick: () => buildCsd3Report(r) }),
+    live && (r.status === 'resumable' || r.status === 'incomplete') && h('button', { className: 'small', textContent: 'Resume', onclick: () => resumeRun(r.name, 'csd3') }),
+  ].filter(Boolean);
+  return h('li', {}, h('div', { className: 'row' },
+    h('span', { className: `dot ${TONE[r.status] || ''}` }),
+    h('span', { className: 'text stack' },
+      h('span', {}, h('span', { className: 'title', textContent: r.name }),
+        subText([r.algorithm, `${num(r.evaluations)} evaluations`, r.settings.NS_NLIVE && `nlive ${r.settings.NS_NLIVE}`, r.settings.NS_NODES && `${r.settings.NS_NODES} nodes`, when(r.started)].filter(Boolean).join(' · '))),
+      buttons.length > 0 && actions(...buttons)),
+    h('span', { className: `tag ${TONE[r.status] || ''}`, textContent: r.status })));
+}
+async function buildCsd3Report(r) {
+  if (await act('api/csd3/report', { name: r.name }, () => { r.building = true; }, () => { r.building = false; }, { offline: false })) load('csd3');
 }
 async function connectCsd3(e) {
   e.preventDefault();
