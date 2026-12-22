@@ -13,7 +13,9 @@ because it needs the host:
 - A search runs in a container of its own (`ri-search-<run>`, labelled
   `ri.lifeos`), started from this image with the same mounts, so it outlives a
   redeploy of the page. Stop sends it SIGTERM; `launch.sh` passes that to
-  `./ri`'s process group, whose traps remove the sidecars.
+  `./ri`'s process group, whose traps remove the sidecars. It is privileged and
+  mounts `/nix/store` and `~/.cache/ri`, for Apptainer and its images; the
+  Docker here is rootless, so that reaches no further than the owner's account.
 - CSD3 goes over ssh with `~/.ssh` (read-only): through a master the owner has
   open (`ssh csd3` on this server), or one Connect opens with their password and
   TOTP code, which lasts until the container restarts. Remote commands run in

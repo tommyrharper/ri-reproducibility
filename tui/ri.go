@@ -138,14 +138,15 @@ func (r Run) deletable() error {
 		// A scanned row may be live; unknown is not safe.
 		return fmt.Errorf("%s is still loading - wait for the table to fill in", r.Name)
 	}
-	if r.Status == "running" || r.Status == "starting" {
+	if r.Status == "running" || r.Status == "starting" || r.Status == "queued" {
 		return fmt.Errorf("%s is still going - stop it before deleting it", r.Name)
 	}
 	return nil
 }
 
-// runArtifacts mirrors RUN_ARTIFACTS in scripts/nested-sampling-runs.py.
-var runArtifacts = []string{"run.env", "run.log", "summary.json", "evaluations", "chains"}
+// runArtifacts mirrors RUN_ARTIFACTS in scripts/nested-sampling-runs.py: what
+// makes a directory under results/nested-sampling a run rather than a note.
+var runArtifacts = []string{"run.env", "run.log", "summary.json", "evaluations", "chains", ".job-settings.env"}
 
 // runStamp matches the UTC timestamp a run's name ends with.
 var runStamp = regexp.MustCompile(`(\d{8}T\d{6}Z)$`)

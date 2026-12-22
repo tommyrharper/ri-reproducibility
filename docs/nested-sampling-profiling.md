@@ -1382,6 +1382,9 @@ directly measured proxy for what the change actually moves (here, when the
 
 ### The operator norm is solved with Lanczos, not a power iteration
 
+Superseded: the run now sets `target_dynamic_range`, so the operator norm is
+never computed and this patch was removed ([csd3-speed.md](csd3-speed.md), round 4).
+
 With `get_op_norm()` at 85-96% of an R2D2 imaging request, it is the whole
 per-evaluation cost worth attacking. Upstream's
 `MeasOp.get_op_norm` is a plain power iteration: start from `torch.randn`,
@@ -1622,6 +1625,8 @@ a worker is worth more than its solo cost.
 
 #### The operator norm runs on a coarser upsampling grid
 
+Removed with the Lanczos patch above.
+
 Once the plans are cached and the checkpoints are absent, an imaging request is
 *almost entirely* `get_op_norm`. `cProfile` of one warm request, 0.038s solo:
 53 `finufft` `execute` calls at 0.047s of `tottime` under the profiler, ARPACK's
@@ -1771,9 +1776,7 @@ directories:
 
 `GOMP_SPINCOUNT=0` is the same fix by the libgomp-specific lever; `PASSIVE` is
 the portable spelling and is what the run script passes. The R2D2 sidecar
-therefore gets `-e OMP_WAIT_POLICY=PASSIVE` alongside its thread caps, and
-`r2d2_docker_thread_env_flags()` passes it on the fallback path where a rank
-starts its own worker.
+therefore gets `OMP_WAIT_POLICY=PASSIVE` alongside its thread caps.
 
 Note what the table does *not* say. Spinning at 1 thread is as fast as passive
 at 2 because a 1-thread team has nothing to spin; that is iteration 9's "1
