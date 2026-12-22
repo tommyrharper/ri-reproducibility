@@ -34,6 +34,11 @@ RUNS = "results/nested-sampling"
 ENTER = 'cd {repo} && PATH="$PWD/../.local/bin:$PATH"'
 
 
+# Over https whatever the checkout's origin says: the repository is public, and
+# a cluster's ssh key need not be known to GitHub.
+FETCH = "git -c url.https://github.com/.insteadOf=git@github.com: fetch --quiet origin"
+
+
 def git(*args: str, cwd: Path | None = None) -> str:
     return subprocess.run(["git", *args], cwd=cwd or REPO_ROOT, check=True,
                           capture_output=True, text=True).stdout.strip()
@@ -103,7 +108,7 @@ def do_deploy(args) -> int:
     if not git("branch", "-r", "--contains", sha):
         sys.exit(f"{args.ref} ({sha[:12]}) is on no remote branch: push it first, the site fetches it")
     script = (
-        f"cd {shlex.quote(link['repo'])} && git fetch --quiet origin || exit 1\n"
+        f"cd {shlex.quote(link['repo'])} && {FETCH} || exit 1\n"
         '[ -z "$(git status --porcelain --untracked-files=no)" ] '
         '|| { echo "refused: the checkout there has uncommitted changes" >&2; exit 1; }\n'
         'before="$(git rev-parse HEAD)" ref="$(git rev-parse --abbrev-ref HEAD)"\n'
@@ -119,7 +124,7 @@ def do_try(args) -> int:
     where, branch = f"../ri-try/{slug(args.branch)}", shlex.quote(f"origin/{args.branch}")
     # The branch's code on production's images and checkpoints: neither is in git.
     script = (
-        f"cd {shlex.quote(link['repo'])} && git fetch --quiet origin || exit 1\n"
+        f"cd {shlex.quote(link['repo'])} && {FETCH} || exit 1\n"
         'production="$(pwd -P)"\n'
         f"[ -d {shlex.quote(where)} ] || git worktree add --quiet --detach {shlex.quote(where)} {branch} || exit 1\n"
         f"cd {shlex.quote(where)} && git checkout --quiet --detach {branch} || exit 1\n"
