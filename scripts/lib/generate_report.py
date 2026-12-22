@@ -119,7 +119,7 @@ def figure_to_png_bytes(fig, **savefig_kw):
 
 
 # Bump to retire PNGs on disk when drawing changes; keys describe inputs only.
-IMAGE_RENDER_VERSION = "3"
+IMAGE_RENDER_VERSION = "4"
 
 
 def png_name(key):
@@ -186,6 +186,9 @@ def render_fits_image(path, figsize=(4, 4), dpi=130):
         f"fits|{path}|{file_stamp(path)}|{figsize}|{dpi}",
         lambda: _render_fits_png(path, figsize, dpi),
     )
+
+
+SOURCE_LAYOUT_PARAMS = {"source_offset_fraction", "source_l_pixels", "source_m_pixels", "source_count"}
 
 
 def synthesize_truth_array(image_path, source_flux_jy):
@@ -683,7 +686,8 @@ def memoize_matplotlib_alias_maps():
             return normalize(kw, alias_mapping)
         to_canonical = cache.get(cls)
         if to_canonical is None:
-            to_canonical = cache[cls] = {
+            # matplotlib >= 3.11 stores the inverted map as _alias_to_prop.
+            to_canonical = cache[cls] = getattr(cls, "_alias_to_prop", None) or {
                 alias: canonical
                 for canonical, aliases in getattr(cls, "_alias_map", {}).items()
                 for alias in aliases
@@ -788,6 +792,24 @@ def share_anesthetic_axes_subclasses():
     return True
 
 
+LIKELIHOOD_INCHES_PER_PARAM = 1.5
+
+
+# anesthetic's MaxNLocator(prune='both') still keeps ticks hugging a panel
+# edge (+-15 on a +-16 range), whose labels then collide with the neighbour's.
+def keep_ticks_off_panel_edges(grid, margin=0.05):
+    from matplotlib.axes import Axes
+    from matplotlib.ticker import FixedLocator, MaxNLocator
+
+    for ax in grid.to_numpy().ravel():
+        if not isinstance(ax, Axes):
+            continue
+        for axis, (lo, hi) in ((ax.xaxis, ax.get_xlim()), (ax.yaxis, ax.get_ylim())):
+            pad = margin * (hi - lo)
+            inner = MaxNLocator(3).tick_values(lo + pad, hi - pad)
+            axis.set_major_locator(FixedLocator([t for t in inner if lo + pad <= t <= hi - pad]))
+
+
 def _render_likelihood_png(run_dir, param_names):
     load_plot_libs()
     try:
@@ -820,6 +842,10 @@ def _render_likelihood_png(run_dir, param_names):
         try:
             grid = samples.plot_2d(plot_params, kind=kind, **extra)
             fig = grid.iloc[0, 0].figure
+            # Default figsize crams many params until axis labels overlap.
+            side = max(6.4, LIKELIHOOD_INCHES_PER_PARAM * len(plot_params))
+            fig.set_size_inches(side, side)
+            keep_ticks_off_panel_edges(grid)
             fig.tight_layout()
             return figure_to_png_bytes(fig, bbox_inches=tight_bbox(fig))
         except Exception:
@@ -1258,7 +1284,10 @@ def render_eval_images(evaluations, metric, run_dirs, parameter_space):
     )
     truth_image_path = resolve_eval_path(run_dirs, (truth_ref_ev.get("paths") or {}).get("image"))
     truth_source_flux_jy = float((truth_ref_ev.get("params") or {}).get("source_flux_jy", 1.0))
-    truth_html = render_shared_truth_image(truth_image_path, truth_source_flux_jy)
+    # The synthesized truth is one centred source, so it is only shared when
+    # no dimension moves or adds sources.
+    moves_sources = {str(spec.get("name")) for spec in parameter_space or []} & SOURCE_LAYOUT_PARAMS
+    truth_html = "" if moves_sources else render_shared_truth_image(truth_image_path, truth_source_flux_jy)
 
     best_eval_id = best.get("eval_id")
     cards = [
@@ -2712,7 +2741,11 @@ def main(argv=None):
         # Skip the import (3.4ms) when there is nothing to draw.
         import multiprocessing
 
-        workers = min(len(todo), os.cpu_count() or 1)
+        # RI_REPORT_WORKERS caps it; generate-report.sh sets 2 on a cluster login
+        # node, whose shared CPUs are not this report's to take (there are two
+        # pools, so that is four processes).
+        cpus = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else os.cpu_count()
+        workers = min(len(todo), int(os.environ.get("RI_REPORT_WORKERS") or 0) or cpus or 1)
         if drawing:
             try:
                 import anesthetic  # noqa: F401
@@ -3072,6 +3105,20 @@ def _self_check_index_toolbar():
         }, toolbar
     finally:
         shutil.rmtree(tmp_dir)
+
+
+def _self_check_ticks_off_panel_edges():
+    load_plot_libs()
+    from anesthetic.plot import make_2d_axes
+
+    fig, grid = make_2d_axes(["l", "m"])
+    for ax in grid.to_numpy().ravel():
+        ax.set_xlim(-16, 16)
+        ax.set_ylim(-16, 16)
+    keep_ticks_off_panel_edges(grid)
+    ticks = list(grid.iloc[1, 0].get_xticks())
+    assert ticks == [-10, 0, 10], ticks
+    plt.close(fig)
 
 
 def _self_check_index_likelihood_plot():
@@ -3801,6 +3848,7 @@ if __name__ == "__main__":
         _self_check_page_status()
         _self_check_index_toolbar()
         _self_check_index_likelihood_plot()
+        _self_check_ticks_off_panel_edges()
         _self_check_likelihood_comparisons()
         _self_check_index_facts_cache()
         _self_check_torn_summary()

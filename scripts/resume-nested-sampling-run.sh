@@ -45,12 +45,10 @@ if [ "${1:-}" = "--self-check" ]; then
   SHORT_RUN="${TMP}/wsclean-selfcheck"
   mkdir -p "${SHORT_RUN}"
   printf 'NS_ALGORITHM=wsclean\nNS_MPI_PROCS=8\n' >"${SHORT_RUN}/run.env"
-  mkdir -p "${TMP}/bin"
-  printf '#!/bin/sh\nexit 0\n' >"${TMP}/bin/docker"
-  chmod +x "${TMP}/bin/docker"
-  # shellcheck disable=SC2031  # the self-check block exits; there is no
-  # enclosing shell for the export to be lost to
-  export PATH="${TMP}/bin:${PATH}"
+  # No SIFs there, so the run script the resume execs into stops at its
+  # image check rather than starting a search - whether or not this host
+  # has apptainer.
+  export SIF_DIR="${TMP}/no-images" APPTAINER=/bin/true NS_IMAGES_FROM_DOCKER=0
   export NS_RANK_BUDGET_DIR="${TMP}/budget"
 
   OUT="$(NS_AVAILABLE_MB=4900 bash "$0" "${SHORT_RUN}" 2>&1 || true)"
@@ -86,26 +84,17 @@ if [ "${1:-}" = "--self-check" ]; then
   printf 'NS_ALGORITHM=wsclean\nNS_MPI_PROCS=1\n' >"${COUNT_RUN}/run.env"
   echo '{}' >"${COUNT_RUN}/evaluations/eval-0001-a/metrics.json"
   echo '{}' >"${COUNT_RUN}/evaluations/eval-0002-b/metrics.json"
+  echo '{}' >"${COUNT_RUN}/evaluations/eval-0004-d.json"
 
   OUT="$(NS_AVAILABLE_MB=4900 bash "$0" "${COUNT_RUN}" 2>&1 || true)"
   case "${OUT}" in
-    *"(wsclean, 2 evaluations already done, 1 rank)"*) ;;
+    *"(wsclean, 3 evaluations already done, 1 rank)"*) ;;
     *) echo "FAIL: resume must count scored evaluations, got: ${OUT}"; exit 1 ;;
   esac
-  for want in wsclean meqtrees polychord; do
-    case "${OUT}" in
-      *"ri-reproducibility/${want}"*) ;;
-      *) echo "FAIL: a resume must build ${want}, got: ${OUT}"; exit 1 ;;
-    esac
-  done
-
-  OUT="$(NS_NO_BUILD=1 NS_AVAILABLE_MB=4900 bash "$0" "${COUNT_RUN}" 2>&1 || true)"
-  for want in wsclean meqtrees polychord; do
-    case "${OUT}" in
-      *"ri-reproducibility/${want}"*)
-        echo "FAIL: --no-build must skip the ${want} build, got: ${OUT}"; exit 1 ;;
-    esac
-  done
+  case "${OUT}" in
+    *"is missing - ./ri images import"*) ;;
+    *) echo "FAIL: the run script must refuse to start without its SIFs, got: ${OUT}"; exit 1 ;;
+  esac
 
   echo '{ "evaluations": [] }' >"${COUNT_RUN}/summary.json"
   OUT="$(NS_NO_BUILD=1 NS_AVAILABLE_MB=4900 bash "$0" "${COUNT_RUN}" 2>&1 || true)"
@@ -121,10 +110,17 @@ if [ "${1:-}" = "--self-check" ]; then
       echo "FAIL: a torn summary must not count as finished, got: ${OUT}"; exit 1 ;;
   esac
   case "${OUT}" in
-    *"half-written summary.json"*"2 evaluations already done"*) ;;
+    *"half-written summary.json"*"3 evaluations already done"*) ;;
     *) echo "FAIL: the resume must say it is rewriting the summary, got: ${OUT}"; exit 1 ;;
   esac
   rm -f "${COUNT_RUN}/summary.json"
+
+  echo 'csd3 x/y' >"${COUNT_RUN}/.pulled-from"
+  OUT="$(bash "$0" "${COUNT_RUN}" 2>&1 || true)"
+  case "${OUT}" in
+    *"./ri remote --site csd3 -- resume wsclean-counted"*) ;;
+    *) echo "FAIL: a pulled run must be resumed where it came from, got: ${OUT}"; exit 1 ;;
+  esac
 
   echo "resume-nested-sampling-run self-check passed"
   exit 0
@@ -145,6 +141,15 @@ elif [ -d "results/nested-sampling/${RUN}" ]; then
 else
   echo "FATAL: no such run: ${RUN}" >&2
   echo "       ./ri runs lists what there is to resume" >&2
+  exit 1
+fi
+
+# A run `./ri pull` copied here: its search, and anything it has written
+# since, is at the site it came from.
+if [ -f "${RUN_DIR}/.pulled-from" ]; then
+  read -r _from _ <"${RUN_DIR}/.pulled-from"
+  echo "FATAL: ${RUN_DIR##*/} is a copy pulled from ${_from}; resume it there:" >&2
+  echo "       ./ri remote --site ${_from} -- resume ${RUN_DIR##*/}" >&2
   exit 1
 fi
 
@@ -183,27 +188,31 @@ set -a
 . "${RUN_DIR}/run.env"
 set +a
 export OUTPUT_DIR="${RUN_DIR}"
+# A run.env from before round 141 has no R2D2_RUNTIME and was torch; without
+# this it would resume under the newer onnx default.
+if [ "${NS_ALGORITHM}" = r2d2 ] && ! grep -q '^R2D2_RUNTIME=' "${RUN_DIR}/run.env"; then
+  export R2D2_RUNTIME="${R2D2_RUNTIME:-torch}"
+fi
+# Likewise a TensorRT run.env from before round 215 without R2D2_TRT_SHARED
+# ran per-worker engines, not the newer shared default.
+if [ "${NS_ALGORITHM}" = r2d2 ] && ! grep -q '^R2D2_TRT_SHARED=' "${RUN_DIR}/run.env"; then
+  export R2D2_TRT_SHARED="${R2D2_TRT_SHARED:-0}"
+fi
+# And one from before round 327 without R2D2_TRT_BATCH sent single forwards.
+if [ "${NS_ALGORITHM}" = r2d2 ] && ! grep -q '^R2D2_TRT_BATCH=' "${RUN_DIR}/run.env"; then
+  export R2D2_TRT_BATCH="${R2D2_TRT_BATCH:-1}"
+fi
 
 case "${NS_ALGORITHM}" in
   r2d2) RUN_SCRIPT="scripts/run-nested-sampling-r2d2.sh"
-        MB_PER_RANK="${NS_R2D2_MB_PER_RANK}"
-        IMAGES="r2d2 meqtrees polychord" ;;
+        MB_PER_RANK="$(ns_r2d2_mb)" ;;  # run.env may set R2D2_RUNTIME
   wsclean) RUN_SCRIPT="scripts/run-nested-sampling.sh"
-        MB_PER_RANK="${NS_WSCLEAN_MB_PER_RANK}"
-        IMAGES="wsclean meqtrees polychord" ;;
+        MB_PER_RANK="${NS_WSCLEAN_MB_PER_RANK}" ;;
   *)
     echo "FATAL: ${RUN_DIR}/run.env has an unknown NS_ALGORITHM=${NS_ALGORITHM}" >&2
     exit 1
     ;;
 esac
-
-# Rebuild images before rank clamping so resume uses current code and memory.
-# NS_NO_BUILD=1 skips this for a deliberately frozen working tree.
-if [ -z "${NS_NO_BUILD:-}" ]; then
-  for image in ${IMAGES}; do
-    scripts/build.sh "${image}"
-  done
-fi
 
 # Re-clamp ranks against current memory; checkpoints resume safely with fewer
 # ranks, but refuse before evaluation 1 if none fits.
@@ -215,8 +224,7 @@ fi
 # Count scored evaluations; guard missing evaluations/ under `pipefail`.
 DONE=0
 if [ -d "${RUN_DIR}/evaluations" ]; then
-  DONE="$(find "${RUN_DIR}/evaluations" -mindepth 2 -maxdepth 2 -name 'metrics.json' \
-    | wc -l | tr -d ' ')"
+  DONE="$(_ns_completed_evals "${RUN_DIR}")"
 fi
 if [ "${NS_MPI_PROCS:-}" = 1 ]; then RANKS="1 rank"; else RANKS="${NS_MPI_PROCS:-?} ranks"; fi
 # Record downtime beside automatic retries; health excludes it.

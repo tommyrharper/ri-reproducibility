@@ -14,6 +14,7 @@ import statistics
 import subprocess
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import NamedTuple
 
@@ -21,7 +22,9 @@ NESTED_SAMPLING_DIR = Path("results/nested-sampling")
 
 RANK_COMMAND = re.compile(r"\S*python[\d.]*\s+\S*polychord_\w+\.py\b")
 
-DOCKER_EXEC_CLIENT = re.compile(r"\bdocker\s+exec\b")
+# A worker pool's shell names its FIFO directory, `<run dir>/.<worker>-workers`,
+# as its last argument (start-sidecars.sh, and the same rule in rank-budget.sh).
+POOL_COMMAND = re.compile(r"/\.[a-z0-9]+-workers$")
 
 RUN_SCRIPT_COMMAND = re.compile(r"run-nested-sampling[\w-]*\.sh\b")
 
@@ -113,57 +116,16 @@ def process_table() -> list[dict[str, object]]:
     return _parse_ps_rows(out.splitlines())
 
 
-def container_processes(container: str) -> list[dict[str, object]]:
-    try:
-        out = subprocess.run(
-            ["docker", "top", container, "-eo", "pid,ppid,state,etime,time,rss,args"],
-            capture_output=True, text=True, check=True, timeout=20,
-        ).stdout
-    except (OSError, subprocess.SubprocessError):
-        return []
-    return _parse_ps_rows(out.splitlines()[1:])
+def queued_jobs() -> dict[str, str]:
+    """Run name -> job state for the jobs this site's scheduler holds.
 
+    A site that submits names a job after its run directory, and the job's
+    processes are on a node this host cannot see (scripts/lib/sites.py).
+    """
+    sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
+    from sites import queued_jobs as site_queued_jobs
 
-def container_busy_fractions(container: str, pids: list[int]) -> dict[int, float]:
-    if not pids:
-        return {}
-
-    def sample() -> dict[int, float]:
-        return {int(r["pid"]): float(r["cpu_seconds"]) for r in container_processes(container)
-                if r["cpu_seconds"] is not None}
-
-    interval = 5.0
-    before = sample()
-    time.sleep(interval)
-    after = sample()
-    return {pid: (after[pid] - before[pid]) / interval for pid in pids
-            if pid in before and pid in after}
-
-
-def sidecar_containers() -> list[dict[str, object]] | None:
-    try:
-        out = subprocess.run(
-            ["docker", "ps", "--filter", "name=ri-ns-sidecar",
-             "--format", '{{.Names}}\t{{.Image}}\t{{.Label "ri.run-dir"}}'],
-            capture_output=True, text=True, check=True, timeout=20,
-        ).stdout
-    except (OSError, subprocess.SubprocessError):
-        return None
-    return _parse_sidecars(out)
-
-
-def _parse_sidecars(out: str) -> list[dict[str, object]]:
-    containers = []
-    for line in out.splitlines():
-        name, _, rest = line.partition("\t")
-        image, _, run_dir = rest.partition("\t")
-        if not name:
-            continue
-        parts = name.split("-")
-        owner = int(parts[3]) if len(parts) > 3 and parts[3].isdigit() else None
-        containers.append({"name": name, "image": image, "owner_pid": owner,
-                           "run_dir": run_dir or None})
-    return containers
+    return site_queued_jobs()
 
 
 def meminfo_mb(key: str) -> int | None:
@@ -343,6 +305,15 @@ def occupancy(times: list[float], costs: list[float | None],
     }
 
 
+def _evaluation_bytes(eval_dir: Path) -> int:
+    """An evaluation's dir and, from round 92, the record file beside it."""
+    try:
+        record = os.stat(f"{eval_dir}.json").st_blocks * 512
+    except OSError:
+        record = 0
+    return _dir_bytes(eval_dir) + record
+
+
 def _dir_bytes(path: Path) -> int:
     total = 0
     stack = [path]
@@ -372,41 +343,91 @@ def free_bytes(path: Path) -> tuple[int, int] | None:
 class Evaluation(NamedTuple):
     when: float
     failed: bool
-    path: str
+    path: Path
     wall_seconds: float | None
     peak_memory_bytes: float | None
+
+
+# Lustre reads are latency-bound, not CPU-bound: a fixed pool, never sized
+# from the core count (login nodes have a few CPUs to share).
+RECORD_READ_THREADS = 32
+
+ENDED_EPOCH_PATTERN = re.compile(r'"ended_epoch":\s*([0-9.eE+-]+)')
+
+
+def packed_records(evaluations: Path) -> dict[str, tuple[float, str]]:
+    """{name: (when it ended, record text)} from evaluations/records.jsonl,
+    and before it a multi-node run's records.<host>.jsonl (round 290),
+    without a torn last line if a killed writer left one."""
+    packed = {}
+    for path in [*sorted(evaluations.glob("records.*.jsonl")), evaluations / "records.jsonl"]:
+        try:
+            data = path.read_bytes()
+            fallback = path.stat().st_mtime
+        except OSError:
+            continue
+        for line in data[:data.rfind(b"\n") + 1].decode(errors="replace").splitlines():
+            name, tab, text = line.partition("\t")
+            if tab:
+                ended = ENDED_EPOCH_PATTERN.search(text)
+                packed[name] = (float(ended.group(1)) if ended else fallback, text)
+    return packed
 
 
 def evaluation_scan(run_dir: Path, procs: int = 0,
                     checkpoint: float | None = None) -> dict[str, object]:
     evaluations = run_dir / "evaluations"
-    directories = 0
     records: list[Evaluation] = []
     wedged_lines = 0
-    # os.scandir and str paths, not Path.glob: thousands of evaluations, and pathlib was half the scan
+    # A record is eval-*.json beside the dir of what the evaluation keeps
+    # (round 92), or eval-*/metrics.json in runs from before; a dir with
+    # neither is in flight, or a leftover the next run will sweep.
     try:
-        entries = [e for e in os.scandir(evaluations) if e.name.startswith("eval-") and e.is_dir()]
-    except OSError:  # no evaluations directory yet
-        entries = []
-    for entry in entries:
-        directories += 1
+        listed = list(os.scandir(evaluations))
+    except OSError:
+        listed = []
+    flat = {e.name.removesuffix(".json") for e in listed
+            if e.name.startswith("eval-") and e.name.endswith(".json")}
+    dirs = {e.name for e in listed if e.name.startswith("eval-") and e.is_dir()}
+    # Records packed into records.jsonl (round 93) by a finish or a resume:
+    # a `name<TAB>record` line each, timed by the record's own end.
+    packed = packed_records(evaluations)
+
+    def _read(name: str) -> tuple[Evaluation | None, int]:
+        entry = evaluations / name
+        metrics = evaluations / f"{name}.json" if name in flat else entry / "metrics.json"
+        record = None
         try:
-            with open(os.path.join(entry.path, "metrics.json")) as f:
-                when, text = os.fstat(f.fileno()).st_mtime, f.read()
+            if name in packed and name not in flat:
+                when, text = packed[name]
+            else:
+                when, text = metrics.stat().st_mtime, metrics.read_text()
         except OSError:
             pass  # in flight, or a leftover the next run will sweep
         else:
             cost = WALL_SECONDS_PATTERN.search(text)
             peak = PEAK_MEMORY_PATTERN.search(text)
-            records.append(Evaluation(
-                when, FAILURE_OBJECTIVE_MARKER in text, entry.path,
+            record = Evaluation(
+                when, FAILURE_OBJECTIVE_MARKER in text, entry,
                 float(cost.group(1)) if cost else None,
-                float(peak.group(1)) if peak else None))
+                float(peak.group(1)) if peak else None)
+        if name not in dirs:
+            return record, 0
         try:
-            with open(os.path.join(entry.path, "meqserver-wedged.log")) as f:
-                wedged_lines += len(f.read().splitlines())
+            return record, len((entry / "meqserver-wedged.log").read_text().splitlines())
         except OSError:
-            pass
+            return record, 0
+
+    # Threaded like common.py's record reader: serially, a cold Lustre
+    # record cost ~34ms here, so a 20k-record live run took minutes to
+    # report; 32 threads bring it under 1ms a record (round 116).
+    names = flat | dirs | packed.keys()
+    directories = len(names)
+    with ThreadPoolExecutor(RECORD_READ_THREADS) as pool:
+        for record, wedged in pool.map(_read, names):
+            if record is not None:
+                records.append(record)
+            wedged_lines += wedged
     records.sort()
     times = [r.when for r in records]
     failed = sum(1 for r in records if r.failed)
@@ -481,8 +502,8 @@ def evaluation_scan(run_dir: Path, procs: int = 0,
     # Sample across the run: parameter-dependent sizes drift as sampling narrows;
     # deterministic strides keep unchanged readings stable.
     stride = max(1, len(records) // DISK_SAMPLE)
-    sample = [Path(r.path) for r in records[::stride]]
-    per_evaluation = (statistics.mean(_dir_bytes(where) for where in sample)
+    sample = [r.path for r in records[::stride]]
+    per_evaluation = (statistics.mean(_evaluation_bytes(where) for where in sample)
                       if sample else None)
     rate = (len(times) * 60 / span if span >= MIN_RATE_SPAN_SECONDS else None)
 
@@ -619,6 +640,13 @@ def _setting(run_env: dict[str, str], key: str) -> int | None:
     return int(raw) if raw.lstrip("-").isdigit() else None
 
 
+def total_ranks(run_env: dict[str, str]) -> int | None:
+    """The search's ranks: run.env's NS_MPI_PROCS is per node, and NS_NODES is
+    there only when above 1 (round 288), so a 2 x 38 run is 76, not 38."""
+    procs = _setting(run_env, "NS_MPI_PROCS")
+    return procs * max(_setting(run_env, "NS_NODES") or 1, 1) if procs else None
+
+
 def sampler_stats(run_dir: Path) -> dict[str, object] | None:
     for path in (run_dir / "chains").glob("*.stats"):
         try:
@@ -692,12 +720,24 @@ def run_processes(run_dir: Path, processes: list[dict[str, object]]) -> list[dic
 
 def supervised(owned: list[dict[str, object]],
                processes: list[dict[str, object]]) -> bool | None:
-    clients = [p for p in owned if DOCKER_EXEC_CLIENT.search(str(p["args"]))]
-    if not clients:
+    pools = [p for p in owned if POOL_COMMAND.search(str(p["args"]))]
+    if not pools:
         return None
-    alive = {int(p["pid"]): str(p["args"]) for p in processes if p["alive"]}
-    return any(RUN_SCRIPT_COMMAND.search(alive.get(int(c.get("ppid", 0) or 0), ""))
-               for c in clients)
+    alive = {int(p["pid"]): p for p in processes if p["alive"]}
+    # A pool's shell sits under the `Apptainer runtime parent` its exec left
+    # behind, and that under the run script; the shell's own subshells are one
+    # hop further down. A run script that is gone leaves the pool on init or
+    # a subreaper, which is not a run script.
+    for pool in pools:
+        pid = int(pool.get("ppid", 0) or 0)
+        for _ in range(4):
+            parent = alive.get(pid)
+            if parent is None:
+                break
+            if RUN_SCRIPT_COMMAND.search(str(parent["args"])):
+                return True
+            pid = int(parent.get("ppid", 0) or 0)
+    return False
 
 
 def own_process_tree(processes: list[dict[str, object]]) -> set[int]:
@@ -775,29 +815,18 @@ def resume_target(run_dir: Path) -> str:
 def describe(run_dir: Path, processes: list[dict[str, object]],
              stale_seconds: float, busy: dict[int, float] | None = None,
              swapped: dict[int, int] | None = None,
-             memory_stall_pct: float | None = None) -> dict[str, object]:
+             memory_stall_pct: float | None = None,
+             jobs: dict[str, str] | None = None) -> dict[str, object]:
     run_env = read_run_env(run_dir)
     dead, checkpoint_time = dead_points(run_dir)
     checkpoint_age = time.time() - checkpoint_time if checkpoint_time else None
-    scan = evaluation_scan(run_dir, _setting(run_env, "NS_MPI_PROCS") or 0,
+    scan = evaluation_scan(run_dir, total_ranks(run_env) or 0,
                            checkpoint_time)
     owned = run_processes(run_dir, processes)
     ranks = [p for p in owned if RANK_COMMAND.match(str(p["args"]))]
     watched = supervised(owned, processes)
     effective_busy = dict(busy or {})
-    # Ranks live in the polychord sidecar's PID namespace, invisible to host
-    # `ps` (e.g. Docker Desktop). `watched` proved the run is live, so look
-    # inside that container rather than conclude there are none.
-    if not ranks and watched:
-        polychord = next((c for c in (sidecar_containers() or [])
-                          if c["run_dir"] == str(run_dir.resolve())
-                          and "polychord" in str(c["image"])), None)
-        if polychord:
-            name = str(polychord["name"])
-            ranks = [p for p in container_processes(name)
-                     if RANK_COMMAND.match(str(p["args"]))]
-            effective_busy.update(
-                container_busy_fractions(name, [int(p["pid"]) for p in ranks]))
+    job = (queued_jobs() if jobs is None else jobs).get(run_dir.resolve().name)
     spinning = spinning_ranks(ranks, effective_busy)
     # RSS double-counts shared pages, but workers hold separate model copies,
     # so the sum is close; overcounting is safe for "can another run fit".
@@ -817,13 +846,24 @@ def describe(run_dir: Path, processes: list[dict[str, object]],
     idle = scan["last_activity_seconds"]
     complete = summary_is_complete(run_dir)
 
-    # Finished, dead and new runs all look quiet. `watched` (a live `docker
-    # exec` client, kept across self-heal restarts) is the startup signal.
+    # Finished and dead runs both stop writing, while new runs may not have
+    # written yet. `watched` is the startup signal: the worker pools are up
+    # before the ranks and stay up between self-healed restarts, for as long
+    # as the run script is alive.
     run_stage = stage(run_dir)
     if complete:
         status = "finished"
     elif ranks:
         status = "stalled" if idle is not None and idle > stale_seconds else "healthy"
+    elif job == "PENDING":
+        status = "queued"
+    elif job is not None:
+        # The job is running on a compute node whose processes this login
+        # node cannot see; the run directory is on the shared filesystem, so
+        # what it has written says whether the run is moving.
+        status = ("starting" if run_stage == "starting up"
+                  else "stalled" if idle is not None and idle > stale_seconds
+                  else "healthy")
     elif watched is not None:
         # Anything already in `chains/` means a self-heal restart, not a fresh
         # start.
@@ -916,7 +956,23 @@ def describe(run_dir: Path, processes: list[dict[str, object]],
             f"read this run - ./ri resume {resume_target(run_dir)} rewrites it from "
             "the evaluations already on disk"
         )
-    # A run whose shell died still looks healthy but can no longer self-heal.
+    # The shared TensorRT server dying leaves a GPU search right but at CPU
+    # speed (14.9 against 100 evals/s in round 219), and nothing but the rate
+    # shows it. The pool parent records it in r2d2-engine.txt.
+    if status != "finished":
+        engine = run_dir / "r2d2-engine.txt"
+        fallback = next((line for line in (engine.read_text(errors="replace").splitlines()
+                                           if engine.is_file() else [])
+                         if line.startswith("fallback:")), None)
+        if fallback:
+            warnings.append(
+                f"the shared TensorRT server is gone ({fallback[len('fallback: '):]}), so "
+                "every forward runs on the CPU at a fraction of the GPU rate; stopping it "
+                f"and running ./ri resume {resume_target(run_dir)} starts a new server"
+            )
+    # A run whose shell was killed keeps going and keeps looking healthy - the
+    # one thing it has lost is invisible in every other number here, and only
+    # shows up as the crash it never came back from.
     if watched is False:
         warnings.append(
             "the shell that started this run is gone - the run is still going inside "
@@ -1010,28 +1066,21 @@ def describe(run_dir: Path, processes: list[dict[str, object]],
                            if status in ("healthy", "stalled", "starting", "restarting") else None),
         "warnings": warnings,
         **scan,
+        # A rank with scratch builds its evaluation in /dev/shm and puts
+        # nothing on the run directory until it is scored (docs/csd3-speed.md,
+        # round 14), so a live run has no directories to count. Little's law
+        # does it instead: imaging seconds per elapsed second is the number of
+        # evaluations held at once. Live runs only - a dead run's leftover
+        # directories are the count.
+        "in_flight": (max(int(scan["in_flight"]),
+                          round(float(scan["recent_busy_ranks"] or scan["busy_ranks"] or 0)))
+                      if ranks or job == "RUNNING" else scan["in_flight"]),
+        "flying": bool(ranks) or job == "RUNNING",
     }
 
 
-def host_report(processes: list[dict[str, object]]) -> dict[str, object]:
-    alive = {int(p["pid"]) for p in processes if p["alive"]}
-    containers = sidecar_containers()
-    leaked = []
-    if containers is not None:
-        # A container whose labelled run still has ranks is in use, whatever
-        # its launcher pid: that orphaned run is why the label exists.
-        running = {str(d) for d in live_run_directories(processes)}
-        leaked = [c for c in containers
-                  if c["owner_pid"] is not None and c["owner_pid"] not in alive
-                  and str(c.get("run_dir") or "") not in running]
+def host_report() -> dict[str, object]:
     warnings = []
-    if leaked:
-        warnings.append(
-            f"{len(leaked)} sidecar container(s) outlived the run that started them, "
-            "holding ~3.4GB per R2D2 rank. The next run frees them before it sizes "
-            "itself (scripts/lib/rank-budget.sh); to have the memory now: "
-            "docker rm -f " + " ".join(str(c["name"]) for c in leaked)
-        )
     memory = meminfo_mb("MemAvailable")
     if memory is not None and memory < HEADROOM_MB:
         warnings.append(
@@ -1067,8 +1116,6 @@ def host_report(processes: list[dict[str, object]]) -> dict[str, object]:
         "disk_total_bytes": space[1] if space is not None else None,
         "cores": os.cpu_count(),
         "load_average": load_average(),
-        "sidecars": containers,
-        "leaked_sidecars": leaked,
         "warnings": warnings,
     }
 
@@ -1080,7 +1127,7 @@ def host_report(processes: list[dict[str, object]]) -> dict[str, object]:
 # palettes where a colour is hard to see.
 GREEN, YELLOW, RED, CYAN = "32", "33", "31", "36"
 STATUS_COLORS = {"healthy": GREEN, "finished": GREEN, "starting": CYAN,
-                 "restarting": CYAN, "stalled": RED, "stopped": RED}
+                 "restarting": CYAN, "queued": CYAN, "stalled": RED, "stopped": RED}
 
 
 def use_color() -> bool:
@@ -1137,8 +1184,11 @@ def render(run: dict[str, object]) -> None:
     settings = run["settings"]
     assert isinstance(settings, dict)
     ranks = f"{run['ranks']} ranks"
-    if settings.get("NS_MPI_PROCS"):
-        ranks += f" of {settings['NS_MPI_PROCS']}"
+    if total := total_ranks(settings):
+        ranks += f" of {total}"
+        if (_setting(settings, "NS_NODES") or 1) > 1:
+            # pgrep sees this node's ranks only.
+            ranks += f" on {settings['NS_NODES']} nodes"
     if run["ranks_spinning"]:
         ranks += f", {run['ranks_spinning']} busy-waiting"
 
@@ -1170,7 +1220,7 @@ def render(run: dict[str, object]) -> None:
           if int(run["at_risk"] or 0) and run["status"] != "finished" else []),
         # With no ranks left, unfinished evaluations are abandoned, not in flight.
         ("progress", f"{run['completed']} evaluations, {run['in_flight']} "
-                     + ("in flight" if run["ranks"] else "abandoned")),
+                     + ("in flight" if run.get("flying", run["ranks"]) else "abandoned")),
         ("activity", "nothing yet" if idle is None else
                      f"last evaluation {format_elapsed(float(idle))} ago"
                      + (f", {rate:.1f}/min over {format_elapsed(float(run['span_seconds']))}"
@@ -1195,9 +1245,11 @@ def render(run: dict[str, object]) -> None:
                        f"{format_elapsed(float(past['bucket_seconds']))} slice")))
     cost = run["seconds_per_evaluation"]
     if cost is not None:
-        # Clamped: an evaluation is banked when it finishes, so a window can
-        # hold more imaging seconds than it had rank-seconds.
-        procs = settings.get("NS_MPI_PROCS") or (str(run["ranks"]) or "")
+        # As a percentage of the ranks the run was given, clamped: an
+        # evaluation is banked at the moment it finished while its cost was
+        # spent before that, so a window can hold more imaging seconds than it
+        # had rank-seconds to spend and the raw ratio would print "23 of 16".
+        procs = total_ranks(settings) or (str(run["ranks"]) or "")
         def _busy(value: object) -> str:
             if value is None or not str(procs).isdigit() or int(procs) <= 0:
                 return ""
@@ -1275,8 +1327,7 @@ def render(run: dict[str, object]) -> None:
     peak = run["peak_memory_bytes"]
     if peak:
         across = ""
-        if str(settings.get("NS_MPI_PROCS", "")).isdigit():
-            procs = int(settings["NS_MPI_PROCS"])
+        if procs := total_ranks(settings):
             across = (f", {format_gb(float(peak) * procs)} across "
                       f"{procs} rank{'' if procs == 1 else 's'}")
         recent_peak = run["recent_peak_memory_bytes"]
@@ -1366,11 +1417,6 @@ def render_host(host: dict[str, object]) -> None:
     print(f"  {'disk':<9} " + ("unknown" if space is None
                                else f"{float(space) / 1024 ** 3:.0f}GB free of "
                                     f"{float(host['disk_total_bytes']) / 1024 ** 3:.0f}GB"))
-    sidecars = host["sidecars"]
-    if sidecars is None:
-        print(f"  {'sidecars':<9} unknown (docker did not answer)")
-    else:
-        print(f"  {'sidecars':<9} {len(sidecars)} running, {len(host['leaked_sidecars'])} leaked")
     for warning in host["warnings"]:
         print(f"  {paint('WARNING', YELLOW)}   {warning}")
 
@@ -1396,16 +1442,22 @@ def run_directories() -> list[Path]:
                   key=started_at, reverse=True)
 
 
-def live_run_directories(processes: list[dict[str, object]]) -> list[Path]:
+def live_run_directories(processes: list[dict[str, object]],
+                         jobs: dict[str, str] | None = None) -> list[Path]:
     live = {Path(match.group(1)) for p in processes
             if RANK_COMMAND.search(str(p["args"]))
             for match in [re.search(r"--output-dir\s+(\S+)", str(p["args"]))]
             if match and Path(match.group(1)).is_dir()}
+    # ponytail: a job's run is looked for under results/ only; a named
+    # --output-dir elsewhere is not listed until it has ranks here.
+    live.update(NESTED_SAMPLING_DIR / name for name in (queued_jobs() if jobs is None else jobs)
+                if (NESTED_SAMPLING_DIR / name).is_dir())
     return sorted(live, key=started_at, reverse=True)
 
 
-def default_directories(processes: list[dict[str, object]] | None = None) -> list[Path]:
-    live = live_run_directories(processes or [])
+def default_directories(processes: list[dict[str, object]] | None = None,
+                        jobs: dict[str, str] | None = None) -> list[Path]:
+    live = live_run_directories(processes or [], jobs)
     if live:
         return live
     runs = run_directories()
@@ -1477,20 +1529,25 @@ def main(argv: list[str] | None = None) -> int:
 
 def report_once(args: argparse.Namespace) -> int:
     processes = process_table()
+    jobs = queued_jobs()
     if args.all:
         directories = run_directories()
     elif args.run:
         directories = [resolve(args.run, processes)]
     else:
-        directories = default_directories(processes)
-    # One shared sample interval. All owned processes, not just ranks: ranks
-    # wait while imager workers do the work.
+        directories = default_directories(processes, jobs)
+    # One sample interval for every run being reported, not one each: only a
+    # run with live processes is sampled at all, and there is rarely more than
+    # one. A report over finished runs costs nothing. Everything the run owns
+    # rather than only its ranks, because the ranks wait while the imager
+    # workers do the work - sampling only the ranks measures the waiting.
     busy = cpu_busy_fractions(
         [int(p["pid"]) for d in directories for p in run_processes(d, processes)])
-    # First: host memory pressure decides whether paged-out runs warn.
-    host = host_report(processes)
+    # Before the runs, not after: the host's memory-pressure reading is what
+    # decides whether a run's paged-out pages are costing it anything.
+    host = host_report()
     runs = [describe(d, processes, args.stale_seconds, busy,
-                     memory_stall_pct=host["memory_stall_percent"])
+                     memory_stall_pct=host["memory_stall_percent"], jobs=jobs)
             for d in directories]
 
     if args.json:
@@ -1518,24 +1575,20 @@ def self_check() -> None:
         return sink.getvalue()
 
     global NESTED_SAMPLING_DIR, process_table, cpu_busy_fractions, meminfo_mb, \
-        pressure, use_color, sidecar_containers, container_processes, \
-        container_busy_fractions
+        pressure, use_color, queued_jobs
     saved = NESTED_SAMPLING_DIR
     now = time.time()
-    # Saved before stubbing, for its direct test below.
-    real_container_busy_fractions = container_busy_fractions
-    # No sidecars unless a block says otherwise: this suite must never shell
-    # out to real docker.
-    sidecar_containers = lambda: []  # noqa: E731
-    container_processes = lambda name: []  # noqa: E731
-    container_busy_fractions = lambda name, pids: {}  # noqa: E731
+    # No Slurm job anywhere unless a block below says otherwise: the real one
+    # would ask the scheduler of whatever host runs this suite.
+    queued_jobs = lambda: {}  # noqa: E731
 
     def write_eval(run: Path, index: int, mtime: float, objective: float = 0.008,
                    wedges: int = 0, wall_seconds: float | None = None,
                    peak_memory_bytes: float | None = None) -> None:
+        # The round-92 layout: a record file, and a dir only for what is kept.
         eval_dir = run / "evaluations" / f"eval-{index:04d}-abc"
-        eval_dir.mkdir(parents=True)
-        metrics = eval_dir / "metrics.json"
+        eval_dir.parent.mkdir(parents=True, exist_ok=True)
+        metrics = eval_dir.with_name(eval_dir.name + ".json")
         body: dict[str, object] = {"eval_id": index, "objective": objective}
         if wall_seconds is not None or peak_memory_bytes is not None:
             metric_values: dict[str, float] = {}
@@ -1547,6 +1600,7 @@ def self_check() -> None:
         metrics.write_text(json.dumps(body, indent=2))
         os.utime(metrics, (mtime, mtime))
         if wedges:
+            eval_dir.mkdir()
             (eval_dir / "meqserver-wedged.log").write_text(
                 "".join(f"attempt {i + 1}: no reply to the predict in 3.0s\n"
                         for i in range(wedges)))
@@ -1606,21 +1660,31 @@ def self_check() -> None:
                         "args": f"python3 r2d2_serve.py --fifo-dir {marker}/.r2d2-workers"}
             assert run_processes(named, self_named + [stranger]) == [stranger]
 
-            # A SIGKILLed shell loses only `run_with_retries`. Match the parent
-            # as a run script, not pid 1: orphans go to any subreaper.
-            client = {"pid": -8, "ppid": -9, "alive": True, "elapsed_seconds": 1.0,
+            # A run whose shell was SIGKILLed keeps going - the ranks are
+            # mpirun's children, not the shell's - and loses only the thing no
+            # other number here can see: `run_with_retries`. The pool shell's
+            # ancestors are searched for a run script rather than checked for
+            # pid 1, because a reparented orphan lands on whatever subreaper
+            # the session has; the `Apptainer runtime parent` in between is
+            # what apptainer exec leaves behind.
+            client = {"pid": -8, "ppid": -7, "alive": True, "elapsed_seconds": 1.0,
                       "cpu_seconds": 1.0, "rss_mb": 5,
-                      "args": f"/usr/bin/docker exec c mpirun python3 "
-                              f"polychord_wsclean.py --output-dir {marker}"}
+                      "args": f"/usr/bin/sh -c for fifo in ... sh {marker}/.wsclean-workers"}
+            starter = {"pid": -7, "ppid": -9, "alive": True, "elapsed_seconds": 1.0,
+                       "cpu_seconds": 1.0, "rss_mb": 5,
+                       "args": "Apptainer runtime parent: wsclean.sif"}
             shell = {"pid": -9, "ppid": 1, "alive": True, "elapsed_seconds": 1.0,
                      "cpu_seconds": 1.0, "rss_mb": 5,
                      "args": "bash scripts/run-nested-sampling.sh"}
-            assert supervised([client], [client, shell]) is True
-            assert supervised([client], [client]) is False
-            assert supervised([client], [client, {**shell, "alive": False}]) is False
-            assert supervised([client], [client, {**shell, "args": "systemd --user"}]) is False
-            # No client (e.g. stopped run): None, or every finished run warns.
-            assert supervised([stranger], [stranger, shell]) is None
+            assert supervised([client], [client, starter, shell]) is True
+            assert supervised([client], [client, starter]) is False
+            assert supervised([client], [client, shell]) is False
+            assert supervised([client], [client, starter, {**shell, "alive": False}]) is False
+            assert supervised([client], [client, starter, {**shell, "args": "systemd --user"}]) is False
+            # Nothing to ask of a run with no pool: a stopped run has none,
+            # and answering False there would warn about every finished run.
+            rank_only = {**stranger, "args": f"python3 polychord_wsclean.py --output-dir {marker}"}
+            assert supervised([rank_only], [rank_only, shell]) is None
 
             # `[[dd-]hh:]mm:ss` in every form ps prints it.
             assert _clock_seconds("00:12") == 12
@@ -1643,23 +1707,24 @@ def self_check() -> None:
                       "args": f"python3 polychord_r2d2.py --output-dir {live.resolve()}"}
                      for i in range(4)]
 
-            # mpirun and `docker exec` carry the rank command line; not ranks.
+            # mpirun carries the whole rank command line in its own arguments
+            # and is not a rank.
             not_ranks = [
                 {"pid": 90, "alive": True, "elapsed_seconds": 100.0, "cpu_seconds": 1.0,
                  "rss_mb": 5,
                  "args": f"mpirun -np 4 python3 polychord_r2d2.py --output-dir {live.resolve()}"},
+                # The pool's apptainer: no run directory, so no run memory.
                 {"pid": 91, "ppid": 89, "alive": True, "elapsed_seconds": 100.0,
                  "cpu_seconds": 1.0, "rss_mb": 5,
-                 "args": f"/usr/bin/docker exec c mpirun python3 polychord_r2d2.py "
-                         f"--output-dir {live.resolve()}"},
+                 "args": "Apptainer runtime parent: r2d2.sif"},
                 # Supervising shell: no run directory, so no run memory.
                 {"pid": 89, "ppid": 1, "alive": True, "elapsed_seconds": 100.0,
                  "cpu_seconds": 1.0, "rss_mb": 5,
                  "args": "bash scripts/run-nested-sampling-r2d2.sh"},
-                # Sidecar imager: not a rank; its --fifo-dir path still carries
+                # Pool imager: not a rank; its --fifo-dir path still carries
                 # run memory, so footprint scans all matching processes.
-                {"pid": 92, "alive": True, "elapsed_seconds": 100.0, "cpu_seconds": 90.0,
-                 "rss_mb": 3300,
+                {"pid": 92, "ppid": 91, "alive": True, "elapsed_seconds": 100.0,
+                 "cpu_seconds": 90.0, "rss_mb": 3300,
                  "args": f"python3 r2d2_serve.py --fifo-dir {live.resolve()}/.r2d2-workers"},
             ]
             # A ten-minute-old checkpoint while evaluations land: the count
@@ -1674,6 +1739,20 @@ def self_check() -> None:
             assert "next past ~7" in aged, aged
             assert report["completed"] == 4 and report["in_flight"] == 1, report
             assert report["dead_points"] == 3, report
+
+            # Packed records (round 93) are completed, not in flight, even
+            # with a kept dir beside one; timed by ended_epoch; torn tail ignored.
+            with tempfile.TemporaryDirectory() as packed_tmp:
+                packed = Path(packed_tmp)
+                (packed / "evaluations" / "eval-0002-b").mkdir(parents=True)
+                (packed / "evaluations" / "records.jsonl").write_text(
+                    'eval-0001-a\t{"objective": 0.5, "timing": {"ended_epoch": 1000.0}}\n'
+                    'eval-0002-b\t{"objective": 100.0, "timing": {"ended_epoch": 1010.0}}\n'
+                    'eval-0003-c\t{"objec')
+                write_eval(packed, 4, now)
+                scanned = evaluation_scan(packed)
+                assert scanned["completed"] == 3 and scanned["in_flight"] == 0, scanned
+                assert scanned["failed"] == 1 and scanned["span_seconds"] == now - 1000.0, scanned
             assert report["ranks"] == 4 and report["failed"] == 0, report
             assert report["warnings"] == [], report
             # Clean run: HEALTHY. With warnings: never HEALTHY.
@@ -1738,11 +1817,12 @@ def self_check() -> None:
             assert "./ri resume r2d2-vlaa-20260101T000000Z" in orphaned["warnings"][0]
 
             # The imager worker is 3.3GB of the run and none of its ranks:
-            # 4 ranks at 10MB, mpirun and docker exec at 5MB each, worker 3300.
-            assert report["processes"] == 7, report
-            assert report["resident_mb"] == 3350, report
-            assert "3.3GB resident over 7 processes" in aged, aged
-            # CPU covers the worker too, not only ranks.
+            # 4 ranks at 10MB, mpirun at 5MB, worker 3300.
+            assert report["processes"] == 6, report
+            assert report["resident_mb"] == 3345, report
+            assert "3.3GB resident over 6 processes" in aged, aged
+            # CPU is sampled over the same processes, so a busy worker shows as
+            # a busy core even while every rank sits in a collective.
             with_cpu = io_capture(describe(live, not_ranks + ranks,
                                            DEFAULT_STALE_SECONDS, {92: 0.9}))
             assert "0.9 of " in with_cpu and "cores busy" in with_cpu, with_cpu
@@ -1758,7 +1838,7 @@ def self_check() -> None:
             # Summed over all owned processes; outside pids do not count.
             spread = with_swap({92: 1000, 100: 100, 999: 5000})
             assert spread["swapped_mb"] == 1100, spread
-            assert "3.3GB resident (+1.1GB swapped out) over 7 processes" \
+            assert "3.3GB resident (+1.1GB swapped out) over 6 processes" \
                 in io_capture(spread), io_capture(spread)
 
             # 3000MB out against 3300MB resident: not mostly on disk.
@@ -1769,7 +1849,7 @@ def self_check() -> None:
             # ...3400MB out is the parked worker this exists for.
             parked = with_swap({92: 3400})
             assert parked["processes_paged_out"] == 1, parked
-            assert ("1 of this run's 7 processes is mostly on disk rather than in "
+            assert ("1 of this run's 6 processes is mostly on disk rather than in "
                     "memory (3.3GB swapped against 3.2GB resident)"
                     in io_capture(parked)), io_capture(parked)
 
@@ -1800,9 +1880,9 @@ def self_check() -> None:
             assert not any("on disk" in w for w in trivial["warnings"]), trivial
 
             # Two of them, and the loudest is the one named.
-            both = with_swap({92: 3400, 91: 900})
+            both = with_swap({92: 3400, 90: 900})
             assert both["processes_paged_out"] == 2, both
-            assert ("2 of this run's 7 processes are mostly on disk rather than in "
+            assert ("2 of this run's 6 processes are mostly on disk rather than in "
                     "memory (worst: 3.3GB swapped" in io_capture(both)), io_capture(both)
 
             # Forecast: nlive 50, flat likelihood; ln(1/1.2e-4) = 9.03 e-folds
@@ -2195,9 +2275,16 @@ def self_check() -> None:
             just_died = describe(live, [], 600.0)
             assert just_died["status"] == "stopped", just_died
             assert any("./ri resume" in w for w in just_died["warnings"]), just_died
-            # ...but a live `docker exec` client without ranks yet is not
-            # stopped: RESTARTING with prior chains/, else STARTING.
-            exec_client = [p for p in not_ranks if p["pid"] == 91]
+            # ...and no ranks *yet* is neither. A worker pool under a live run
+            # script is the run saying it has started, and every second of
+            # that used to headline STOPPED and offer `./ri resume` on a run
+            # that was fine. The mtimes here are already past stale_seconds,
+            # so only the pool can tell the two apart. `live` already has
+            # evaluations and a checkpoint (RESTARTING, a self-heal
+            # mid-search); a run with nothing of its own written yet is a
+            # genuine first start (STARTING) and the case the whole rule
+            # exists for.
+            exec_client = [p for p in not_ranks if p["pid"] in (91, 92)]
             launcher = [p for p in not_ranks if p["pid"] == 89]
             restarting = describe(live, exec_client + launcher, 5.0)
             assert restarting["status"] == "restarting", restarting
@@ -2207,11 +2294,11 @@ def self_check() -> None:
             fresh = NESTED_SAMPLING_DIR / "r2d2-vlaa-20260106T000000Z"
             fresh.mkdir()
             (fresh / "run.env").write_text("NS_ALGORITHM=r2d2\nNS_MPI_PROCS=4\n")
-            fresh_client = [dict(exec_client[0],
-                                 args=f"/usr/bin/docker exec c mpirun python3 "
-                                      f"polychord_r2d2.py --output-dir "
-                                      f"{fresh.resolve()}")]
-            # R2D2 workers loading models, no chains/ yet: STARTING.
+            fresh_client = [dict(p, args=str(p["args"]).replace(str(live.resolve()),
+                                                                 str(fresh.resolve())))
+                            for p in exec_client]
+            # An R2D2 search spends minutes here while its workers load their
+            # models, with no chains/ of its own yet - the STARTING case.
             starting = describe(fresh, fresh_client + launcher, 5.0)
             assert starting["status"] == "starting", starting
             assert io_capture(starting).splitlines()[0].endswith("  STARTING"), starting
@@ -2219,31 +2306,27 @@ def self_check() -> None:
             dead_start = describe(fresh, launcher, 5.0)
             assert dead_start["status"] == "stopped", dead_start
             assert any("./ri resume" in w for w in dead_start["warnings"]), dead_start
-            # Ranks only visible via `docker top`; without the fallback the run
-            # stayed RESTARTING forever.
-            container_ranks = [
-                {"pid": 501 + i, "ppid": 500, "alive": True, "elapsed_seconds": 30.0,
-                 "cpu_seconds": 5.0, "rss_mb": 10,
-                 "args": "python3 /opt/ri-nested-sampling/polychord_r2d2.py "
-                         f"--output-dir {live.resolve()}"}
-                for i in range(4)
-            ]
+            # On a login node the job is on a compute node whose processes
+            # this host cannot see, so the queue is what says the run is going,
+            # and what it has written to the shared filesystem says how well.
             try:
-                sidecar_containers = lambda: [  # noqa: E731
-                    {"name": "ri-ns-sidecar-1-2",
-                     "image": "ri-reproducibility/polychord:lite",
-                     "owner_pid": 1, "run_dir": str(live.resolve())}]
-                container_processes = lambda name: container_ranks  # noqa: E731
-                via_container = describe(live, exec_client + launcher, 5.0)
-                assert via_container["status"] in ("healthy", "stalled"), via_container
-                assert via_container["ranks"] == 4, via_container
-                # No matching sidecar leaves `ranks` empty.
-                sidecar_containers = lambda: []  # noqa: E731
-                still_restarting = describe(live, exec_client + launcher, 5.0)
-                assert still_restarting["status"] == "restarting", still_restarting
+                queued_jobs = lambda: {live.name: "RUNNING"}  # noqa: E731
+                remote = describe(live, [], 5.0)
+                assert remote["status"] == "stalled", remote
+                assert not any("./ri resume" in w for w in remote["warnings"]), remote
+                assert describe(live, [], 1e9)["status"] == "healthy"
+                assert default_directories([]) == [live]
+                queued_jobs = lambda: {live.name: "PENDING"}  # noqa: E731
+                queued = describe(live, [], 5.0)
+                assert queued["status"] == "queued", queued
+                assert queued["warnings"] == [], queued
+                assert io_capture(queued).splitlines()[0].endswith("  QUEUED"), queued
+                queued_jobs = lambda: {fresh.name: "RUNNING"}  # noqa: E731
+                assert describe(fresh, [], 5.0)["status"] == "starting"
+                # The job asking is the run itself, never a sign it is queued.
+                assert describe(live, [], 5.0)["status"] == "stopped"
             finally:
-                sidecar_containers = lambda: []  # noqa: E731
-                container_processes = lambda name: []  # noqa: E731
+                queued_jobs = lambda: {}  # noqa: E731
             shutil.rmtree(fresh)
             # Only a live run says where the count moves next.
             assert "next past ~7" in io_capture(describe(live, ranks, 5.0))
@@ -2267,6 +2350,19 @@ def self_check() -> None:
             # ...a whole one is finished.
             (live / "summary.json").write_text("{}")
             assert describe(live, [], 5.0)["warnings"] == []
+            # A dead TensorRT server is said while the run is not finished,
+            # and only then.
+            (live / "r2d2-engine.txt").write_text(
+                "trt: 25 plans\nshared: one server, 19 lanes\n"
+                "fallback: server exited (139) at 2026-10-28T10:00:00, CPU U-Net from here\n")
+            assert describe(live, [], 5.0)["warnings"] == []
+            (live / "summary.json").unlink()
+            assert any("TensorRT server is gone (server exited (139)" in w and "./ri resume" in w
+                       for w in describe(live, [], 5.0)["warnings"])
+            (live / "r2d2-engine.txt").write_text("trt: 25 plans\nshared: one server, 19 lanes\n")
+            assert not any("TensorRT" in w for w in describe(live, [], 5.0)["warnings"])
+            (live / "r2d2-engine.txt").unlink()
+            (live / "summary.json").write_text("{}")
             (live / "summary.json").unlink()
             # No summary at all: no half-written line.
             assert not any("half written" in w
@@ -2310,25 +2406,9 @@ def self_check() -> None:
             assert sampled.get(spinner.pid, 0) > 0.5, sampled
             assert sampled.get(os.getpid(), 1) < 0.5, sampled
 
-            # Real five-second wait, to check the arithmetic on a real clock.
-            assert real_container_busy_fractions("c", []) == {}
-            calls = {"n": 0}
-
-            def fake_container_processes(_name: str) -> list[dict[str, object]]:
-                calls["n"] += 1
-                seconds = 0.0 if calls["n"] == 1 else 2.0
-                return [{"pid": 501, "ppid": 500, "alive": True, "elapsed_seconds": 5.0,
-                         "cpu_seconds": seconds, "rss_mb": 10, "args": "python3 x"}]
-
-            try:
-                container_processes = fake_container_processes
-                fractions = real_container_busy_fractions("c", [501])
-            finally:
-                container_processes = lambda name: []  # noqa: E731
-            assert abs(fractions[501] - 0.4) < 1e-9, fractions
-
-            # A run gone serial: still landing evaluations, at a fraction of
-            # its throughput.
+            # A run that has gone serial: still landing evaluations, so never
+            # idle long enough to look stalled, but at a fraction of its own
+            # throughput. Every other check here passes it.
             collapsed = NESTED_SAMPLING_DIR / "r2d2-vlaa-20260101T020000Z"
             (collapsed / "chains").mkdir(parents=True)
             (collapsed / "chains" / "r2d2_vlaa.resume").write_text("")
@@ -2382,6 +2462,12 @@ def self_check() -> None:
             # over 490. A ratio of medians would say 125% and 50%.
             assert abs(float(serial["busy_ranks"]) - 3.654) < 0.01, serial
             assert abs(float(serial["recent_busy_ranks"]) - 0.510) < 0.01, serial
+            # With scratch a live run leaves no directory for an evaluation it
+            # is holding, so the count comes from the duty instead; a stopped
+            # run's is still its leftover directories.
+            assert serial["in_flight"] == 0 and "0 abandoned" in io_capture(serial), serial
+            flying = describe(idle, [], 1e9, jobs={idle.resolve().name: "RUNNING"})
+            assert flying["in_flight"] == 1 and "1 in flight" in io_capture(flying), flying
             rendered_idle = io_capture(serial)
             assert "20.0s per evaluation, ranks 46% busy" in rendered_idle, rendered_idle
             assert "(last 50: 5.0s, 6% busy)" in rendered_idle, rendered_idle
@@ -2417,7 +2503,15 @@ def self_check() -> None:
                 flat_memory
             assert ("memory    2.0GB peak imager memory, 16.0GB across 8 ranks\n"
                     in io_capture(flat_memory)), io_capture(flat_memory)
-            # No recorded rank count: no occupancy shape.
+            # A multi-node run.env records NS_MPI_PROCS per node (round 288):
+            # 4 on each of 2 nodes is the same 8 ranks, not 4 always busy.
+            (half / "run.env").write_text("NS_MPI_PROCS=4\nNS_NODES=2\n")
+            spread = describe(half, [], DEFAULT_STALE_SECONDS)
+            assert spread["occupancy"] == steady, spread["occupancy"]
+            assert ("16.0GB across 8 ranks\n" in io_capture(spread)
+                    and "0 ranks of 8 on 2 nodes" in io_capture(spread)), io_capture(spread)
+            # A run whose rank count is not recorded has no denominator, so it
+            # gets no shape rather than one drawn against a guess.
             (half / "run.env").write_text("")
             no_procs = describe(half, [], DEFAULT_STALE_SECONDS)
             assert no_procs["occupancy"] is None
@@ -2690,52 +2784,12 @@ def self_check() -> None:
             assert fast_report["stall_threshold_seconds"] == MIN_STALL_GAP_SECONDS
             assert fast_report["stall_count"] == 0, fast_report
 
-            # An unlabelled container's run_dir is None, not its image.
-            assert _parse_sidecars(
-                "ri-ns-sidecar-7-0\timg:a\t/runs/one\nri-ns-sidecar-8-0\timg:b\t\n") == [
-                {"name": "ri-ns-sidecar-7-0", "image": "img:a", "owner_pid": 7,
-                 "run_dir": "/runs/one"},
-                {"name": "ri-ns-sidecar-8-0", "image": "img:b", "owner_pid": 8,
-                 "run_dir": None},
-            ]
-
-            # A sidecar whose launcher is gone is memory nobody will free.
-            processes = [{"pid": 4242, "alive": True, "elapsed_seconds": 1.0,
-                          "cpu_seconds": 0.0, "rss_mb": 0, "args": "sh"}]
-            live_container = {"name": "ri-ns-sidecar-4242-0", "image": "i", "owner_pid": 4242}
-            leaked = {"name": "ri-ns-sidecar-9999-0", "image": "i", "owner_pid": 9999}
-            original = sidecar_containers
-            orphan_home = tempfile.mkdtemp()
-            try:
-                sidecar_containers = lambda: [live_container, leaked]  # noqa: E731
-                host = host_report(processes)
-                assert host["leaked_sidecars"] == [leaked], host
-                assert any("docker rm -f ri-ns-sidecar-9999-0" in w for w in host["warnings"])
-                # A zombie launcher is a dead one, however well `kill -0` does.
-                zombie = [dict(processes[0], pid=9999, alive=False)]
-                assert host_report(zombie)["leaked_sidecars"] == [live_container, leaked]
-                sidecar_containers = lambda: None  # noqa: E731
-                assert host_report(processes)["leaked_sidecars"] == []
-
-                # An orphaned run (launcher gone, ranks still imaging) is not
-                # leaked. Outside NESTED_SAMPLING_DIR so globs there miss it.
-                orphan_run = Path(orphan_home) / "wsclean-vlaa-20260104T010000Z"
-                orphan_run.mkdir()
-                orphaned = {"name": "ri-ns-sidecar-9999-0", "image": "i",
-                            "owner_pid": 9999, "run_dir": str(orphan_run)}
-                rank = {"pid": 5151, "alive": True, "elapsed_seconds": 1.0,
-                        "cpu_seconds": 0.0, "rss_mb": 0,
-                        "args": f"python3 /opt/ri-nested-sampling/polychord_wsclean.py "
-                                f"--output-dir {orphan_run}"}
-                sidecar_containers = lambda: [orphaned]  # noqa: E731
-                assert host_report(processes + [rank])["leaked_sidecars"] == []
-                # Once its ranks are gone it is leaked.
-                assert host_report(processes)["leaked_sidecars"] == [orphaned]
-            finally:
-                sidecar_containers = original
-                shutil.rmtree(orphan_home, ignore_errors=True)
-
-            # Host swap: reported, never warned on; no line without swap.
+            # Host swap, against the real /proc/meminfo: reported and never
+            # warned on, because swap in use may date from days ago and cost
+            # nothing since - what is actionable is whose pages are out there,
+            # and that is the per-run warning above. The line is suppressed
+            # entirely on a host with no swap rather than printing 0.0 of 0.0.
+            host = host_report()
             with_swap_host = dict(host, swap_total_mb=32768, swap_used_mb=5222)
             rendered_host = io.StringIO()
             with contextlib.redirect_stdout(rendered_host):
@@ -2747,8 +2801,10 @@ def self_check() -> None:
             with contextlib.redirect_stdout(rendered_host):
                 render_host(no_swap_host)
             assert "swap" not in rendered_host.getvalue(), rendered_host.getvalue()
-            # Used is SwapTotal minus SwapFree, against the real /proc/meminfo.
-            real = host_report([])
+            # SwapTotal minus SwapFree, in that direction: reporting the free
+            # half as "used" would read as a host under pressure on an idle
+            # one, and as an idle one under pressure.
+            real = host_report()
             total, free = meminfo_mb("SwapTotal"), meminfo_mb("SwapFree")
             assert real["swap_total_mb"] == total, real
             assert real["swap_used_mb"] == (None if total is None or free is None
@@ -2799,21 +2855,21 @@ def self_check() -> None:
             live_load = load_average()
             assert live_load is not None and len(live_load) == 3, live_load
             assert all(v >= 0.0 for v in live_load), live_load
-            assert host_report([])["load_average"] is not None
+            assert host_report()["load_average"] is not None
 
             original_pressure = pressure
             try:
                 pressure = lambda r: thrashing if r == "memory" else calm  # noqa: E731
-                thrashed = host_report([])
+                thrashed = host_report()
                 assert thrashed["memory_stall_percent"] == 30.0, thrashed
                 assert any("30% of the last five minutes stalled on memory" in w
                            for w in thrashed["warnings"]), thrashed
                 pressure = lambda r: calm  # noqa: E731
                 assert not any("stalled on memory" in w
-                               for w in host_report([])["warnings"])
+                               for w in host_report()["warnings"])
                 # No PSI is not "no pressure": nothing is claimed either way.
                 pressure = lambda r: None  # noqa: E731
-                assert host_report([])["memory_stall_percent"] is None
+                assert host_report()["memory_stall_percent"] is None
             finally:
                 pressure = original_pressure
 
@@ -2854,10 +2910,18 @@ def self_check() -> None:
                 shutil.rmtree(target) if target.is_dir() else target.unlink()
                 assert not is_run_directory(stray), artifact
             shutil.rmtree(stray)
-            # A run with ranks beats every newer one without.
+            # But a run with ranks outranks every newer one that has none:
+            # `live` is the oldest directory here and the only one running, and
+            # it is the run the report exists to be about. `ranks` carry its
+            # --output-dir; `processes` (a bare `sh`) carry nobody's.
+            processes = [{"pid": 4242, "alive": True, "elapsed_seconds": 1.0,
+                          "cpu_seconds": 0.0, "rss_mb": 0, "args": "sh"}]
             assert resolve(None, ranks).name == live.name
             assert resolve(None, processes).name == newest.name
-            # Leaked sidecar workers of a killed run do not make it live.
+            # Ranks, not every process carrying the run directory: a killed
+            # run's pool workers outlive it holding ~3.4GB each, and
+            # defaulting to a dead run because it leaked them would show
+            # the wrong run for exactly as long as nobody reaped them.
             leftover = [p for p in not_ranks if "r2d2_serve.py" in str(p["args"])]
             assert leftover and resolve(None, leftover).name == newest.name
             # Two live runs: the newer wins.
@@ -2922,8 +2986,15 @@ def self_check() -> None:
                 assert orphan_abroad["supervised"] is False, orphan_abroad
                 assert f"./ri resume {foreign.resolve()} after it does" \
                     in orphan_abroad["warnings"][0], orphan_abroad["warnings"]
-            # mpirun and `docker exec` count as live: R2D2 workers load for
-            # minutes before any rank exists.
+            # mpirun carries --output-dir too and is not a rank, but it does
+            # count: a run that has started and has
+            # no ranks yet is a run, and on an R2D2 search that is minutes of
+            # sixteen workers loading ~3.4GB models each. Leaving it off the
+            # default report is what makes another session's "12GB available"
+            # have no owner. The cost is that a run whose ranks have all gone
+            # is listed for as long as its client takes to exit, where it
+            # headlines STARTING or RESTARTING rather than STOPPED -
+            # sub-second, against minutes of a healthy run being invisible.
             assert default_directories(not_ranks) == [live], \
                 default_directories(not_ranks)
             # Sidecar workers still do not count.
@@ -2936,14 +3007,17 @@ def self_check() -> None:
             assert resolve(fast.name, ranks).name == fast.name
             shutil.rmtree(newest)
 
-            # End to end: exit statuses only, with the host stubbed healthy.
+            # And the whole thing renders and scores. Into a sink, because what
+            # is checked is that both forms run and reach the right exit status,
+            # not what they print. The host is stubbed healthy: whether the
+            # machine running the check happens to be short of memory is not
+            # what is under test.
             import contextlib
             import io
 
             original_memory, original_table = meminfo_mb, process_table
             original_cpu = cpu_busy_fractions
             try:
-                sidecar_containers = lambda: []  # noqa: E731
                 meminfo_mb = lambda key: HEADROOM_MB * 2  # noqa: E731
                 with contextlib.redirect_stdout(io.StringIO()):
                     assert main(["--all", "--json"]) == 1
@@ -2970,7 +3044,6 @@ def self_check() -> None:
                              if line and not line[0].isspace()]
                 assert headlines == [fast.name, live.name, "host"], sink.getvalue()
             finally:
-                sidecar_containers = original
                 meminfo_mb = original_memory
                 process_table = original_table
                 cpu_busy_fractions = original_cpu
