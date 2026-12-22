@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import time
 import traceback
@@ -92,6 +93,165 @@ from common import (
 )
 
 
+# WSClean's settings as this search runs it untuned. `robust` None is natural
+# weighting; `auto_mask` 0 is no mask.
+BASELINE_SETTINGS: dict[str, Any] = {
+    "robust": None,
+    "auto_threshold": DEFAULT_WSCLEAN_AUTO_THRESHOLD,
+    "mgain": DEFAULT_WSCLEAN_MGAIN,
+    "gain": 0.1,
+    "auto_mask": 0.0,
+    "multiscale": False,
+}
+# The knobs the tuning loop moves: (low, high, first step, multiplicative).
+TUNE_KNOBS: dict[str, tuple[float, float, float, bool]] = {
+    "robust": (-2.0, 2.0, 0.5, False),
+    "auto_threshold": (0.1, 10.0, 2.0, True),
+    "mgain": (0.3, 0.95, 0.1, False),
+    "gain": (0.02, 0.4, 2.0, True),
+    "auto_mask": (1.0, 10.0, 1.5, False),
+}
+# Sweeps that may fail to improve, each halving the steps, before it stops.
+TUNE_REFINEMENTS = 3
+
+
+def tune_enabled() -> bool:
+    return os.environ.get("NS_WSCLEAN_TUNE", "0") not in ("", "0")
+
+
+def tune_budget() -> int:
+    return int(os.environ.get("NS_WSCLEAN_TUNE_BUDGET") or 24)
+
+
+def tune_starts() -> list[dict[str, Any]]:
+    """The baseline, then defaults.toml's `[[wsclean_tune_start]]` over it."""
+    from common import load_defaults
+
+    starts = [BASELINE_SETTINGS]
+    for entry in load_defaults().get("wsclean_tune_start", []):
+        unknown = set(entry) - set(BASELINE_SETTINGS)
+        if unknown:
+            raise SystemExit(f"FATAL: [[wsclean_tune_start]] has unknown keys {sorted(unknown)}")
+        starts.append({**BASELINE_SETTINGS, **entry})
+    return starts
+
+
+def wsclean_settings_args(settings: dict[str, Any]) -> list[str]:
+    """The baseline renders as the argv every untuned run has used."""
+    return [
+        "-mgain", f"{settings['mgain']:g}",
+        "-auto-threshold", f"{settings['auto_threshold']:.6f}",
+        *(["-weight", "natural"] if settings["robust"] is None
+          else ["-weight", "briggs", f"{settings['robust']:g}"]),
+        *([] if settings["gain"] == BASELINE_SETTINGS["gain"] else ["-gain", f"{settings['gain']:g}"]),
+        *(["-auto-mask", f"{settings['auto_mask']:g}"] if settings["auto_mask"] else []),
+        *(["-multiscale"] if settings["multiscale"] else []),
+    ]
+
+
+def _moved(settings: dict[str, Any], knob: str, direction: int, step: float) -> dict[str, Any] | None:
+    """`settings` one step along `knob`, or None where there is nowhere to go."""
+    if knob == "multiscale":
+        return {**settings, knob: not settings[knob]} if direction > 0 else None
+    low, high, _, multiplicative = TUNE_KNOBS[knob]
+    value = settings[knob]
+    if knob == "robust" and value is None:
+        if direction > 0:
+            return None
+        value = high  # natural sits just past the top of the Briggs range
+    if knob == "auto_mask" and not value:
+        # Off: the only move is on, at WSClean's customary 3 sigma.
+        return {**settings, knob: 3.0} if direction > 0 else None
+    moved = value * step ** direction if multiplicative else value + direction * step
+    if knob == "auto_mask" and moved < max(low, settings["auto_threshold"]):
+        moved = 0.0  # a mask below the stopping threshold masks nothing
+    else:
+        moved = min(high, max(low, moved))
+    moved = float(f"{moved:.4g}")
+    return None if moved == settings[knob] else {**settings, knob: moved}
+
+
+def tune_settings(
+    score: Callable[[dict[str, Any]], float | None],
+    starts: list[dict[str, Any]],
+    budget: int,
+) -> list[tuple[dict[str, Any], float | None]]:
+    """Minimise `score` in at most `budget` calls; every call made, in order.
+
+    The starts, then a compass search from the best of them: one knob at a
+    time, each way, keeping any improvement, and halving the steps after a
+    sweep that found none. No randomness: PolyChord needs the likelihood to be
+    a function of the point, so the same point must tune the same way.
+    `score` returns None for settings that failed.
+    """
+    trace: list[tuple[dict[str, Any], float | None]] = []
+    seen: set[str] = set()
+    best: dict[str, Any] | None = None
+    best_value = float("inf")
+
+    def attempt(settings: dict[str, Any]) -> bool:
+        nonlocal best, best_value
+        key = json.dumps(settings, sort_keys=True)
+        if key in seen or len(trace) >= budget:
+            return False
+        seen.add(key)
+        value = score(settings)
+        trace.append((settings, value))
+        if value is None or value >= best_value:
+            return False
+        best, best_value = settings, value
+        return True
+
+    for start in starts:
+        attempt(start)
+    steps = {knob: spec[2] for knob, spec in TUNE_KNOBS.items()}
+    refinements = 0
+    while best is not None and len(trace) < budget and refinements <= TUNE_REFINEMENTS:
+        improved = False
+        for knob in ("multiscale", *TUNE_KNOBS):
+            for direction in (1, -1):
+                candidate = _moved(best, knob, direction, steps.get(knob, 0.0))
+                if candidate is not None and attempt(candidate):
+                    improved = True
+                    break
+        if not improved:
+            steps = {knob: math.sqrt(step) if TUNE_KNOBS[knob][3] else step / 2
+                     for knob, step in steps.items()}
+            refinements += 1
+    return trace
+
+
+def self_check_tuning() -> None:
+    assert wsclean_settings_args(BASELINE_SETTINGS) == [
+        "-mgain", f"{DEFAULT_WSCLEAN_MGAIN:g}", "-auto-threshold", "3.000000", "-weight", "natural"]
+    target = {"robust": 0.25, "auto_threshold": 0.7, "mgain": 0.65, "gain": 0.1, "auto_mask": 0.0}
+    calls: list[dict[str, Any]] = []
+
+    def bowl(settings: dict[str, Any]) -> float | None:
+        calls.append(settings)
+        if settings["multiscale"]:
+            return None  # a failed run is skipped, never the winner
+        robust = 2.0 if settings["robust"] is None else settings["robust"]
+        return sum((value - target[knob]) ** 2
+                   for knob, value in {**settings, "robust": robust}.items() if knob in target)
+
+    starts = [BASELINE_SETTINGS, {**BASELINE_SETTINGS, "robust": 0.0, "auto_threshold": 0.5}]
+    trace = tune_settings(bowl, starts, 40)
+    assert [settings for settings, _ in trace[:2]] == starts, trace[:2]
+    assert len(trace) == len(calls) <= 40, len(trace)
+    assert len({json.dumps(settings, sort_keys=True) for settings in calls}) == len(calls), "a setting ran twice"
+    scores = [value for _, value in trace if value is not None]
+    assert min(scores) < 0.2 * min(scores[:2]), (min(scores), scores[:2])
+    assert tune_settings(bowl, starts, 40) == trace, "tuning must be deterministic"
+    assert len(tune_settings(bowl, starts, 5)) == 5
+    assert tune_settings(lambda settings: None, starts, 9) == [(start, None) for start in starts]
+    # A mask may not sit below the threshold it is meant to clean down to.
+    masked = {**BASELINE_SETTINGS, "auto_mask": 3.0}
+    assert _moved(masked, "auto_mask", -1, 1.5)["auto_mask"] == 0.0
+    assert _moved(BASELINE_SETTINGS, "robust", 1, 0.5) is None
+    assert _moved(BASELINE_SETTINGS, "robust", -1, 0.5)["robust"] == 1.5
+
+
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output-dir", required=True)
@@ -150,103 +310,128 @@ def evaluate(
     wsclean_dir.mkdir()
     wsclean_stdout = work_dir / "wsclean.stdout.log"
     wsclean_stderr = work_dir / "wsclean.stderr.log"
-    wsclean_cmd = [
-        *sidecar_command(args.wsclean_image),
-        "-name",
-        str(wsclean_dir / "recon"),
-        "-temp-dir",
-        str(wsclean_dir),
-        "-size",
-        str(image_dim()),
-        str(image_dim()),
-        "-scale",
-        f"{scale_arcsec:.6g}asec",
-        "-niter",
-        str(DEFAULT_WSCLEAN_NITER),
-        "-mgain",
-        f"{DEFAULT_WSCLEAN_MGAIN:g}",
-        "-auto-threshold",
-        f"{DEFAULT_WSCLEAN_AUTO_THRESHOLD:.6f}",
-        "-weight",
-        "natural",
-        "-pol",
-        "I",
-        "-j",
-        "1",
-        "-no-update-model-required",
-        *([] if "sigma_res" in getattr(args, "metric", "") else ["-no-dirty"]),
-        # Avoids WSClean's unused CORRECTED_DATA probe; see the cost-model doc.
-        "-data-column",
-        "DATA",
-        # Timestamps make wsclean.stdout.log usable by `./ri profile --phases`.
-        *(["-log-time", str(ms_path)]
-          if os.environ.get("NS_WSCLEAN_LOG_TIME", "1") != "0" else []),
-    ]
-    # zygote wait4() supplies exact child wall time and peak RSS.
-    run_result = zygote_run(args.wsclean_image, args.platform, work_dir, wsclean_cmd, wsclean_stdout, wsclean_stderr)
-    peak_memory_bytes = run_result.peak_memory_bytes
-    image_binary_seconds = run_result.binary_seconds
-    if is_infrastructure_failure(run_result.returncode):
-        killed = " was killed by the OOM killer" if run_result.returncode == OOM_KILLED else " died"
-        raise WorkerDied(f"wsclean {ZYGOTE_COMMAND}{killed} on evaluation {eval_id} ({eval_dir})")
-    if run_result.returncode != 0:
-        return write_evaluation_record(eval_dir, {
-            "eval_id": eval_id,
-            "params": params,
-            "objective": FAILURE_OBJECTIVE,
-            "error": f"wsclean failed with exit {run_result.returncode}",
-            "paths": {"eval_dir": str(eval_dir), "measurement_set": str(ms_path)},
-            "wall_seconds": run_result.wall_seconds,
-            "peak_memory_bytes": peak_memory_bytes,
-            "timing": {
-                "simulate_seconds": simulate_seconds,
-                "image_container_seconds": run_result.wall_seconds,
-                "image_binary_seconds": image_binary_seconds,
-            },
-        })
-
     image_path = wsclean_dir / "recon-image.fits"
     dirty_path = wsclean_dir / "recon-dirty.fits"
     residual_dirty_path = wsclean_dir / "recon-residual.fits"
-    metrics_start = time.perf_counter()
-    try:
-        metrics = compute_image_metrics(
-            image_path,
-            params["source_flux_jy"],
-            run_result.wall_seconds,
-            peak_memory_bytes,
-            dirty_path=dirty_path if "sigma_res" in args.metric else None,
-            residual_dirty_path=residual_dirty_path if "sigma_res" in args.metric else None,
-            source_l_arcsec=params["source_l_arcsec"],
-            source_m_arcsec=params["source_m_arcsec"],
-            extra_sources=extra_sources(params),
-        )
-        objective = objective_from_metrics(metrics)
-        # Read now: retention later deletes most logs.
-        metrics.update(clean_convergence_from(wsclean_stdout))
-    except Exception as exc:
-        metrics_seconds = time.perf_counter() - metrics_start
-        return write_evaluation_record(eval_dir, {
+    want_sigma_res = "sigma_res" in getattr(args, "metric", "")
+    tune = tune_enabled()
+    timing = {"simulate_seconds": simulate_seconds, "image_container_seconds": 0.0,
+              "image_binary_seconds": 0.0}
+    # One entry per WSClean run. A tuned run writes `try-*` and is renamed to
+    # `recon-*` only if it is the best so far, so the paths below hold the winner.
+    best: dict[str, Any] = {}
+    first: dict[str, Any] = {}
+
+    def image_once(settings: dict[str, Any]) -> float | None:
+        name = "try" if tune else "recon"
+        stdout = work_dir / "wsclean.try.stdout.log" if tune else wsclean_stdout
+        stderr = work_dir / "wsclean.try.stderr.log" if tune else wsclean_stderr
+        cmd = [
+            *sidecar_command(args.wsclean_image),
+            "-name",
+            str(wsclean_dir / name),
+            "-temp-dir",
+            str(wsclean_dir),
+            "-size",
+            str(image_dim()),
+            str(image_dim()),
+            "-scale",
+            f"{scale_arcsec:.6g}asec",
+            "-niter",
+            str(DEFAULT_WSCLEAN_NITER),
+            *wsclean_settings_args(settings),
+            "-pol",
+            "I",
+            "-j",
+            "1",
+            "-no-update-model-required",
+            *([] if want_sigma_res else ["-no-dirty"]),
+            # Avoids WSClean's unused CORRECTED_DATA probe; see the cost-model doc.
+            "-data-column",
+            "DATA",
+            # Timestamps make wsclean.stdout.log usable by `./ri profile --phases`.
+            *(["-log-time", str(ms_path)]
+              if os.environ.get("NS_WSCLEAN_LOG_TIME", "1") != "0" else []),
+        ]
+        # zygote wait4() supplies exact child wall time and peak RSS.
+        run_result = zygote_run(args.wsclean_image, args.platform, work_dir, cmd, stdout, stderr)
+        timing["image_container_seconds"] += run_result.wall_seconds
+        timing["image_binary_seconds"] += run_result.binary_seconds
+        if is_infrastructure_failure(run_result.returncode):
+            killed = " was killed by the OOM killer" if run_result.returncode == OOM_KILLED else " died"
+            raise WorkerDied(f"wsclean {ZYGOTE_COMMAND}{killed} on evaluation {eval_id} ({eval_dir})")
+        attempt: dict[str, Any] = {"run_result": run_result, "cmd": cmd, "settings": settings}
+        first.setdefault("attempt", attempt)
+        if run_result.returncode != 0:
+            attempt["error"] = f"wsclean failed with exit {run_result.returncode}"
+            return None
+        metrics_start = time.perf_counter()
+        try:
+            metrics = compute_image_metrics(
+                wsclean_dir / f"{name}-image.fits",
+                params["source_flux_jy"],
+                run_result.wall_seconds,
+                run_result.peak_memory_bytes,
+                dirty_path=wsclean_dir / f"{name}-dirty.fits" if want_sigma_res else None,
+                residual_dirty_path=wsclean_dir / f"{name}-residual.fits" if want_sigma_res else None,
+                source_l_arcsec=params["source_l_arcsec"],
+                source_m_arcsec=params["source_m_arcsec"],
+                extra_sources=extra_sources(params),
+                model_path=wsclean_dir / f"{name}-model.fits",
+            )
+            objective = objective_from_metrics(metrics)
+            # Read now: retention later deletes most logs.
+            metrics.update(clean_convergence_from(stdout))
+        except Exception as exc:
+            attempt["error"] = f"metric computation failed: {exc}"
+            attempt["metric_failed"] = True
+            return None
+        finally:
+            timing["metrics_seconds"] = timing.get("metrics_seconds", 0.0) + time.perf_counter() - metrics_start
+        if not best or objective < best["objective"]:
+            best.update(attempt, metrics=metrics, objective=objective)
+            if tune:
+                for made in wsclean_dir.glob("try-*"):
+                    made.replace(wsclean_dir / made.name.replace("try-", "recon-", 1))
+                stdout.replace(wsclean_stdout)
+                stderr.replace(wsclean_stderr)
+        return objective
+
+    if tune:
+        objectives = [None if value is None else float(f"{value:.6g}")
+                      for _, value in tune_settings(image_once, tune_starts(), tune_budget())]
+        for leftover in (*wsclean_dir.glob("try-*"), *work_dir.glob("wsclean.try.*")):
+            leftover.unlink()
+    else:
+        image_once(BASELINE_SETTINGS)
+
+    if not best:
+        failed = first["attempt"]
+        run_result = failed["run_result"]
+        record = {
             "eval_id": eval_id,
             "params": params,
             "objective": FAILURE_OBJECTIVE,
-            "error": f"metric computation failed: {exc}",
-            "paths": {"eval_dir": str(eval_dir), "measurement_set": str(ms_path), "image": str(image_path)},
-            "timing": {
-                "simulate_seconds": simulate_seconds,
-                "image_container_seconds": run_result.wall_seconds,
-                "image_binary_seconds": image_binary_seconds,
-                "metrics_seconds": metrics_seconds,
-            },
-        })
-    metrics_seconds = time.perf_counter() - metrics_start
+            "error": failed["error"],
+            "paths": {"eval_dir": str(eval_dir), "measurement_set": str(ms_path)},
+            "timing": timing,
+        }
+        if failed.get("metric_failed"):
+            record["paths"]["image"] = str(image_path)
+        else:
+            record["wall_seconds"] = run_result.wall_seconds
+            record["peak_memory_bytes"] = run_result.peak_memory_bytes
+            timing.pop("metrics_seconds", None)
+        if tune:
+            record["tuning"] = {"objectives": objectives}
+        return write_evaluation_record(eval_dir, record)
 
     record = {
         "eval_id": eval_id,
         "params": params,
         "image_pixel_size_arcsec": scale_arcsec,
-        "metrics": metrics,
-        "objective": objective,
+        "metrics": best["metrics"],
+        "objective": best["objective"],
         "paths": {
             "eval_dir": str(eval_dir),
             "measurement_set": str(ms_path),
@@ -257,15 +442,14 @@ def evaluate(
         },
         "commands": {
             "simulate": sim_cmd,
-            "wsclean": wsclean_cmd,
+            "wsclean": best["cmd"],
         },
-        "timing": {
-            "simulate_seconds": simulate_seconds,
-            "image_container_seconds": run_result.wall_seconds,
-            "image_binary_seconds": image_binary_seconds,
-            "metrics_seconds": metrics_seconds,
-        },
+        "timing": timing,
     }
+    if tune:
+        # The winner, and what every run scored in order (null: it failed), so
+        # the budget can be judged from the records (docs/wsclean-tuning.md).
+        record["tuning"] = {"settings": best["settings"], "objectives": objectives}
     return write_evaluation_record(eval_dir, record)
 
 
@@ -368,6 +552,52 @@ def self_check_failure_record_persistence() -> None:
             assert loaded == [record]
             assert loaded[0]["objective"] == FAILURE_OBJECTIVE
             assert loaded[0]["timing"]["metrics_seconds"] >= 0.0
+
+        # Tuned: the record and the files on disk are the best run's, not the last.
+        def tuned_wsclean(
+            image: str,
+            platform: str,
+            workdir: Path,
+            argv: list[str],
+            stdout_path: Path,
+            stderr_path: Path,
+        ) -> argparse.Namespace:
+            seen_wsclean_argv.append(argv)
+            weight = argv[argv.index("-weight") + 1:][:2]
+            robust = float(weight[1]) if weight[0] == "briggs" else 2.0
+            Path(argv[argv.index("-name") + 1] + "-image.fits").write_text(str(robust))
+            stdout_path.write_text(str(robust))
+            stderr_path.write_text("")
+            return argparse.Namespace(
+                returncode=1 if "-multiscale" in argv else 0,
+                wall_seconds=2.0, peak_memory_bytes=4096, binary_seconds=1.5,
+            )
+
+        globals()["zygote_run"] = tuned_wsclean
+        globals()["compute_image_metrics"] = (
+            lambda image_path, *args, **kwargs: {"score": abs(float(image_path.read_text()) + 1.0)})
+        seen_wsclean_argv.clear()
+        os.environ["NS_WSCLEAN_TUNE"] = "1"
+        os.environ["NS_WSCLEAN_TUNE_BUDGET"] = "30"
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                args = argparse.Namespace(meqtrees_image="meqtrees", wsclean_image="wsclean", platform="linux/arm64")
+                params = {"source_flux_jy": 1.0, "source_l_arcsec": 0.0, "source_m_arcsec": 0.0, "source_count": 1}
+                record = evaluate(params, args, root / "eval-0004-deadbeef", 4,
+                                  lambda metrics: metrics["score"])
+                objectives = record["tuning"]["objectives"]
+                assert len(objectives) == len(seen_wsclean_argv) <= 30, objectives
+                assert None in objectives, "the stub fails every multiscale run"
+                assert record["objective"] == min(o for o in objectives if o is not None) == 0.0, record
+                assert record["tuning"]["settings"]["robust"] == -1.0, record["tuning"]
+                assert record["timing"]["image_binary_seconds"] == 1.5 * len(objectives)
+                eval_dir = root / "eval-0004-deadbeef"
+                assert (eval_dir / "wsclean" / "recon-image.fits").read_text() == "-1.0"
+                assert (eval_dir / "wsclean.stdout.log").read_text() == "-1.0"
+                assert not [*eval_dir.rglob("try-*"), *eval_dir.glob("wsclean.try.*")]
+        finally:
+            del os.environ["NS_WSCLEAN_TUNE"], os.environ["NS_WSCLEAN_TUNE_BUDGET"]
     finally:
         globals()["compute_image_metrics"] = original_compute_metrics
         globals()["zygote_run"] = original_zygote_run
@@ -400,6 +630,9 @@ def main() -> None:
     from pypolychord.settings import PolyChordSettings
 
     objective_from_metrics, likelihood_framing = resolve_metric(args.metric)
+    if tune_enabled() and "common_beam_rms_jy" not in args.metric:
+        print(f"WARNING: NS_WSCLEAN_TUNE is on with --metric {args.metric!r}: without common_beam_rms_jy "
+              "the tuning loop is rewarded for narrowing the restoring beam (docs/wsclean-tuning.md)", flush=True)
 
     # Objectives only: holding full records cost gigabytes per rank on resume.
     cache: dict[str, float] = {}
@@ -517,6 +750,8 @@ def main() -> None:
                 # `-scale` varies per evaluation; see each record's image_pixel_size_arcsec.
                 "super_resolution": DEFAULT_SUPER_RESOLUTION,
             },
+            **({"wsclean_tuning": {"budget": tune_budget(), "starts": tune_starts()}}
+               if tune_enabled() else {}),
             "parameter_space": load_parameter_space(),
             # Before the bulk, so a listing reads it out of the head rather
             # than stat-ing every evaluation directory.
@@ -563,6 +798,7 @@ if __name__ == "__main__":
         self_check_polychord_finish()
         self_check_chains_mirror()
         self_check_failure_record_persistence()
+        self_check_tuning()
         self_check_resume_adoption()
         self_check_abort_on_exception()
         self_check_worker_timeout()

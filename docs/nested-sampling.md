@@ -624,6 +624,7 @@ For each sample, the pipeline records:
 | `log_snr` | `log10(snr)` |
 | `off_source_rms_jy` | Off-source RMS in Jy/beam |
 | `total_rms_jy` | RMS of (reconstructed image − one-pixel truth) over all pixels |
+| `common_beam_rms_jy` | RMS of (model image − true sources), both at one fixed resolution; the metric to tune WSClean on ([wsclean-tuning.md](wsclean-tuning.md)) |
 | `peak_jy_per_beam` | Peak absolute flux in the reconstructed image |
 | `relative_l2_error` | Image residual versus the one-pixel point-source truth |
 | `peak_flux_abs_error_jy` | Absolute centre-pixel flux error |

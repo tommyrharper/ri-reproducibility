@@ -32,7 +32,7 @@ MASTER = STATE / "csd3.sock"  # the ssh master Connect opens
 MAX_BODY = 1 << 20
 NAME = re.compile(r"^[A-Za-z0-9][\w.-]*$")
 # ./ri search's flags this page sets, all of the form --flag=value
-FLAGS = {"nlive", "num-repeats", "max-ndead", "seed", "metric", "mpi-procs", "niter", "mgain", "retries",
+FLAGS = {"nlive", "num-repeats", "max-ndead", "seed", "metric", "mpi-procs", "niter", "mgain", "tune-budget", "retries",
          "stall-timeout", "omp-threads"}  # fmt: skip
 SLURM = {"account", "partition", "time", "qos", "nodes", "device"}
 VALUE = re.compile(r"^[\w.:+\-*/() ]{1,80}$")
@@ -219,6 +219,8 @@ def search_args(body: dict) -> list[str]:
         args.append(f"--{flag}={value}")
     if body.get("synchronous") is not None:
         args.append("--synchronous" if body["synchronous"] else "--no-synchronous")
+    if body.get("tune") is not None:
+        args.append("--tune" if body["tune"] else "--no-tune")
     for key, flag in (("enable", "--enable-param"), ("disable", "--disable-param")):
         for p in body.get(key) or []:
             if not NAME.match(p):

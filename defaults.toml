@@ -113,6 +113,16 @@ NS_KEEP_DETAIL_EVERY = 100
 # Costs imaging time: deconvolution was ~7% of an evaluation at 100.
 NS_WSCLEAN_NITER = 100000
 
+# 1 tunes WSClean at every evaluation: one simulation, then up to
+# NS_WSCLEAN_TUNE_BUDGET WSClean runs - the `[[wsclean_tune_start]]` list at
+# the end of this file, then a deterministic local search from the best of
+# them - and PolyChord is given the best score. 0 images once, as every
+# archived run did. Use it with NS_METRIC = "common_beam_rms_jy": under
+# total_rms_jy the loop only learns to narrow the restoring beam. See
+# docs/wsclean-tuning.md.
+NS_WSCLEAN_TUNE = 0
+NS_WSCLEAN_TUNE_BUDGET = 24
+
 # How many times a search that died with work already banked restarts itself
 # from PolyChord's checkpoint before giving up. 0 disables it. An attempt that
 # scored no evaluations is never retried, and one that ran longer than
@@ -340,6 +350,34 @@ max = 40.0e9
 name = "Q"
 min = 40.0e9
 max = 50.0e9
+
+# Where WSClean's tuning loop (NS_WSCLEAN_TUNE) starts, after the untuned
+# settings, which always run first. Each entry changes only the keys it names:
+# robust (Briggs; omit for natural), auto_threshold, mgain, gain, auto_mask
+# (0: none), multiscale. docs/wsclean-tuning.md has where these came from.
+[[wsclean_tune_start]]
+robust = 0.0
+auto_threshold = 0.5
+mgain = 0.6
+
+[[wsclean_tune_start]]
+robust = -0.5
+auto_threshold = 0.5
+auto_mask = 1.5
+
+[[wsclean_tune_start]]
+robust = 0.5
+multiscale = true
+
+[[wsclean_tune_start]]
+robust = 0.5
+auto_threshold = 0.5
+mgain = 0.6
+
+[[wsclean_tune_start]]
+robust = 0.5
+auto_threshold = 0.5
+auto_mask = 3.0
 
 # The controlled searches `./ri bench run <imager>` times, and the settings a
 # row in benchmarks.jsonl is grouped by. Pinned rather than inherited from the
