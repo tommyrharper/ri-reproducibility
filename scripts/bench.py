@@ -80,12 +80,7 @@ def git(*args: str, default: str = "") -> str:
 
 
 def machine_id() -> str:
-    """A stable id for this host, so a laptop's rows never pool with a server's.
-
-    Survives reboots, reinstalls of this repository and a rename, which a
-    hostname does not - the same machine must keep the same id for its history
-    to stay one history.
-    """
+    """Stable host id, unlike a hostname, so one machine keeps one history."""
     raw = ""
     for path in ("/etc/machine-id", "/var/lib/dbus/machine-id"):
         try:
@@ -167,13 +162,7 @@ def preset_settings(name: str, imager: str) -> dict[str, str]:
 
 
 def preset_for(run_env: dict[str, str], imager: str) -> str:
-    """Which preset this run was, judged by its run.env rather than by a flag.
-
-    So a search run by hand with the preset's settings counts as one, and the
-    preset needs no plumbing through the shell scripts to say what it was.
-    Matched against the whole run.env, not the grouping keys, so a preset can
-    pin the seed - which is what makes its repeats measure the same work.
-    """
+    """Match the whole run.env (not just grouping keys), so a preset can pin the seed."""
     for name, per_imager in presets().items():
         want = per_imager.get(imager) or {}
         if want and all(str(value) == run_env.get(key)
@@ -246,12 +235,7 @@ def trt_mean_batch(run_dir: Path) -> float | None:
 
 
 def row_for(run_dir: Path) -> dict[str, Any] | None:
-    """One ledger row for a finished run, or None with a reason on stderr.
-
-    Every reason is a normal thing for a run to be, so recording is best
-    effort: the run has already finished, and no measurement is worth failing
-    it after the fact.
-    """
+    """One ledger row, or None with a reason; best effort, never fails the run."""
     def skip(why: str) -> None:
         print(f"benchmark: not recording {run_dir.name}: {why}", file=sys.stderr)
 
@@ -260,8 +244,7 @@ def row_for(run_dir: Path) -> dict[str, Any] | None:
     if NESTED_SAMPLING_DIR not in run_dir.parents:
         return skip(f"outside {NESTED_SAMPLING_DIR.relative_to(REPO_ROOT)}")
     if (run_dir / "restarts.log").exists():
-        # Its wall clock covers one segment of the run and its evaluation count
-        # covers all of them, so the throughput it implies is fiction.
+        # Wall clock covers one segment but evals cover all: bogus throughput.
         return skip("it restarted or was resumed")
     try:
         summary = (read_summary_skeleton(run_dir / "summary.json")
@@ -292,8 +275,7 @@ def row_for(run_dir: Path) -> dict[str, Any] | None:
     return {
         "at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "commit": git("rev-parse", "--short=7", "HEAD") or "unknown",
-        # The ledger's own line makes the tree dirty the moment it is written,
-        # so it does not count as a change to what was measured.
+        # The ledger itself does not count as dirty.
         "dirty": any(not line.endswith(LEDGER.name)
                      for line in git("status", "--porcelain").splitlines()),
         "machine": machine_id(),
@@ -331,8 +313,7 @@ def do_record(args: argparse.Namespace) -> int:
     row = row_for(resolve_run(args.run))
     if row is None:
         return 0
-    # One short line, opened for append: concurrent runs finishing together
-    # interleave whole lines rather than tearing one.
+    # One short appended line, so concurrent writers do not tear rows.
     with LEDGER.open("a") as handle:
         handle.write(json.dumps(row) + "\n")
     print(f"benchmark: {row['commit']}{'+' if row['dirty'] else ''} "
@@ -345,11 +326,7 @@ def do_record(args: argparse.Namespace) -> int:
 
 
 def arm_for(attempt: int, arms: list[str]) -> str:
-    """Which arm run `attempt` uses; attempt 0 is the unrecorded warm-up.
-
-    The warm-up repeats the first arm rather than consuming one, so `--repeat N`
-    is N recorded runs *per arm* and the arms stay balanced.
-    """
+    """Attempt 0 is the unrecorded warm-up on the first arm, keeping arms balanced."""
     return arms[max(0, attempt - 1) % len(arms)]
 
 
@@ -374,9 +351,7 @@ def do_run(args: argparse.Namespace) -> int:
         env["NS_MPI_PROCS"] = str(args.mpi_procs)
     if args.omp_threads is not None:
         env["R2D2_OMP_THREADS"] = str(args.omp_threads)
-    # An A/B arm has to meet the same host the other one did, and this host
-    # drifts by more than most effects are worth, so the two settings alternate
-    # run by run rather than running as two blocks.
+    # Alternate arms run by run: host drift exceeds most effects.
     setting, arms = (args.interleave[0], args.interleave[1:]) if args.interleave else (None, [None])
     command = ["./ri", "search", args.imager]
     # One unrecorded search first, to leave the host in the state every
@@ -450,7 +425,7 @@ def load_rows() -> list[dict[str, Any]]:
             try:
                 rows.append(json.loads(line))
             except ValueError:
-                # A row half written by a killed run costs that row, not the file.
+                # A torn row costs that row, not the file.
                 print(f"benchmark: skipping unreadable line in {LEDGER.name}",
                       file=sys.stderr)
     # Hand-logged stage timings ("kind": "stage", rounds 201-203) are not runs,
@@ -461,11 +436,7 @@ def load_rows() -> list[dict[str, Any]]:
 
 
 def commit_order() -> dict[str, int]:
-    """Commit -> commit time, so re-measuring an old commit still sorts by age.
-
-    Keyed on seven characters at both ends: a row records `--short=7`, but %h
-    is as long as this repository needs a hash to be unambiguous.
-    """
+    """Commit -> commit time. Keyed on 7 chars: rows use --short=7, %h may be longer."""
     order = {}
     for line in git("log", "--format=%h %ct", "--all").splitlines():
         short, _, when = line.partition(" ")
@@ -491,8 +462,7 @@ def stat(values: list[float]) -> tuple[float, float | None]:
 
 
 def number(value: float, digits: int = 4) -> str:
-    # Plain digits past four of them: %g would turn R2D2's 14190 ms into
-    # 1.419e+04, which no column of a table should have to hold.
+    # Avoid %g's exponent form for large values (14190 -> 1.419e+04).
     return f"{value:.0f}" if abs(value) >= 10 ** digits else f"{value:.{digits}g}"
 
 
@@ -504,11 +474,7 @@ def cell(values: list[float]) -> str:
 
 
 def delta(new: list[float], old: list[float]) -> str:
-    """Percentage change against the previous commit, starred when it is real.
-
-    Starred means the two medians are more than two combined standard errors
-    apart - one repeat each can never earn a star, which is the point.
-    """
+    """Percent change, starred when medians differ by >2 combined standard errors."""
     if not new or not old:
         return ""
     new_mean, new_error = stat(new)
@@ -575,16 +541,14 @@ def print_group(key: tuple[str, str, str, str], rows: list[dict[str, Any]],
     for row in rows:
         label = row["commit"] + ("+" if row.get("dirty") else "")
         by_commit.setdefault(label, []).append(row)
-    # Newest first, by commit time where this checkout knows it - a row
-    # measured on a commit that is gone falls back to when it was measured.
+    # Newest first; unknown commits fall back to measurement time.
     labels = sorted(by_commit,
                     key=lambda label: (order.get(label.rstrip("+")[:7], 0),
                                        max(r["at"] for r in by_commit[label])),
                     reverse=True)[:columns]
 
     def line(label: str, cells: list[str]) -> None:
-        # Joined with a space rather than padded to the full width, so a cell
-        # that fills its column is still separated from the next one.
+        # Space-joined so a full-width cell stays separated.
         print((f"{label:<{LABEL_WIDTH}}"
                + " ".join(f"{text:<{COLUMN_WIDTH - 1}}" for text in cells)).rstrip())
 
@@ -594,8 +558,7 @@ def print_group(key: tuple[str, str, str, str], rows: list[dict[str, Any]],
     line("", [f"n={len(by_commit[label])}" for label in labels])
 
     def row_for_path(label: str, path: tuple[str, ...]) -> None:
-        # A field no row in this group carries - busy wall and idle fraction
-        # predate most of the ledger - is left out rather than printed blank.
+        # Skip fields no row has (older rows lack busy wall and idle fraction).
         cells = [cell(series(by_commit[c], path)) for c in labels]
         if any(cells):
             line(label, cells)
@@ -645,8 +608,7 @@ def do_table(_args: argparse.Namespace | None = None) -> int:
     order = commit_order()
     print(f"{LEDGER.name}: {plural(len(rows), 'row')}, "
           f"{plural(len(grouped), 'group')}\n")
-    # Presets first, then the widest history: the controlled measurement is
-    # what a regression is judged on, and ad-hoc searches pile up behind it.
+    # Presets first: regressions are judged on controlled runs.
     for key in sorted(grouped, key=lambda k: (k[1] == "custom", -len(grouped[k]))):
         print_group(key, grouped[key], columns, order)
     return 0
@@ -675,21 +637,17 @@ def self_check() -> None:
     median, error = stat([10.0, 12.0])
     assert median == 11.0 and abs(error - 0.657) < 1e-3, (median, error)
     assert stat([10.0]) == (10.0, None)
-    # The error bar shrinks as repeats accumulate; that is the whole point.
     four = stat([10.0, 11.0, 11.0, 12.0])[1]
     assert four is not None and four < error, (four, error)
     assert stat([100.0, 100.0, 100.0, 1000.0])[0] == 100.0
     # A cell that exactly fills its column must not run into the next one.
     assert len(cell([0.4656, 0.4600])) < COLUMN_WIDTH, cell([0.4656, 0.4600])
 
-    # The warm-up repeats arm A, then the recorded runs alternate: two repeats
-    # of two arms is A A B A B, so each arm is measured --repeat times.
     assert [arm_for(n, ["A", "B"]) for n in range(5)] == ["A", "A", "B", "A", "B"]
     assert [arm_for(n, [None]) for n in range(3)] == [None, None, None]
 
     assert delta([12.0], [10.0]) == "+20.0%", delta([12.0], [10.0])
     assert delta([10.0], []) == "", "a missing side has no delta"
-    # One repeat each cannot be significant; many tight ones can.
     assert not delta([12.0], [10.0]).endswith("*")
     assert delta([12.0, 12.1], [10.0, 10.1]).endswith("*")
     assert not delta([10.0, 1000.0], [1.0, 100.0]).endswith("*")
@@ -723,8 +681,7 @@ def self_check() -> None:
         assert production["NS_MAX_NDEAD"] == "-1", production
         assert production["NS_SYNCHRONOUS"] == "0", production
         assert preset_for(production, imager) == "production", production
-    # A preset only claims a run that matches every key it pins, but a run may
-    # carry keys the preset says nothing about - NS_MPI_PROCS is host-derived.
+    # Extra unpinned keys (NS_MPI_PROCS is host-derived) must not break a match.
     assert preset_for({**preset_settings("default", "wsclean"),
                        "NS_MPI_PROCS": "3"}, "wsclean") == "default"
     assert preset_for({}, "wsclean") == "custom"
@@ -758,8 +715,6 @@ def self_check() -> None:
             os.killpg(timeout.pid, signal.SIGKILL)
             timeout.wait()
 
-    # An interleaved setting the ledger does not group by would file both arms
-    # in one cell, so the probe would read as noise rather than as a comparison.
     guard = argparse.ArgumentParser()
     for probe, expected in ((["NS_WSCLEAN_MGAIN", "0.8", "0.9"], True),
                             (["NS_SEED", "1", "2"], False)):
@@ -835,19 +790,14 @@ def self_check() -> None:
 
 
 def validate_run(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
-    """Reject a probe that would silently measure nothing, or oversubscribe.
-
-    Arms only mean anything if the ledger groups them apart, which it does by
-    WORKLOAD_KEYS - so an interleaved setting outside that set would file both
-    arms in one cell and read as noise.
-    """
+    """Reject oversubscription and interleaved settings outside WORKLOAD_KEYS,
+    which would file both arms in one cell."""
     if args.repeat < 1:
         parser.error("--repeat must be at least 1")
     if args.timeout is not None and args.timeout <= 0:
         parser.error("--timeout must be greater than 0")
     if args.interleave and args.interleave[0] not in WORKLOAD_KEYS:
-        # The image ids are derived from what is built, not set, so they are
-        # in the group key but not offered as something to interleave.
+        # Image ids are derived from the build, not settable.
         settable = [key for key in WORKLOAD_KEYS if not key.endswith("_IMAGE_ID")]
         parser.error(f"--interleave {args.interleave[0]} is not one of the "
                      f"settings the ledger groups by: {', '.join(settable)}")
@@ -906,8 +856,7 @@ if __name__ == "__main__":
     try:
         sys.exit(main())
     except BrokenPipeError:
-        # `./ri bench | head` is normal report consumption, not a failure.
-        # Python flushes stdout on the way out and would raise this again, so
-        # the real file descriptor goes to /dev/null first.
+        # `./ri bench | head` is normal; point stdout at /dev/null so the exit
+        # flush does not raise again.
         os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
         sys.exit(0)

@@ -61,10 +61,8 @@ for rel in sys.argv[1:]:
 
     vmin, vmax = ZScaleInterval().get_limits(data)
     if vmin == vmax:
-        # ZScaleInterval degenerates to (0, 0) on sparse images (e.g. a
-        # CLEAN component model that's mostly zeros) - fall back to the
-        # actual data range rather than feeding AsinhStretch a zero-width
-        # interval (which divides by zero and renders every pixel NaN).
+        # ZScale degenerates on sparse images (e.g. a CLEAN model); a zero-width
+        # interval makes AsinhStretch render all NaN, so use the data range.
         vmin, vmax = float(np.nanmin(data)), float(np.nanmax(data))
         if vmin == vmax:
             vmin, vmax = vmin - 1, vmax + 1

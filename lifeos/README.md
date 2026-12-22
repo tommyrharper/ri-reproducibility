@@ -1,0 +1,25 @@
+# The LifeOS page
+
+`./ri` as a web page on the owner's LifeOS hub: the runs under
+`results/nested-sampling/`, the parameter space in `defaults.toml`, new
+searches, and the same on CSD3. Like `tui/`, it holds no behaviour of its own:
+every number comes from `./ri runs --json` and `./ri health`.
+
+It is a compose stack LifeOS adopts (`lifeos.toml`), not a sandboxed module,
+because it needs the host:
+
+- `pid: host`, the host's Docker socket and this checkout at its host path, so
+  `./ri` inside sees live ranks and hands Docker paths it understands.
+- A search runs in a container of its own (`ri-search-<run>`, labelled
+  `ri.lifeos`), started from this image with the same mounts, so it outlives a
+  redeploy of the page. Stop sends it SIGTERM; `launch.sh` passes that to
+  `./ri`'s process group, whose traps remove the sidecars.
+- CSD3 goes over ssh with `~/.ssh` (read-only): through a master the owner has
+  open (`ssh csd3` on this server), or one Connect opens with their password and
+  TOTP code, which lasts until the container restarts. Remote commands run in
+  the checkout on RDS (settable on the page), with timeouts, since RDS and Slurm
+  can hang a call for good.
+
+Deploy: merge to `main`, pull `~/ri-reproducibility`, then
+`docker compose -f lifeos/docker-compose.yaml up -d --build` once and
+`lifeos deploy ~/ri-reproducibility/lifeos`. Check: `python3 lifeos/test_server.py`.

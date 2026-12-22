@@ -39,19 +39,16 @@ type Run struct {
 	StartedLabel string            `json:"started_label"`
 	Settings     map[string]string `json:"settings"`
 	Space        []Param           `json:"parameter_space"`
-	// SpaceFromDefaults marks a Space that is defaults.toml standing in for a
-	// run that died before recording its own. defaults.toml is edited between
-	// runs, so this box is the repository's now, not necessarily the run's.
+	// SpaceFromDefaults marks a Space borrowed from defaults.toml for a run that
+	// recorded none; it may not be the box the run actually used.
 	SpaceFromDefaults bool `json:"parameter_space_from_defaults"`
-	// Preliminary marks a run scanned off disk rather than listed by ./ri: its
-	// name and age are real, and every other field is simply not known yet.
-	// Never set from JSON - the listing is the thing that settles a run.
+	// Preliminary marks a run scanned off disk, not yet listed by ./ri: only
+	// name and age are known.
 	Preliminary bool `json:"-"`
 }
 
-// Param is one searched dimension of a run's parameter-space.json. A
-// band_start dimension has its resolved bounds, so min/max cover every kind,
-// but a hand-made run directory may have neither.
+// Param is one searched dimension of a run's parameter-space.json. Min/Max may
+// be absent in a hand-made run directory.
 type Param struct {
 	Name string   `json:"name"`
 	Min  *float64 `json:"min"`
@@ -66,8 +63,8 @@ func (r Run) objective() string {
 	return "-"
 }
 
-// age is the "(2h ago)" tail of the started label, as 2h: the run name already
-// carries the start timestamp, and the column header already says age.
+// age is the "(2h ago)" tail of the started label, as 2h; the name already
+// carries the timestamp.
 func (r Run) age() string {
 	label := r.StartedLabel
 	if open := strings.LastIndex(label, "("); open >= 0 {
@@ -79,8 +76,8 @@ func (r Run) age() string {
 	return strings.TrimSuffix(label, " ago")
 }
 
-// ranges renders the searched box. Abbreviated it is a table cell; in full it
-// is the detail line under the table, which is where the initials are decoded.
+// ranges renders the searched box: abbreviated for a table cell, in full for
+// the detail line.
 func (r Run) ranges(abbreviated bool) string {
 	var parts []string
 	for _, p := range r.Space {
@@ -99,8 +96,7 @@ func (r Run) ranges(abbreviated bool) string {
 	}
 	if abbreviated {
 		if r.SpaceFromDefaults {
-			// A trailing ? rather than a longer note: the cell is already the
-			// widest column, and the detail line below spells it out.
+			// Just "?": the cell is the widest column; the detail line explains.
 			return strings.Join(parts, " ") + " ?"
 		}
 		return strings.Join(parts, " ")
@@ -135,12 +131,11 @@ func round(v float64) string {
 	return strconv.FormatFloat(v, 'g', 3, 64)
 }
 
-// deletable reports why a run cannot be removed: pulling the directory out
-// from under live ranks is what ns_refuse_live_run exists to prevent.
+// deletable reports why a run cannot be removed, so live ranks never lose
+// their directory.
 func (r Run) deletable() error {
 	if r.Preliminary {
-		// A scanned row does not know whether the run is live, and "not known
-		// to be running" must never be read as "safe to delete".
+		// A scanned row may be live; unknown is not safe.
 		return fmt.Errorf("%s is still loading - wait for the table to fill in", r.Name)
 	}
 	if r.Status == "running" || r.Status == "starting" || r.Status == "queued" {
@@ -156,10 +151,8 @@ var runArtifacts = []string{"run.env", "run.log", "summary.json", "evaluations",
 // runStamp matches the UTC timestamp a run's name ends with.
 var runStamp = regexp.MustCompile(`(\d{8}T\d{6}Z)$`)
 
-// scanRuns is what can be known about the runs from a readdir and a handful of
-// stats. ./ri runs --json is authoritative and replaces every row it returns,
-// but it counts every evaluation and reads every run's settings first, so the
-// table would otherwise sit empty for as long as that takes.
+// scanRuns lists runs from a cheap readdir so the table fills at once; the
+// slower ./ri runs --json replaces these rows when it lands.
 func (r ri) scanRuns() []Run {
 	parent := filepath.Join(r.root, "results", "nested-sampling")
 	entries, err := os.ReadDir(parent)
@@ -190,8 +183,7 @@ func (r ri) scanRuns() []Run {
 			started: started,
 		})
 	}
-	// The same order the listing comes back in, so no row moves under the
-	// cursor when it lands.
+	// Match the listing's order so rows don't move when it lands.
 	sort.Slice(found, func(i, j int) bool {
 		if !found[i].started.Equal(found[j].started) {
 			return found[i].started.After(found[j].started)
@@ -214,8 +206,7 @@ func isRunDir(dir string) bool {
 	return false
 }
 
-// startedAt reads the run's start from its name, as the listing does, and falls
-// back to the directory's mtime for a hand-made one that has no stamp.
+// startedAt reads the start from the run's name, else the directory's mtime.
 func startedAt(entry os.DirEntry, dir string) time.Time {
 	if match := runStamp.FindStringSubmatch(entry.Name()); match != nil {
 		if at, err := time.ParseInLocation("20060102T150405Z", match[1], time.UTC); err == nil {
@@ -228,9 +219,8 @@ func startedAt(entry os.DirEntry, dir string) time.Time {
 	return time.Time{}
 }
 
-// ago is the tail of the listing's started label, with the same thresholds as
-// format_started in scripts/nested-sampling-runs.py, so a scanned row's age
-// reads the same as the one that replaces it.
+// ago mirrors format_started in scripts/nested-sampling-runs.py, so a scanned
+// row's age matches the row that replaces it.
 func ago(started, now time.Time) string {
 	age := now.Sub(started)
 	if age < 0 {
@@ -248,8 +238,7 @@ func ago(started, now time.Time) string {
 	}
 }
 
-// deleteRun removes a run and everything scored under it, which is why it
-// refuses anything but a directory ./ri runs itself would list.
+// deleteRun removes a run directory, refusing anything ./ri runs would not list.
 func (r ri) deleteRun(run Run) error {
 	if err := run.deletable(); err != nil {
 		return err
@@ -267,9 +256,8 @@ func (r ri) deleteRun(run Run) error {
 }
 
 func parseRuns(out []byte) ([]Run, error) {
-	// Not `return runs, json.Unmarshal(out, &runs)`: the spec orders the call
-	// against the other operands only for calls, so `runs` may be read before
-	// Unmarshal fills it.
+	// Not `return runs, json.Unmarshal(...)`: Go may read `runs` before the
+	// call fills it.
 	var runs []Run
 	err := json.Unmarshal(out, &runs)
 	return runs, err

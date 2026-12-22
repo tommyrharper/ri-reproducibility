@@ -37,8 +37,7 @@ def redirect_fds(out_path: Path, err_path: Path):
             os.close(saved_err)
 
 
-# Forked workers inherit warm-up pages but reset ru_maxrss, so retain the
-# parent's high-water mark or memory reports omit import cost.
+# Forked children reset ru_maxrss; keep the parent's so reports include warm-up.
 _PEAK_FLOOR = 0
 
 
@@ -158,9 +157,8 @@ def patch_checkpoint_loading() -> None:
     import utils.util_model as util_model
 
     def load_state_dict_from_state_dict(net, state_dict):
-        # Keyed by identity because a state dict is not hashable. The entry
-        # holds the source dict as well as the normalised one, so the id
-        # cannot be recycled onto a different dict and answer for it.
+        # Keyed by id (dicts are unhashable); the entry pins the source dict so
+        # the id cannot be recycled.
         key = id(state_dict)
         cached = _NORMALIZED_CHECKPOINT_CACHE.get(key)
         if cached is None:
@@ -1235,17 +1233,14 @@ def warm_imports() -> None:
     os.chdir(R2D2_HOME)
     sys.path.insert(0, str(IMAGER.parent))
     install_lazy_utils()
-    # Reuse imager.py's import block; suppress import-time output from the
-    # JSON reply stream.
+    # Reuse imager.py's imports; keep their output off the JSON reply stream.
     with redirect_fds(Path(os.devnull), Path(os.devnull)):
         try:
             run_imager("__warmup__")
             started = warm_phase("imager", started)
             import torch
 
-            # On the pinned CPU build this selects a faster MKLDNN convolution
-            # path: 59.7-60.3ms versus 65.0-70.6ms for the 128x128 U-Net,
-            # with bit-identical output across three fresh probes.
+            # Selects a faster MKLDNN conv path (~60ms vs ~68ms per U-Net), bit-identical.
             torch.backends.mkldnn.deterministic = True
             interop_threads = int(os.environ.get("R2D2_INTEROP_THREADS", "0"))
             if interop_threads:
@@ -1401,9 +1396,7 @@ def patch_nufft_plans() -> None:
                     nufft_type,
                     shape,
                     1,
-                    # pytorch_finufft's defaults for both transform types, plus the
-                    # two the operator passes itself. isign is -1 for type 1 too:
-                    # pytorch_finufft overrides FINUFFT's +1 there.
+                    # Match pytorch_finufft, which forces isign=-1 for type 1 too.
                     eps=1e-6,
                     isign=-1,
                     dtype=dtype,
@@ -1413,8 +1406,7 @@ def patch_nufft_plans() -> None:
                     spread_sort=nufft_sort(),
                 )
                 _NUFFT_PLAN_CACHE[cache_key] = made
-            # Workers process one request at a time, so one shared plan can be
-            # retargeted for each new operator without concurrent users.
+            # Safe to share: a worker serves one request at a time.
             made.setpts(points[0], points[1])
             plans[nufft_type] = made
         return plans[nufft_type]
@@ -1605,8 +1597,7 @@ def serve_pool(fifo_dir: str) -> None:
         except Exception:
             traceback.print_exc()
             status = 1
-        # _exit, not sys.exit: this child inherited the parent's atexit hooks and
-        # stdio buffers and must run neither.
+        # Skip inherited atexit hooks and stdio buffers.
         os._exit(status)
 
     server = start_trt_server(bases) if trt_shared() and _TRT_PLANS else None
@@ -1818,17 +1809,14 @@ def self_check_serve_pool() -> None:
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         (root / "imager.py").write_text("from utils import vprint\n" + _GUARDED_EXIT_IMAGER)
-        # Stands in for `import torch`: one line per interpreter that imports it.
+        # One line per warm-up; the 64MB shows in replies only via _PEAK_FLOOR.
         marker = root / "imports.log"
-        # The 64MB is dropped again before the fork, so it only shows up in a
-        # reply if the warm-up's high-water mark crossed the fork with it.
         package = root / "utils"
         package.mkdir()
         for submodule in _UTILS_SUBMODULES:
             (package / f"{submodule}.py").write_text("")
         (package / "misc.py").write_text(
-            # The sleep is what makes the pre-opened FIFO ends observable: a
-            # rank must be able to attach while this is still running.
+            # Lets the test attach a rank mid-warm-up.
             "import time\n"
             "time.sleep(0.5)\n"
             f"open({str(marker)!r}, 'a').write('x\\n')\n"
@@ -1859,8 +1847,6 @@ def self_check_serve_pool() -> None:
                     assert time.monotonic() < deadline, f"rank {rank} never got a worker"
                     time.sleep(0.01)
             os.set_blocking(write_fd, True)
-            # What the pre-opened ends buy: rank 0 attaches - both FIFOs, not
-            # just the request one - while the warm-up is still running.
             if rank == 0:
                 assert not marker.exists(), "rank 0's request pipe waited for the warm-up"
             with os.fdopen(write_fd, "w") as requests, open(f"{base}.out") as replies:
@@ -1932,19 +1918,13 @@ def self_check_nufft_plan_reuse() -> None:
 
     patch_nufft_plans()
     patched = operator()
-    # The forward transform interpolates off the grid, one output per sampling
-    # point, and is bitwise reproducible. The adjoint spreads onto the grid,
-    # where FINUFFT's own thread partitioning makes the summation order - and so
-    # the last bit or two - vary between two identical calls once the points are
-    # this sparse: 4e-16 relative over ten calls of upstream against itself at
-    # 200 points on 16x16, and exactly zero at the 5616-points-on-128x128 the
-    # PoC actually runs. Hence the tolerance on this one and not the other.
+    # Forward is bitwise reproducible; the adjoint's threaded spreading varies in
+    # the last bit (4e-16) at this sparsity, hence its tolerance.
     assert torch.equal(patched.forward_op(image), visibilities), "the cached plan changed the forward transform"
     assert torch.allclose(patched.adjoint_op(visibilities), adjoint, rtol=1e-12, atol=0.0), (
         "the cached plan changed the adjoint transform"
     )
-    # A batch of more than one is not what the cached plan was built for, so it
-    # has to come back from upstream rather than silently image the first row.
+    # Batches must fall back to upstream, not silently image the first row.
     batch = torch.cat((visibilities, -visibilities), dim=0)
     assert torch.allclose(patched.adjoint_op(batch), upstream.adjoint_op(batch), rtol=1e-12, atol=0.0)
 
@@ -2090,8 +2070,7 @@ def self_check_lazy_utils() -> None:
             import utils
 
             assert utils.vprint == "from misc", utils.vprint
-            # `misc` comes before `noise`, so asking for a name it defines must
-            # not have pulled the expensive tail of the list in behind it.
+            # Finding a name in `misc` must not import later submodules.
             assert "utils.noise" not in sys.modules, "the lazy shim imported past the name it found"
             assert utils.compute_tau == "from noise", utils.compute_tau
             assert "utils.noise" in sys.modules
@@ -2139,8 +2118,6 @@ def self_check_checkpoint_cache() -> None:
         module.load_state_dict_from_state_dict(Net(), state_dict)
         module.load_state_dict_from_state_dict(Net(), state_dict)
         assert len(_NORMALIZED_CHECKPOINT_CACHE) == 1
-        # The entry pins its source dict, so the id it is keyed by stays that
-        # dict's for as long as the cache holds the answer.
         assert _NORMALIZED_CHECKPOINT_CACHE[id(state_dict)][0] is state_dict
     finally:
         load_checkpoint_series = series

@@ -64,11 +64,8 @@ def read_parameter_space(run_dir: Path) -> list[dict[str, object]]:
     return space if isinstance(space, list) else []
 
 
-# A listing wants two small fields out of summary.json, but the file is mostly
-# its `evaluations` array - tens of megabytes after a long run, and parsing all
-# of it is what made the run table slow to appear. Both writers put these
-# fields above `evaluations`, so read the head instead; SUMMARY_HEAD is far
-# wider than the ~1.7 kB they have ever needed.
+# summary.json is mostly its `evaluations` array (tens of MB), but writers put
+# these fields above it, so read only the head. ~1.7 kB has always sufficed.
 SUMMARY_HEAD = 1 << 16
 SUMMARY_FIELDS = ("metric", "parameter_space")
 
@@ -76,20 +73,15 @@ _DECODER = json.JSONDecoder()
 
 
 def read_summary(run_dir: Path) -> dict[str, object]:
-    """The finished run's own record of what it searched and scored. Runs from
-    before run.env and parameter-space.json existed, and merged runs which
-    write neither, still carry both here.
+    """SUMMARY_FIELDS from summary.json, the only record for legacy and merged runs.
 
-    Only SUMMARY_FIELDS are promised. A summary that does not lead with them
-    is parsed whole, so a writer that reorders its keys goes back to being slow
-    rather than starts being wrong."""
+    Falls back to a full parse if the head lacks them: slow, never wrong."""
     try:
         with open(run_dir / "summary.json", encoding="utf-8", errors="replace") as f:
             head = f.read(SUMMARY_HEAD)
     except OSError:
         return {}
-    # Past the start of `evaluations` a field of the same name belongs to one
-    # evaluation, not to the run, so the head stops there.
+    # Same-named fields inside `evaluations` belong to one evaluation.
     if (bulk := head.find('"evaluations"')) > 0:
         head = head[:bulk]
     found: dict[str, object] = {}
@@ -114,10 +106,7 @@ def read_summary(run_dir: Path) -> dict[str, object]:
 def default_parameter_space() -> list[dict[str, object]]:
     """defaults.toml's box, for a run that died before recording its own.
 
-    This is the repository's box now, not a record of the run's, so callers
-    have to say so - defaults.toml is edited between runs. It is still the
-    best answer available: nothing else on disk names the box, and the run
-    was launched from this same file."""
+    It may have changed since the run, so callers must flag it as borrowed."""
     try:
         sys.path.insert(0, str(Path(__file__).resolve().parent / "lib" / "nested_sampling"))
         from common import load_parameter_space
@@ -190,6 +179,41 @@ def count_evaluations(run_dir: Path) -> int:
     return len(names)
 
 
+# A finished run's count never changes, and taking it is a stat per evaluation: kept by run name,
+# trusted while summary.json is unchanged (pruning rewrites it).
+def counts_file() -> Path:
+    return NESTED_SAMPLING_DIR / ".evaluation-counts.json"
+
+
+def load_counts() -> dict:
+    try:
+        counts = json.loads(counts_file().read_text())
+    except (OSError, ValueError):
+        return {}
+    return counts if isinstance(counts, dict) else {}
+
+
+def save_counts(counts: dict) -> None:
+    tmp = counts_file().with_name(f".evaluation-counts.{os.getpid()}.tmp")
+    try:
+        tmp.write_text(json.dumps(counts))
+        os.replace(tmp, counts_file())
+    except OSError:  # a read-only checkout still lists, just slower
+        tmp.unlink(missing_ok=True)
+
+
+def finished_count(run_dir: Path, kept: dict, counts: dict) -> int:
+    try:
+        stat = (run_dir / "summary.json").stat()
+    except OSError:
+        return count_evaluations(run_dir)
+    key = [stat.st_mtime_ns, stat.st_size]
+    old = kept.get(run_dir.name)
+    count = old[2] if isinstance(old, list) and len(old) == 3 and old[:2] == key else count_evaluations(run_dir)
+    counts[run_dir.name] = [*key, count]
+    return count
+
+
 # Written by slurm.sh at submission, before the job starts: a queued run has only this.
 SUBMITTED_SETTINGS = ".job-settings.env"
 RUN_ARTIFACTS = ("run.env", "run.log", "summary.json", "evaluations", "chains", SUBMITTED_SETTINGS)
@@ -248,26 +272,23 @@ def format_started(started: float, now: float | None = None) -> str:
     return f"{label} {time.strftime('%H:%M', time.localtime(started))} ({ago})"
 
 
-def describe(run_dir: Path, running: set[str]) -> dict[str, object]:
+def describe(run_dir: Path, running: set[str], kept: dict, counts: dict) -> dict[str, object]:
     run_env = read_run_env(run_dir)
     space = read_parameter_space(run_dir)
     if not run_env.get("NS_METRIC") or not space:
-        # Only read the summary when the cheap sources came up short: a
-        # finished run's summary.json can be tens of megabytes.
+        # summary.json can be tens of MB, so read it only as a fallback.
         summary = read_summary(run_dir)
         if not run_env.get("NS_METRIC") and isinstance(summary.get("metric"), str):
             run_env = {**run_env, "NS_METRIC": summary["metric"]}
         if not space and isinstance(summary.get("parameter_space"), list):
             space = summary["parameter_space"]
-    # A run that died warming its sidecars never wrote a box and never reached
-    # a summary. defaults.toml is what it was launched from, so show that and
-    # flag it rather than leave the column blank.
+    # A run that died early recorded no box; show defaults.toml, flagged.
     from_defaults = not space
     if from_defaults:
         space = default_parameter_space()
     algorithm = run_env.get("NS_ALGORITHM") or run_dir.name.split("-", 1)[0]
-    evaluations = count_evaluations(run_dir)
     complete = summary_is_complete(run_dir)
+    evaluations = finished_count(run_dir, kept, counts) if complete else count_evaluations(run_dir)
     resumable = any((run_dir / "chains").glob("*.resume"))
     submitted_only = not any((run_dir / a).exists() for a in RUN_ARTIFACTS if a != SUBMITTED_SETTINGS)
     if complete:
@@ -289,8 +310,7 @@ def describe(run_dir: Path, running: set[str]) -> dict[str, object]:
         "evaluations": evaluations,
         "settings": run_env,
         "parameter_space": space,
-        # False unless the box above is defaults.toml standing in for a record
-        # the run never wrote; the absent-field default is the honest one.
+        # True only when defaults.toml stands in for a box the run never wrote.
         "parameter_space_from_defaults": from_defaults and bool(space),
     }
 
@@ -298,12 +318,15 @@ def describe(run_dir: Path, running: set[str]) -> dict[str, object]:
 def find_runs(running: set[str] | None = None) -> list[dict[str, object]]:
     if not NESTED_SAMPLING_DIR.is_dir():
         return []
-    # One ps for the whole listing, not one per run: inside the comprehension
-    # this cost a process spawn per directory, and dominated the listing.
+    # One ps for the whole listing; one per run dominated its cost.
     if running is None:
         running = running_run_dirs()
     runs = sorted([d for d in NESTED_SAMPLING_DIR.iterdir() if d.is_dir() and any((d / artifact).exists() for artifact in RUN_ARTIFACTS)], key=lambda d: (started_at(d), d.name), reverse=True)
-    return [describe(d, running) for d in runs]
+    kept, counts = load_counts(), {}
+    described = [describe(d, running, kept, counts) for d in runs]
+    if counts != kept:
+        save_counts(counts)
+    return described
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -412,6 +435,11 @@ def self_check() -> None:
 
             runs = {r["name"]: r for r in find_runs(running=set())}
             assert runs[done.name]["status"] == "complete", runs[done.name]
+            # A finished run's count is kept, and taken again once its summary.json changes.
+            score(done / "evaluations" / "eval-0002-a")
+            assert {r["name"]: r for r in find_runs(running=set())}[done.name]["evaluations"] == 1
+            (done / "summary.json").write_text("{ }")
+            assert {r["name"]: r for r in find_runs(running=set())}[done.name]["evaluations"] == 2
             assert runs[stopped.name]["status"] == "resumable", runs[stopped.name]
             assert runs[stopped.name]["evaluations"] == 4, runs[stopped.name]
             assert runs[stopped.name]["algorithm"] == "wsclean"
@@ -472,9 +500,7 @@ def self_check() -> None:
             (legacy / "run.env").write_text("NS_METRIC=snr\n")
             assert {r["name"]: r for r in find_runs(running=set())
                     }[legacy.name]["settings"]["NS_METRIC"] == "snr"
-            # A summary is mostly its `evaluations` array, and a listing must
-            # not pay to parse it: the fields it wants sit above that array,
-            # and a same-named field inside it belongs to one evaluation.
+            # Fields are read from above `evaluations`, ignoring decoys inside it.
             bulky = NESTED_SAMPLING_DIR / "r2d2-vlaa-bulky-20251230T000000Z"
             bulky.mkdir()
             (bulky / "summary.json").write_text(json.dumps({
@@ -491,8 +517,7 @@ def self_check() -> None:
             assert bulky_run["parameter_space_from_defaults"] is False, bulky_run
             # Only the head is read, so the bulk below it is never parsed.
             assert set(read_summary(bulky)) == set(SUMMARY_FIELDS), sorted(read_summary(bulky))
-            # A summary that does not lead with those fields is still read
-            # whole - slower, but never wrong.
+            # Fields below `evaluations` still found by a full parse.
             (bulky / "summary.json").write_text(json.dumps({
                 "evaluations": [{"n": i} for i in range(20000)],
                 "metric": "trailing_metric",
@@ -565,9 +590,7 @@ def self_check() -> None:
             assert {r["name"]: r for r in find_runs(running={str(done.resolve())})
                     }[done.name]["status"] == "complete"
 
-            # One ps for the whole listing: this used to run per run directory,
-            # and that spawn cost was what made ./ri runs - and so the TUI's
-            # first frame - slow once there were a few dozen runs.
+            # One ps per listing, not per run directory.
             saved_running, calls = running_run_dirs, []
             running_run_dirs = lambda ps_output=None: (calls.append(1), live)[1]
             try:

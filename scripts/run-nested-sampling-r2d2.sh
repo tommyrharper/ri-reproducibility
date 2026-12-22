@@ -160,10 +160,8 @@ if [ -z "${NS_MPI_PROCS:-}" ]; then
   else
     NS_MPI_PROCS="${HOST_CPUS}"
   fi
-  # R2D2 saturates a host well below one rank per core, so the memory clamp
-  # below is not the right stopping point: it would take every rank the memory
-  # allows for throughput that stopped rising. See NS_R2D2_MAX_RANKS in
-  # defaults.toml and docs/nested-sampling-throughput.md.
+  # R2D2 throughput plateaus well below one rank per core; see
+  # docs/nested-sampling-throughput.md.
   if [ "${NS_MPI_PROCS}" -gt "${NS_R2D2_MAX_RANKS}" ]; then
     NS_MPI_PROCS="${NS_R2D2_MAX_RANKS}"
   fi
@@ -585,10 +583,7 @@ ns_mark launch
 run_with_retries "${NS_RETRIES}" "${OUTPUT_DIR}" "${NS_MAX_NDEAD}" "${NS_NLIVE}" -- "${RUN_COMMAND[@]}"
 ns_mark searched
 
-# One row in benchmarks.jsonl per finished search, so a change to this repo can
-# be shown to have helped rather than argued about; see
-# docs/nested-sampling-benchmarks.md. Best effort: the run is already done, and
-# no measurement of it is worth failing it after the fact.
+# Best effort: never fail a finished run. See docs/nested-sampling-benchmarks.md.
 uv run scripts/bench.py record "${OUTPUT_DIR}" || true
 ns_mark recorded
 

@@ -1,8 +1,6 @@
 #!/usr/bin/env bash
-# Smallest meaningful WSClean smoke test: verify the binary reports its
-# version, then run a real (tiny) imaging pass on an ASTRON-hosted,
-# checksum-verified test Measurement Set so the whole gridding -> FFT ->
-# deconvolution pipeline is exercised, not just `--version`.
+# WSClean smoke test: check --version, then image a tiny checksum-verified
+# ASTRON test MS to exercise gridding, FFT and deconvolution.
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"

@@ -1,15 +1,10 @@
 #!/usr/bin/env python3
-"""Give a run that is still going the summary its finished form would have.
+"""Write `summary.live.json` for a run still going: its finished `summary.json`'s shape, from the
+evaluation records and `run.env` already on disk.
 
-Everything downstream of a run - the HTML report, `./ri merge`, the listing -
-is built around `summary.json`, and a run in progress has none: that file is
-the marker that says "finished", so writing one early would offer a half-run
-for merging and hide it from `./ri resume`. This writes the same shape under
-`summary.live.json` instead, from the evaluation records and `run.env` the run
-has already put on disk, and only the live views look for it.
-
-Written on demand (`./ri report --live`), not continuously: nothing here is a
-daemon, and a live summary is only ever as fresh as the last write.
+`summary.json` marks a run finished: written early it would offer a half-run to `./ri merge` and hide it
+from `./ri resume`, so only the live views read the live one. Written on demand (`./ri report --live`),
+so it is as fresh as the last write.
 """
 
 from __future__ import annotations

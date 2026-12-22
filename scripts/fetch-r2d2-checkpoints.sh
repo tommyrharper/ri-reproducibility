@@ -1,12 +1,7 @@
 #!/usr/bin/env bash
 # Fetch (or explain how to fetch) the pretrained R2D2 DNN checkpoints.
-#
-# This CANNOT be fully automated: researchportal.hw.ac.uk serves these
-# files behind a Cloudflare bot challenge that rejects non-browser
-# requests (verified 2026-08-03 - `curl -I` gets HTTP 403 with a
-# Cloudflare challenge page, not the file). This script tries anyway (in
-# case that changes), detects the failure precisely, and otherwise prints
-# exact manual-download instructions instead of a cryptic download error.
+# researchportal.hw.ac.uk sits behind a Cloudflare bot challenge (403 as of
+# 2026-08-03), so on failure this prints manual-download steps instead.
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"

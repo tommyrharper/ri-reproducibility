@@ -3,8 +3,8 @@
 # Source this, then call `ns_budget_ranks <requested> <memory> <label>`, where
 # <memory> is MB per rank, or `SHARED+PER` for a run whose ranks share SHARED MB.
 # NS_RANK_BUDGET_DIR and NS_AVAILABLE_MB override state for checks.
-# ponytail: a fixed MB-per-rank measured on one host, not a live measurement.
-# Re-measure after a material change to the imaging stack's resident set.
+# ponytail: fixed MB-per-rank measured on one host; re-measure if the imaging
+# stack's resident set changes.
 
 # shellcheck source=scripts/lib/site.sh
 . "$(dirname "${BASH_SOURCE[0]}")/site.sh"
@@ -36,9 +36,8 @@ NS_WSCLEAN_MB_PER_RANK="${NS_WSCLEAN_MB_PER_RANK:-200}"
 
 # Left free for the OS, the page cache and the non-worker parts of a run.
 NS_RANK_BUDGET_HEADROOM_MB="${NS_RANK_BUDGET_HEADROOM_MB:-4096}"
-# How long a reservation counts for. Long enough for containers to start,
-# torch to import and the first evaluations to reach a steady resident set;
-# short enough that a later run is sized from MemAvailable instead.
+# Reservation lifetime: until the run's RSS is steady, so later runs size
+# from MemAvailable instead.
 NS_RANK_BUDGET_RESERVE_SECONDS="${NS_RANK_BUDGET_RESERVE_SECONDS:-60}"
 
 # MB that <ranks> ranks of <memory> (`PER` or `SHARED+PER`) need.
@@ -201,13 +200,10 @@ ns_budget_ranks() {
   local dir="${NS_RANK_BUDGET_DIR:-${TMPDIR:-/tmp}/ri-ns-rank-budget-$(id -u)}"
   local available reserved=0 budget affordable now entry pid expiry mb
 
-  # Before the read, so the memory a dead run is still holding is counted as
-  # free rather than clamping this run down to fit around it.
+  # Before the read, so a dead run's memory counts as free.
   ns_reap_leaked_sidecars
 
-  # No memory reading (neither /proc/meminfo nor vm_stat, i.e. a platform
-  # this hasn't been taught) means no clamp: the guard is a safety net on
-  # the hosts that can support it, not a hard dependency.
+  # No memory reading means no clamp: a safety net, not a dependency.
   if ! available="$(_ns_available_mb)"; then
     printf '%s\n' "${requested}"
     return 0
@@ -223,9 +219,7 @@ ns_budget_ranks() {
     if [ "${pid}" = ".lock" ]; then
       continue
     fi
-    # Not our own: this run's reservation is replaced below, and counting it
-    # here would have a second call shrink the run on the strength of what
-    # its first call already set aside.
+    # Skip our own: it is replaced below, so counting it would shrink a rerun.
     if [ "${pid}" = "$$" ]; then
       continue
     fi
@@ -248,8 +242,6 @@ ns_budget_ranks() {
 
   if [ "${affordable}" -lt "${requested}" ]; then
     if [ "${affordable}" -lt 1 ]; then
-      # One rank does not fit, so there is nothing to run that would not be
-      # sampling the OOM killer instead of the algorithm.
       echo "FATAL: not enough free memory for a single ${label} rank:" \
         "${available}MB available, ${reserved}MB reserved by other runs," \
         "${NS_RANK_BUDGET_HEADROOM_MB}MB headroom, ${shared}MB shared and" \
@@ -260,8 +252,7 @@ ns_budget_ranks() {
       _ns_unlock "${dir}"
       return 1
     fi
-    # Said out loud: a run that quietly used fewer cores than asked for would
-    # be its own surprise, and this is the line that explains a slow run.
+    # Explains an otherwise surprising slow run.
     echo "NOTE: ${label} ranks ${requested} -> ${affordable}" \
       "(${available}MB available, ${reserved}MB reserved by other runs," \
       "${shared}MB shared + ${mb_per_rank}MB per rank)" >&2
@@ -275,8 +266,7 @@ ns_budget_ranks() {
   printf '%s\n' "${requested}"
 }
 
-# Warn, but obey: an explicit NS_MPI_PROCS is the caller saying they know
-# better than the guard, and that is theirs to decide.
+# Warn, but obey an explicit NS_MPI_PROCS.
 ns_budget_warn_if_over() {
   local requested="$1" memory="$2" label="$3"
   local available needed
@@ -294,9 +284,8 @@ ns_budget_warn_if_over() {
   fi
 }
 
-# `bash scripts/lib/rank-budget.sh --self-check` - the arithmetic, the
-# clamp, the refusal, and that a reservation is both seen by the next caller
-# and ignored once its owner is gone.
+# `bash scripts/lib/rank-budget.sh --self-check` - clamp, refusal, and
+# reservations seen by the next caller and dropped once their owner is gone.
 if [ "${BASH_SOURCE[0]}" = "$0" ] && [ "${1:-}" = "--self-check" ]; then
   set -euo pipefail
   # A plain machine's hooks, whichever site this runs on; a site checks its

@@ -15,8 +15,7 @@ from pathlib import Path
 
 REPO_ROOT = "/workspace/repo"
 NESTED_SAMPLING_DIR = os.path.join(REPO_ROOT, "results/nested-sampling")
-# Written by scripts/plot-merged-likelihood-compare.py, one PNG per pair of
-# runs it has ever compared; this report collects them onto one page.
+# Comparison PNGs from scripts/plot-merged-likelihood-compare.py, one per run pair.
 COMPARISONS_DIR = os.path.join(REPO_ROOT, "reports/likelihood-comparisons")
 COMPARISONS_PAGE = "likelihood-comparisons.html"
 
@@ -37,8 +36,7 @@ LOG_Z_RE = re.compile(
 )
 RUN_ID_TS_RE = re.compile(r"(\d{8}T\d{6}Z)$")
 
-# Runs reach thousands of evaluations, so both pages ship every row and card
-# but reveal one page at a time (see PAGINATE_SCRIPT).
+# Pages ship every row but reveal one page at a time (see PAGINATE_SCRIPT).
 EVALS_PER_PAGE = 100
 IMAGES_PER_PAGE = 20
 # Widest strip that still leaves each bar a visible few pixels in a card.
@@ -48,14 +46,12 @@ MAX_STRIP_BARS = 120
 REPORT_VERSION = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()[:12]
 REPORT_VERSION_RE = re.compile(r'<meta name="report-version" content="([0-9a-f]+)">')
 
-# A run still going has no summary.json - that file is what says "finished" to
-# every other reader - so scripts/live_runs.py writes this beside it instead.
+# Written by scripts/live_runs.py; a summary.json would mark the run finished.
 LIVE_SUMMARY_NAME = "summary.live.json"
 REPORT_LIVE_RE = re.compile(r'<meta name="report-live" content="1">')
 
 
-# Load plotting libraries only when rendering uncached PNGs; keep astropy and
-# PIL off the corner-plot path.
+# Plot libs load lazily so the corner-plot path skips astropy and PIL.
 def load_plot_libs():
     global plt
     if "plt" in globals():
@@ -93,19 +89,14 @@ def load_render_libs():
 def _image_norm_for_display(data):
     vmin, vmax = ZScaleInterval().get_limits(data)
     if vmin == vmax:
-        # ZScaleInterval degenerates to (0, 0) on sparse images (e.g. a
-        # CLEAN component model that's mostly zeros) - fall back to the
-        # actual data range rather than feeding AsinhStretch a zero-width
-        # interval (which divides by zero and renders every pixel NaN).
+        # ZScale gives (0, 0) on sparse images; a zero-width interval renders all NaN.
         vmin, vmax = float(np.nanmin(data)), float(np.nanmax(data))
         if vmin == vmax:
             vmin, vmax = vmin - 1, vmax + 1
     return ImageNormalize(vmin=vmin, vmax=vmax, stretch=AsinhStretch())
 
 
-# Keep rendered images beside pages: content-addressed inputs let rebuilt pages
-# reuse them. They are never deleted; remove `reports/nested-sampling-report`
-# to reclaim space.
+# Never deleted; remove `reports/nested-sampling-report` to reclaim space.
 IMAGE_SUBDIR = "images"
 image_dir = None  # set by main(); the self-checks point it at a temp dir
 
@@ -118,8 +109,7 @@ def tight_bbox(fig):
 
 def figure_to_png_bytes(fig, **savefig_kw):
     buf = io.BytesIO()
-    # compress_level=1: zlib's default (6) costs roughly double the CPU on these
-    # small rasters for ~10% fewer bytes.
+    # zlib's default level costs ~2x CPU for ~10% fewer bytes.
     savefig_kw.setdefault("pil_kwargs", {"compress_level": 1})
     fig.savefig(buf, format="png", **savefig_kw)
     plt.close(fig)
@@ -151,11 +141,9 @@ def cached_png(key, render):
         if data is None:
             return None
         os.makedirs(image_dir, exist_ok=True)
-        # Write-then-rename so an interrupted run can't leave a truncated PNG
-        # that every later run would then happily reuse.
+        # Write-then-rename: a truncated PNG would be reused by every later run.
         tmp = f"{path}.{os.getpid()}.tmp"
-        with open(tmp, "wb") as f:
-            f.write(data)
+        Path(tmp).write_bytes(data)
         os.replace(tmp, path)
     return f"{IMAGE_SUBDIR}/{name}"
 
@@ -168,9 +156,7 @@ def file_stamp(path):
     return f"{st.st_size}:{st.st_mtime_ns}"
 
 
-# PIL rendering is ~16x faster and produces ~5x smaller eval rasters than the
-# old matplotlib path; the browser provides equivalent smoothing. Keep
-# figsize/dpi as a maximum pixel budget, never upscaling smaller images.
+# PIL is ~16x faster than matplotlib; figsize/dpi cap pixels, never upscale.
 def render_array_png(data, figsize=(4, 4), dpi=130):
     load_render_libs()
     data = np.squeeze(np.asarray(data, dtype=float))
@@ -339,9 +325,7 @@ def render_likelihood_plot(run_dir, param_names):
     return cached_png(key, lambda: _render_likelihood_png(run_dir, param_names))
 
 
-# The corner plot is roughly half of a run page's cost and the eval rasters the
-# other half, so main() renders them as two independent pool tasks and stitches
-# the result in. The page body carries this slot where the plot's section goes.
+# main() renders the corner plot as its own pool task and swaps it in here.
 LIKELIHOOD_SLOT = "<!--likelihood-slot-->"
 
 
@@ -356,9 +340,7 @@ def likelihood_section(uri):
         """
 
 
-# anesthetic's 15 pandas plots repeatedly scan the 20-axis grid for shared-axis
-# housekeeping. Dedupe the scan while retaining the viewLim touch that keeps
-# diagonal CDF twins aligned.
+# Dedupe pandas' shared-axis scans, keeping the viewLim touch CDF twins need.
 _tick_housekeeping_deduped = False
 # Axes the in-progress handle_shared_axes scan has selected, innermost last.
 _shared_axes_recording = []
@@ -387,12 +369,8 @@ def dedupe_pandas_tick_housekeeping():
 
     tools._remove_labels_from_axis = once
 
-    # With the labels themselves deduplicated, what is left of a repeat call is
-    # the scan that decides which axes to hand to `once`: for every axis, and
-    # for both of its axes, walk the whole shared-axis group comparing
-    # positions. That answer is fixed for as long as the figure's axes, their
-    # visibility and the grid shape are, so record the axes the first scan
-    # selects and replay just their viewLim touch afterwards.
+    # The selected axes are fixed while the figure's axes, visibility and grid
+    # shape are, so record the first scan and replay only its viewLim touches.
     shared = getattr(tools, "handle_shared_axes", None)
     if shared is None:
         return True
@@ -423,28 +401,19 @@ def dedupe_pandas_tick_housekeeping():
             shared(axarr, nplots, naxes, nrows, ncols, sharex, sharey)
         finally:
             _shared_axes_recording.pop()
-        # The entry keeps axarr alive, so no id() in the key can be recycled
-        # onto a different axes while the memo is live.
+        # The entry keeps axarr alive so no id() in the key is recycled.
         fig._report_shared_axes_memo = (key, selected, axarr)
         return None
 
-    # pandas' plotting core does `from .tools import handle_shared_axes`, so the
-    # name has to be rebound wherever it was bound, not just on tools.
+    # pandas imports handle_shared_axes by name, so rebind it wherever it is bound.
     for module in list(sys.modules.values()):
         if getattr(module, "handle_shared_axes", None) is shared:
             module.handle_shared_axes = deduped
     return True
 
 
-# Drawing the corner plot makes matplotlib recompute every axis' tick positions
-# and label text from scratch ~930 times: once per axis per layout pass, and the
-# figure gets several (tight_layout, the tight-bbox draw, the render draw, plus
-# each spine and axis-label placement in between). That is a third of the plot's
-# cost for a pure function of the axis' view interval, data interval and its
-# locator/formatter pair, so cache the result per axis against exactly those.
-# Reading get_view_interval() to build the key keeps _update_ticks' own viewLim
-# un-staling side effect, which the shared diagonal/CDF axes depend on (see
-# dedupe_pandas_tick_housekeeping above).
+# Layout recomputes ticks ~930 times per corner plot, so cache per axis on its
+# intervals and locator/formatter; get_view_interval() keeps viewLim un-staled.
 _tick_updates_memoized = False
 
 
@@ -480,8 +449,7 @@ def memoize_matplotlib_tick_updates():
     return True
 
 
-# Text layout is position-free and repeated across plot passes, so cache it by
-# text and font properties. Wrapped text depends on figure width and bypasses it.
+# Cache text layout by text and font; wrapped text depends on width, so bypasses.
 _text_layout_memoized = False
 
 
@@ -504,8 +472,7 @@ def memoize_matplotlib_text_layout():
             return get_layout(self, renderer)
         key = (
             self._text,
-            # Any two renderers of the same class at the same dpi measure
-            # text identically, so the class is all a backend swap needs.
+            # Same renderer class and dpi measure text identically.
             type(renderer),
             self.get_figure(root=True).dpi,
             # FontProperties compares by hash, so this is its own equality.
@@ -531,15 +498,8 @@ def memoize_matplotlib_text_layout():
     return True
 
 
-# anesthetic's labelled frames resolve every `df[key]` by trying the lookup
-# against each of four label-stripped views and keeping the best answer, and
-# each attempt rebuilds the axis' paramname -> label mapping from scratch. Over
-# one corner plot that is ~420 rebuilds of a handful of Series, so cache them.
-# The mapping is a pure function of the pandas Index it is read off, and an
-# Index is immutable - anything that adds or drops a column swaps in a new one,
-# which misses the cache. The entry holds the Index alive so its id() cannot be
-# recycled under the key. fill=False is deliberately not cached: that is the
-# variant set_label() mutates in place.
+# anesthetic rebuilds the label map ~420 times per corner plot; cache per Index
+# (kept alive against id() reuse). Not fill=False: set_label() mutates it.
 _labels_map_memoized = False
 
 
@@ -561,8 +521,7 @@ def memoize_anesthetic_labels_map():
         try:
             index = self._get_axis(axis)
         except (ValueError, TypeError):
-            # Multi-axis and axis=None lookups have no single index; anesthetic
-            # relies on the raised error, so leave those alone.
+            # No single index, and anesthetic relies on the error, so pass through.
             return get_labels_map(self, axis, fill)
         if not fill:
             return get_labels_map(self, axis, fill)
@@ -576,13 +535,8 @@ def memoize_anesthetic_labels_map():
     return True
 
 
-# The other half of that same `df[key]` detour: each of the four attempts first
-# builds a *deep copy* of the whole frame with the labels dropped, so one corner
-# plot makes ~380 copies of the same handful of frames. The result is a pure
-# function of the frame's data and of which (axis, level) pairs actually get
-# dropped, so cache it on exactly that.
-# Pin frame and index identities: immutable indexes change when structure
-# changes, and retaining them prevents id() reuse while the cache is live.
+# Each anesthetic `df[key]` attempt deep-copies the frame (~380 per corner
+# plot). Cache on data and dropped (axis, level) pairs, pinned vs id() reuse.
 _drop_labels_memoized = False
 
 
@@ -605,9 +559,7 @@ def memoize_anesthetic_drop_labels():
     def memoized(self, axis=0):
         try:
             axes = self.axes
-            # Mirrors drop_labels' own loop: same order, same (axis, level)
-            # pairs, so two specs share an entry only when they drop the same
-            # levels off the same axes in the same order.
+            # Same order and pairs as drop_labels' loop, so only identical drops share.
             dropped = tuple(
                 (a, self.islabelled(a))
                 for a in np.atleast_1d(axis)
@@ -627,12 +579,8 @@ def memoize_anesthetic_drop_labels():
     return True
 
 
-# For the common corner-plot lookup (string key, labelled DataFrame columns),
-# anesthetic always selects candidate `1`: dropping column labels yields the
-# only possible 1-D result, and ties favour it over dropping index labels too.
-# Run that candidate directly; all other shapes and failures use anesthetic's
-# original search, keeping the shortcut slow rather than wrong when assumptions
-# change.
+# anesthetic always picks candidate `1` for a string key on labelled columns, so
+# run it directly; other shapes use the original search (slow, never wrong).
 _labelled_column_shortcut = False
 
 
@@ -673,14 +621,8 @@ def shortcut_anesthetic_labelled_column():
     return True
 
 
-# matplotlib looks up an Axes' axis objects through the _axis_map property,
-# which rebuilds a dict - two f-strings and two getattrs - on every read. One
-# corner plot reads it ~4500 times and the answer only ever changes where
-# _init_axis() installs fresh XAxis/YAxis objects, so keep the dict on the
-# instance and validate it by identity against the two attributes it maps: a
-# rebuilt axis misses and the map is built again. Only the ordinary 2D case is
-# cached; a projection with a different _axis_names falls through to the
-# original property.
+# _axis_map rebuilds a dict per read (~4500 per corner plot). Cache it per
+# instance, checked by identity against the axis objects; plain 2D only.
 _axis_map_cached = False
 
 
@@ -712,13 +654,8 @@ def cache_matplotlib_axis_map():
     return True
 
 
-# Every matplotlib artist constructor and every .set() call routes its kwargs
-# through cbook.normalize_kwargs, which flattens the artist class' alias map
-# ({'linewidth': ['lw'], ...}) into an alias -> canonical dict from scratch each
-# time. The alias map is a class attribute, so that flattening is the same
-# answer for the life of the process: memoise it per class. One corner plot
-# makes ~3400 of these calls. Callers that pass a plain dict (or None) keep the
-# original path.
+# normalize_kwargs re-flattens the alias map per call (~3400 per corner plot);
+# it is a class attribute, so memoise per class. Non-dict callers pass through.
 _alias_maps_memoized = False
 
 
@@ -769,25 +706,16 @@ def memoize_matplotlib_alias_maps():
             ret[canonical] = value
         return ret
 
-    # matplotlib and pandas both do `from ... import normalize_kwargs`, so the
-    # defining module is not where the hot call sites look it up.
+    # matplotlib and pandas import normalize_kwargs by name, so patch call sites.
     for module in list(sys.modules.values()):
         if getattr(module, "normalize_kwargs", None) is normalize:
             module.normalize_kwargs = memoized
     return True
 
 
-# Every read of an axis' viewLim asks matplotlib whether any axis sharing a
-# limit with it still needs autoscaling, and that question is answered by
-# walking the whole share group - twice, once per axis name - through a WeakSet.
-# One corner plot asks it ~3200 times over 20 shared axes, and the answer is
-# almost always "nothing is stale". Staleness is only ever *created* in one
-# place, _request_autoscale_view, so count calls to it: an axis whose group was
-# found settled at epoch N is still settled while the epoch reads N, and the
-# scan can be skipped outright. The epoch is re-read after the wrapped call so
-# an autoscale that re-stales the group on its way out is not recorded as
-# settled. Nothing else in matplotlib or mpl_toolkits writes _stale_viewlims to
-# True, so the counter sees every transition.
+# Each viewLim read scans the share group for staleness (~3200 per corner plot).
+# Only _request_autoscale_view creates it, so skip the scan while its call
+# count is unchanged, re-reading after the call in case it re-stales.
 _viewlim_scan_skipped = False
 
 
@@ -823,15 +751,9 @@ def skip_settled_matplotlib_viewlims():
     return True
 
 
-# anesthetic gives each panel its own limit-linking behaviour by defining a
-# fresh Axes subclass *inside* the per-axis helper and rebinding __class__ to
-# it, so a 5x5 corner plot builds 15 one-instance classes. Each one costs
-# matplotlib's Artist.__init_subclass__, which regenerates set()'s signature and
-# docstring by parsing the docstring of all ~265 setters - and leaves every
-# panel with a class of its own, so no type-level cache in matplotlib or CPython
-# is ever shared between them. The class bodies close over nothing but their
-# base, so one class per (helper, base type) is enough: let the first panel
-# build it as usual and rebind the rest onto the same class.
+# anesthetic makes an Axes subclass per panel, each paying a ~265-setter
+# docstring parse in __init_subclass__. They close over only their base, so
+# reuse one class per (helper, base type).
 _axes_subclasses_shared = False
 
 
@@ -936,7 +858,6 @@ def objective_fill(objective, obj_min, obj_max):
     return 1.0
 
 
-# Stable categorical colour per stage.
 PROFILING_STAGE_COLOURS = {
     "simulate": "var(--series-1)",
     "convert": "var(--series-2)",
@@ -1011,23 +932,19 @@ def render_profiling(summary):
     if not profiling:
         return ""
 
-    # backfill_busy_seconds first: a run archived before the evaluation epochs
-    # existed still has them, in the mtimes of its own metrics.json files.
+    # Backfill first: older runs keep evaluation epochs in their metrics.json mtimes.
     breakdown = profiling_breakdown(backfill_busy_seconds(summary), summary.get("algorithm"))
     mpi_procs = breakdown["mpi_procs"]
-    # Not the rank count: PolyChord's rank 0 administrates and never evaluates a
-    # likelihood, so it has no worker-seconds to spend. See worker_procs().
+    # Not the rank count: PolyChord rank 0 never evaluates. See worker_procs().
     workers = breakdown["worker_procs"]
     budget = breakdown["worker_seconds_budget"]
     evals = breakdown["evals"]
 
-    # Worker-seconds and wall-clock seconds only differ once the run is
-    # parallel, so a serial run keeps the narrower table.
+    # Worker and wall-clock seconds differ only for parallel runs.
     show_wall = mpi_procs != 1
 
     def row(label, seconds, share, per_eval=None, evals_count="", indent=False, emphasis=False):
-        # A missing stage total leaves the cell blank rather than dropping it,
-        # which would shift every later cell into the wrong column.
+        # Blank rather than dropped, which would shift later cells' columns.
         wall = [format_duration(seconds / workers) if seconds is not None else ""] if show_wall else []
         # format_share can return "<0.1%", so every cell goes through escaping.
         cells = [html.escape(text) for text in (
@@ -1065,7 +982,6 @@ def render_profiling(summary):
     # Remainders are time outside evaluation; idle is measured time minus them.
     for remainder in breakdown["remainder_rows"]:
         body += row(remainder["label"], remainder["seconds"], remainder["share"])
-    # Total worker-time divided by workers gives the run's wall clock.
     wall_seconds = (budget / workers) if budget else 0.0
     body += row(
         breakdown["total_label"],
@@ -1172,19 +1088,14 @@ def render_parameter_space_section(parameter_space):
     """
 
 
-# Most evaluations have no image to show: a finished run keeps them only for
-# its best and worst and a sample between (see prune_run_artefacts()), so the
-# placeholder says so rather than leaving a bare dash to puzzle over.
+# Finished runs keep images only for a sample (see prune_run_artefacts()).
 NO_IMAGE = '<span class="empty" title="no image retained for this evaluation">—</span>'
 
 
 def paginate(items, page_size, container_html):
-    """Wrap `container_html` (holding page one) with the rest as script text.
+    """Wrap `container_html` (page one) with the rest as script text.
 
-    Off-page markup used to ship as hidden DOM, which the browser still had to
-    build: a 2291-row table cost 50,000 nodes on every visit, cache hit or not.
-    Parked in a script element the same rows cost one node until the reader
-    asks for them.
+    Hidden DOM still costs nodes (50,000 for a 2291-row table); script costs one.
     """
     if len(items) <= page_size:
         return container_html
@@ -1298,9 +1209,7 @@ def render_eval_glance_summary(evaluations, metric, failed_count):
     )
     headline_html = f'<div class="headline">{" · ".join(headline_bits)}</div>'
 
-    # A bar needs a few pixels to be visible at all, so long runs are bucketed
-    # rather than drawn one bar per evaluation: 2000-odd bars used to push the
-    # strip past 11000px wide and scroll the whole page sideways.
+    # Bucket long runs so bars stay a few pixels wide without widening the page.
     per_bar = max(1, -(-len(evaluations) // MAX_STRIP_BARS))
     strip_cells = []
     for start in range(0, len(evaluations), per_bar):
@@ -1341,14 +1250,8 @@ def render_eval_glance_summary(evaluations, metric, failed_count):
 def evaluations_with_images(evaluations, run_dirs):
     """The evaluations the retention policy shows, whose image is still on disk.
 
-    prune_run_artefacts() applies that policy to the files, but only once a run
-    ends - so trusting the disk to have been pruned bounds this page for a
-    finished run and not at all for any other. A run still going has every
-    image it has ever written, which is what made `./ri report --live` take ten
-    minutes to draw a 46 MB gallery of 87k cards, growing with the run; a
-    finished run started with NS_KEEP_ALL_IMAGES=1 has the same page. The
-    policy is a cheap pure function of the records, so apply it here rather
-    than inferring it from what happens to be on disk.
+    prune_run_artefacts() only prunes finished runs, so apply the policy here to
+    bound live runs too (87k cards took `./ri report --live` ten minutes).
     """
     keep = evaluations_keeping_images(evaluations)
     return [
@@ -1364,8 +1267,7 @@ def render_eval_images(evaluations, metric, run_dirs, parameter_space):
     if not evaluations:
         return ""
 
-    # A card per imageless evaluation was 90% of this page - 2000-odd cards
-    # holding a dash - so only the retained sample gets one.
+    # Only the retained sample gets a card; dash cards were 90% of the page.
     shown = evaluations_with_images(evaluations, run_dirs)
     if not shown:
         return ""
@@ -1522,9 +1424,7 @@ def render_nested_sampling_run(summary_path, likelihood_html=None):
     evaluations_html = ""
     if evaluations:
         glance_summary_html = render_eval_glance_summary(evaluations, metric, len(failed))
-        # A run's raw table runs to thousands of rows - hundreds of kilobytes
-        # that used to sit between this section and the profiling below it.
-        # Both heavy views live on their own pages so this one stays small.
+        # The raw table and gallery live on their own pages to keep this one small.
         image_count = len(evaluations_with_images(evaluations, run_dirs))
         links_html = (
             f'<p class="nav nav-images"><a href="{html.escape(run_images_page_name(run_name))}">'
@@ -1592,8 +1492,7 @@ def render_eval_table(evaluations, param_names, metric_keys):
             + f"<td>{fmt_value(ev.get('objective'))}</td>"
             "</tr>"
         )
-    # The <script> blobs cannot live inside <table>: the parser would hoist
-    # them out. paginate() puts them after the wrapper instead.
+    # The parser hoists <script> out of <table>, so blobs go after the wrapper.
     return paginate(
         rows,
         EVALS_PER_PAGE,
@@ -1611,7 +1510,6 @@ def render_eval_table(evaluations, param_names, metric_keys):
 
 
 def render_run_evaluations_page(summary_path):
-    """Render one run's raw evaluations table page."""
     run_dir = os.path.dirname(summary_path)
     run_name = os.path.basename(run_dir)
     with open(summary_path) as f:
@@ -1646,7 +1544,6 @@ def render_run_evaluations_page(summary_path):
 
 
 def render_run_images_page(summary_path):
-    """Render one run's evaluation images page."""
     run_dir = os.path.dirname(summary_path)
     run_name = os.path.basename(run_dir)
     with open(summary_path) as f:
@@ -1978,8 +1875,7 @@ table.ns-compare-table tbody th { opacity: 0.65; font-weight: normal; }
 def resolve_nested_sampling_summary(run):
     """Accept a run dir, summary.json path, or directory name under nested-sampling/.
 
-    A run still going has only a live summary, so an explicit `--run` falls back
-    to that rather than refusing to report on the run the caller named.
+    Falls back to the live summary for a run still going.
     """
     raw = Path(run)
     named = raw.name in ("summary.json", LIVE_SUMMARY_NAME)
@@ -2010,9 +1906,7 @@ def summary_is_complete(summary_path):
 def nested_sampling_run_paths(limit=None, run=None, live=False):
     """Summary paths, newest first, optionally filtered to one run or newest N.
 
-    One per run: a finished run's own summary.json wins over the live summary
-    left behind by whatever `./ri report --live` last wrote, so the two never
-    fight over the run's single page. `live=True` keeps only the runs that have
+    A run's summary.json beats its live summary; `live=True` keeps only runs with
     nothing but a live summary.
     """
     if run:
@@ -2054,10 +1948,7 @@ def page_status(out_dir, run_name):
     except OSError:
         return "outdated"
     if REPORT_LIVE_RE.search(head):
-        # The page is there, but it was built from a run that was still going -
-        # so it was stale before it finished being written, and once the run
-        # ends the real summary has to replace it without anyone passing
-        # --force. Its own status, because "rebuild me" is not "not there".
+        # Built from a live run: must be replaced once it ends, without --force.
         return "live"
     match = REPORT_VERSION_RE.search(head)
     return "current" if match and match.group(1) == REPORT_VERSION else "outdated"
@@ -2076,24 +1967,19 @@ def run_log_evidence(run_dir, summary):
     return None
 
 
-# Display labels for known algorithm tokens; anything else falls back to the
-# raw summary value so a future algorithm still gets a working filter option.
+# Unknown tokens fall back to the raw value so new algorithms stay filterable.
 ALGORITHM_LABELS = {"r2d2": "R2D2", "wsclean": "WSClean"}
 
 
-# Bump when index_entry_facts starts reporting something different, so the
-# facts already cached go stale - the key describes the summary file, not the
-# code that read it.
+# Bump when index_entry_facts output changes; the cache key covers only the file.
 INDEX_FACTS_VERSION = "1"
 INDEX_FACTS_CACHE = ".index-facts.json"
 
 
 def index_entry_facts(summary_path):
-    """The handful of values an index card needs out of one run's summary.
+    """The values an index card needs from one run's summary.
 
-    A finished run's summary reaches hundreds of MB, nearly all of it the
-    `evaluations` array that a card shows as two counts - so this is the
-    expensive half of an index entry, and the only half worth caching.
+    Cached: summaries reach hundreds of MB, nearly all `evaluations`.
     """
     with open(summary_path) as f:
         summary = json.load(f)
@@ -2118,12 +2004,8 @@ def index_entry_facts(summary_path):
 def index_facts_for(paths, out_dir, force=False):
     """Facts for every run on the index, reparsing only the summaries that moved.
 
-    The index covers every run on disk no matter how few pages a build was asked
-    to write, so `--last 1` used to reparse every summary under
-    results/nested-sampling/ - gigabytes of JSON that have not changed since the
-    run that wrote them finished. Keyed by size and mtime, so a run still being
-    written is re-read every time; `force` throws the cache away, which is the
-    escape hatch if one is ever wrong.
+    Keyed by size and mtime so `--last 1` does not reparse gigabytes of finished
+    runs; `force` drops the cache.
     """
     cache_path = os.path.join(out_dir, INDEX_FACTS_CACHE) if out_dir else None
     cached = {}
@@ -2145,9 +2027,7 @@ def index_facts_for(paths, out_dir, force=False):
             else index_entry_facts(path),
         }
     if cache_path:
-        # Only the runs still on the index are kept, so a deleted run leaves the
-        # cache too. Write-then-rename, like cached_png: an interrupted build
-        # must not leave a truncated cache that every later build then trusts.
+        # Drops deleted runs; write-then-rename so a torn cache is never trusted.
         tmp = f"{cache_path}.{os.getpid()}.tmp"
         with open(tmp, "w") as f:
             json.dump({"version": INDEX_FACTS_VERSION, "runs": runs}, f)
@@ -2178,9 +2058,7 @@ def render_index_entry(summary_path, status, facts=None):
         for spec in parameter_space
         if spec.get("name") and format_param_range(spec)
     }
-    # The corner plot the run page already drew, so the compare panel can show
-    # the selected runs' triangles side by side. Looked up, never drawn: the
-    # index is rebuilt on every build, including ones that skip every page.
+    # Looked up, never drawn: the index is rebuilt even when every page is skipped.
     likelihood_uri = cached_png_uri(likelihood_plot_key(
         os.path.dirname(summary_path),
         [spec["name"] for spec in parameter_space if "name" in spec],
@@ -2267,9 +2145,7 @@ def render_index_entry(summary_path, status, facts=None):
     ), algorithm_token, parameter_space
 
 
-# Wired up client-side in INDEX_SCRIPT: the toolbar only ever filters/reorders
-# cards already in the page, so it needs no server round-trip and works the
-# same off a plain `file://` open as it does served.
+# INDEX_SCRIPT filters client-side, so it also works from `file://`.
 def render_index_toolbar(algorithm_tokens, param_ranges_by_name):
     algo_options = "".join(
         f'<option value="{html.escape(token)}">{html.escape(ALGORITHM_LABELS.get(token, token.title()))}</option>'
@@ -2279,13 +2155,8 @@ def render_index_toolbar(algorithm_tokens, param_ranges_by_name):
         f'<option value="{html.escape(name)}">{html.escape(name)}</option>'
         for name in param_ranges_by_name
     )
-    # Range options depend on the chosen parameter, so only the map goes to the
-    # page - INDEX_SCRIPT fills #ns-filter-param-range's options on change.
-    # `<script>` content is HTML's "raw text" - entities are never decoded in
-    # it, so html.escape would hand JSON.parse a literal "&quot;". Neutralise
-    # "<" instead (the only character that can prematurely end the element via
-    # a "</script" sequence); < is a legal JSON escape, so this still
-    # parses to the exact same object.
+    # INDEX_SCRIPT fills range options per parameter. Script content is never
+    # entity-decoded, so escape only "<" (a valid JSON escape) to block "</script".
     param_ranges_json = json.dumps(param_ranges_by_name).replace("<", "\\u003c")
     return f"""
     <div class="ns-index-toolbar">
@@ -2320,11 +2191,7 @@ def render_index_toolbar(algorithm_tokens, param_ranges_by_name):
     """
 
 
-# Filters by hiding cards (native `hidden` attribute, no CSS of its own needed)
-# and sorts by re-appending them in the wanted order - appendChild on a node
-# already in the list moves it rather than duplicating it. Array#sort is
-# specified stable, so the two eval sorts keep the newest-first document order
-# as their tie-break for free.
+# Filters via `hidden`; sorts by re-appending. Stable sort keeps newest-first ties.
 INDEX_SCRIPT = """
 <script>
 (function () {
@@ -2473,12 +2340,9 @@ INDEX_SCRIPT = """
     }
   }
 
-  // stopPropagation only - not preventDefault. The checkbox's own toggle is
-  // itself a cancelable default action of this same click event: calling
-  // preventDefault here would stop the card link from navigating but would
-  // just as much revert the checkbox back to unchecked. Stopping propagation
-  // before the event would reach the wrapping <a> keeps the checkbox's native
-  // behaviour intact while the anchor never sees the click at all.
+  // stopPropagation, not preventDefault: the checkbox's toggle is this click's
+  // default action, so preventDefault would uncheck it. Stopping propagation
+  // keeps the toggle while the wrapping <a> never sees the click.
   items.forEach(function (el) {
     var label = el.querySelector(".compare-select");
     if (label) label.addEventListener("click", function (e) { e.stopPropagation(); });
@@ -2502,10 +2366,8 @@ INDEX_SCRIPT = """
 def unfinished_run_names():
     """Runs with no page below, because nothing readable summarises them.
 
-    A run with a live summary is excluded: it has a page, and this section's
-    whole point is the runs that do not. Whether one of those is still going or
-    stopped is a question about the host's processes, which `./ri runs` answers
-    and a report rendered inside a container cannot.
+    Runs with a live summary have a page and are excluded. Whether a run is still
+    going is for `./ri runs`; a containerised report cannot see host processes.
     """
     names = []
     for path in sorted(glob.glob(os.path.join(NESTED_SAMPLING_DIR, "*")), reverse=True):
@@ -2544,8 +2406,7 @@ def render_unfinished_runs():
 def likelihood_comparison_pairs(directory=COMPARISONS_DIR):
     """The comparison figures ./ri plot likelihood has written, newest first.
 
-    They are named `<wsclean run>-vs-<r2d2 run>[-side-by-side].png`, so the two
-    views of one comparison land under one heading rather than as four cards.
+    Both views of `<wsclean run>-vs-<r2d2 run>[-side-by-side].png` share one entry.
     """
     try:
         names = sorted(n for n in os.listdir(directory) if n.endswith(".png"))
@@ -2581,8 +2442,7 @@ def render_likelihood_comparisons(pairs):
             path = entry.get(key)
             if not path:
                 continue
-            # Keyed on the bytes' identity, so a replotted pair gets a fresh URL
-            # and the old one stays cacheable forever.
+            # Content-keyed, so a replot gets a fresh URL and old ones cache forever.
             uri = cached_png(
                 f"likelihood-comparison|{entry['stem']}|{key}|{file_stamp(path)}",
                 lambda path=path: open(path, "rb").read(),
@@ -2649,11 +2509,8 @@ def render_nested_sampling_index(status_for, out_dir=None, force=False, comparis
     )
 
 
-# Reveals one page of children at a time for any container carrying
-# data-page-size. Off-page thumbnails ship with their URL in data-src rather
-# than src, so the browser only ever fetches the images of the open page.
-# loading="lazy" is deliberately not used: an unloaded <img> has no box, so a
-# lazy image revealed by script never intersects the viewport and never loads.
+# Off-page images use data-src so only the open page loads. Not loading="lazy":
+# an unloaded <img> has no box, so a script-revealed one never loads.
 PAGINATE_SCRIPT = """
 <script>
 (function () {
@@ -2753,8 +2610,7 @@ def write_html_doc(out_path, title, subtitle, body, live=False):
 </body>
 </html>
 """
-    with open(out_path, "w") as f:
-        f.write(html_doc)
+    Path(out_path).write_text(html_doc)
     print(f"wrote {out_path}")
 
 
@@ -2849,8 +2705,7 @@ def main(argv=None):
     global image_dir
     image_dir = os.path.join(out_dir, IMAGE_SUBDIR)
 
-    # An explicit --run is a deliberate "rebuild this one" request, and so is
-    # --live: the run has moved on since whatever is on disk was written.
+    # --run and --live both mean rebuild: the run moved on since the page was written.
     force = args.force or bool(run) or args.live
     skipped = 0
     outdated = 0
@@ -2877,8 +2732,7 @@ def main(argv=None):
     # Separate pools overlap page work while letting raster workers inherit imports.
     written = len(todo)
     if todo:
-        # Only a build with something to draw forks anything, and the import is
-        # 3.4ms of a rebuild that has nothing to do.
+        # Skip the import (3.4ms) when there is nothing to draw.
         import multiprocessing
 
         # RI_REPORT_WORKERS caps it; generate-report.sh sets 2 on a cluster login
@@ -2911,8 +2765,7 @@ def main(argv=None):
                     eta = format_duration(elapsed / i * (len(todo) - i)) if i < len(todo) else "0s"
                     print(f"[{i}/{len(todo)}] elapsed {format_duration(elapsed)}  eta {eta}")
 
-    # Both pages are cheap and must reflect everything on disk, so both always
-    # rebuild - the comparisons page first, since the index links it by count.
+    # Cheap, so always rebuild; comparisons first as the index shows their count.
     comparisons = likelihood_comparison_pairs()
     write_html_doc(
         os.path.join(out_dir, COMPARISONS_PAGE),
@@ -3042,14 +2895,10 @@ def _self_check_page_status():
     path = os.path.join(tmp_dir, run_page_name("run-a"))
     write_html_doc(path, "t", "s", "<p>b</p>")
     assert page_status(tmp_dir, "run-a") == "current"
-    with open(path) as f:
-        stale = f.read().replace(REPORT_VERSION, "deadbeef0000")
-    with open(path, "w") as f:
-        f.write(stale)
+    Path(path).write_text(Path(path).read_text().replace(REPORT_VERSION, "deadbeef0000"))
     assert page_status(tmp_dir, "run-a") == "outdated"
     # A page written before versioning existed carries no meta tag at all.
-    with open(os.path.join(tmp_dir, run_page_name("run-b")), "w") as f:
-        f.write("<!doctype html><html><head><title>old</title></head></html>")
+    Path(os.path.join(tmp_dir, run_page_name("run-b"))).write_text("<!doctype html><html><head><title>old</title></head></html>")
     assert page_status(tmp_dir, "run-b") == "outdated"
     shutil.rmtree(tmp_dir)
 
@@ -3074,8 +2923,7 @@ def _self_check_live_summary():
         assert resolve_nested_sampling_summary(going) == live_path
         assert resolve_nested_sampling_summary("wsclean-vlaa-20260101T000000Z") == live_path
 
-        # The finished run's own summary takes the run's single page back, and
-        # the live one it was built from is no longer offered anywhere.
+        # The finished summary takes the page back from the live one.
         final_path = os.path.join(going, "summary.json")
         with open(final_path, "w") as f:
             json.dump({"algorithm": "wsclean", "evaluations": []}, f)
@@ -3083,10 +2931,7 @@ def _self_check_live_summary():
         assert nested_sampling_run_paths(live=True) == []
         assert resolve_nested_sampling_summary(going) == final_path
 
-        # A live page always rebuilds: it was stale when written, and nothing
-        # else would let the finished summary replace it without --force. It is
-        # not "missing" though - the index links it, rather than offering to
-        # generate the page it is already showing.
+        # A live page always rebuilds, but is not "missing": the index links it.
         page = os.path.join(tmp_dir, run_page_name("run-a"))
         write_html_doc(page, "t", "s", "<p>b</p>", live=True)
         assert page_status(tmp_dir, "run-a") == "live", page_status(tmp_dir, "run-a")
@@ -3099,8 +2944,7 @@ def _self_check_live_summary():
         assert unfinished_run_names() == ["wsclean-vlaa-20260102T000000Z"], \
             unfinished_run_names()
 
-        # The live badge is what tells a reader the numbers are not final, and
-        # the card is a link to the page rather than an offer to build it.
+        # The live badge flags non-final numbers; the card links the page.
         card, _, _ = render_index_entry(live_path, "live")
         assert '<span class="badge badge-warn">live</span>' in card, card
         assert "Page not generated yet" not in card, card
@@ -3127,12 +2971,10 @@ def _self_check_torn_summary():
         with open(os.path.join(whole, "summary.json"), "w") as f:
             json.dump({"algorithm": "wsclean", "evaluations": []}, f, indent=2)
         # Where a kill tears it: mid-record, inside the evaluations list.
-        with open(os.path.join(torn, "summary.json"), "w") as f:
-            f.write('{\n  "evaluations": [\n    {\n      "eval')
+        Path(os.path.join(torn, "summary.json")).write_text('{\n  "evaluations": [\n    {\n      "eval')
         assert summary_is_complete(os.path.join(whole, "summary.json"))
         assert not summary_is_complete(os.path.join(torn, "summary.json"))
-        # An empty one is what a full disk leaves, and there is no file at all
-        # for a run that is still going.
+        # A full disk leaves an empty file; a running run has none.
         open(os.path.join(tmp_dir, "empty.json"), "w").close()
         assert not summary_is_complete(os.path.join(tmp_dir, "empty.json"))
         assert not summary_is_complete(os.path.join(tmp_dir, "no-such.json"))
@@ -3158,8 +3000,7 @@ def _self_check_likelihood_comparisons():
         image_dir = os.path.join(tmp_dir, IMAGE_SUBDIR)
         assert likelihood_comparison_pairs(os.path.join(tmp_dir, "absent")) == []
         for name in ("a-vs-b.png", "a-vs-b-side-by-side.png", "c-vs-d.png"):
-            with open(os.path.join(comparisons, name), "wb") as f:
-                f.write(b"png-" + name.encode())
+            Path(os.path.join(comparisons, name)).write_bytes(b"png-" + name.encode())
         # Newest first: `c-vs-d` was written last, so it leads.
         os.utime(os.path.join(comparisons, "c-vs-d.png"), (2 << 30, 2 << 30))
         pairs = likelihood_comparison_pairs(comparisons)
@@ -3249,8 +3090,7 @@ def _self_check_index_toolbar():
         assert '<select id="ns-filter-param-range" disabled>' in toolbar, toolbar
         assert '<select id="ns-sort">' in toolbar, toolbar
         assert 'id="ns-compare-panel" hidden' in toolbar, toolbar
-        # The ranges map sits inside a <script> element, whose content HTML
-        # never entity-decodes - it must stay raw JSON, not html.escape'd.
+        # Script content is never entity-decoded, so it must stay raw JSON.
         assert '"channel_count": ["2-6"]' in toolbar, toolbar
         assert "&quot;" not in toolbar, toolbar
         assert json.loads(toolbar.split('id="ns-param-ranges">')[1].split("</script>")[0]) == {
@@ -3348,23 +3188,20 @@ def _self_check_index_facts_cache():
             assert (facts[a]["succeeded"], facts[a]["failed"]) == (1, 1), facts[a]
             assert sorted(parsed) == sorted([a, b]), parsed
 
-            # A second build reparses nothing: this is the whole point, and what
-            # made `./ri report --last 1` reparse every summary on disk.
+            # A second build reparses nothing.
             parsed.clear()
             again = index_facts_for([a, b], out_dir)
             assert again == facts, again
             assert parsed == [], parsed
 
-            # A summary that changed is reparsed; file_stamp carries mtime_ns,
-            # but rewrite the size too so a coarse clock cannot hide the change.
+            # Change size too so a coarse mtime clock cannot hide the change.
             parsed.clear()
             a = write_summary("a", [{"eval_id": 1}, {"eval_id": 2}, {"eval_id": 3}])
             moved = index_facts_for([a, b], out_dir)
             assert parsed == [a], parsed
             assert moved[a]["succeeded"] == 3, moved[a]
 
-            # --force ignores what is cached, and a run no longer on the index
-            # is dropped rather than kept forever.
+            # --force ignores the cache; runs off the index are dropped.
             parsed.clear()
             index_facts_for([a], out_dir, force=True)
             assert parsed == [a], parsed
@@ -3459,9 +3296,7 @@ def _self_check_shared_axes_dedupe():
         scanned.append(ax) or real_scan(ax, which)
     )
     try:
-        # sharex/sharey False with axes that do share is the anesthetic case:
-        # it is what sends pandas into the per-axis _has_externally_shared_axis
-        # scan this dedupe removes.
+        # Unshared flags on shared axes: the anesthetic case behind the per-axis scan.
         args = dict(
             axarr=flat, nplots=4, naxes=4, nrows=2, ncols=2, sharex=False, sharey=False
         )
@@ -3621,22 +3456,19 @@ def _self_check_labelled_column_shortcut():
     same(lambda: LabelledDataFrame([[0.0, 1.0], [2.0, 3.0]], columns=labelled), "a")
     # A key that names the whole (param, label) pair instead of the param.
     same(lambda: LabelledDataFrame([[0.0, 1.0]], columns=labelled), ("b", "$b$"))
-    # Labels on the index as well - the shortcut still has to pick the
-    # candidate that leaves the index alone.
+    # Index labels too: the shortcut must leave the index alone.
     same(
         lambda: LabelledDataFrame(
             [[0.0, 1.0], [2.0, 3.0]], index=labelled, columns=labelled
         ),
         "b",
     )
-    # A key that leaves a column level behind: every candidate is 2-D, so the
-    # search falls through to its level count and keeps a *different* one.
+    # A key leaving a column level: all candidates are 2-D, so another one wins.
     nested = MultiIndex.from_tuples(
         [("g", "a", "$a$"), ("g", "b", "$b$")], names=["group", "params", "labels"]
     )
     same(lambda: LabelledDataFrame([[0.0, 1.0]], columns=nested), "g")
-    # Nothing labelled at all, and a Series rather than a frame: both outside
-    # the shortcut's guards.
+    # Unlabelled, and a Series: both outside the shortcut's guards.
     same(lambda: LabelledDataFrame([[0.0, 1.0]], columns=["a", "b"]), "a")
     assert LabelledSeries([0.0, 1.0], index=labelled)["a"] == searched(
         LabelledSeries([0.0, 1.0], index=labelled), "a"
@@ -3802,8 +3634,7 @@ def _self_check_run_page_split():
 
         images_page = render_run_images_page(summary_path)
         assert 'href="r2d2-run.html"' in images_page, images_page
-        # Neither evaluation kept an image, so there is nothing to show; a
-        # gallery of dashes is what _self_check_pagination guards against.
+        # Neither evaluation kept an image, so no gallery of dashes.
         assert "eval-gallery" not in images_page, images_page
         assert "No evaluation images" in images_page, images_page
     finally:
@@ -3811,12 +3642,7 @@ def _self_check_run_page_split():
 
 
 def _self_check_unpruned_gallery():
-    """A run whose images are all still on disk still gets a bounded gallery.
-
-    prune_run_artefacts() only runs when a run ends, so this is every run that
-    `./ri report --live` looks at - and one card and one PNG per evaluation is
-    what made that build take ten minutes.
-    """
+    """A live run with every image on disk still gets a bounded gallery."""
     global render_fits_image, synthesize_truth_array, image_dir
 
     import shutil
@@ -3827,8 +3653,7 @@ def _self_check_unpruned_gallery():
         run_dir = os.path.join(tmp_dir, "r2d2-live")
         os.makedirs(os.path.join(run_dir, "evals"))
         image = os.path.join(run_dir, "evals", "kept.fits")
-        with open(image, "wb") as f:
-            f.write(b"not really a fits")
+        Path(image).write_bytes(b"not really a fits")
         count = 500
         summary_path = os.path.join(run_dir, LIVE_SUMMARY_NAME)
         with open(summary_path, "w") as f:
@@ -3837,8 +3662,7 @@ def _self_check_unpruned_gallery():
                 "live": True,
                 "metric": "snr",
                 "parameter_space": [],
-                # Nothing pruned: every evaluation still names an image that is
-                # really there, which is what a run in progress looks like.
+                # Nothing pruned, like a run in progress.
                 "evaluations": [
                     {
                         "eval_id": i,
@@ -3868,8 +3692,7 @@ def _self_check_unpruned_gallery():
               "paths": {"eval_dir": f"eval-{i:04d}-abc"}} for i in range(count)]
         ))
         assert cards == expected, (cards, expected)
-        # The bound is the point: a card each would be 500 of them, and the run
-        # this was found on had 87k.
+        # Bounded: a card each would be 500 (the real run had 87k).
         assert cards < count // 4, (cards, count)
         assert f"Showing {cards} of {count} evaluations" in gallery, gallery
     finally:
@@ -3901,14 +3724,12 @@ def _self_check_pagination():
         with open(summary_path, "w") as f:
             json.dump(summary, f)
 
-        # The raw table lives on its own page: keeping it off the run page is
-        # what stops profiling below it waiting on hundreds of kilobytes.
+        # The raw table lives on its own page.
         page = render_nested_sampling_run(summary_path, likelihood_html="")
         assert "eval-table" not in page, page
         assert 'href="r2d2-run-evaluations.html"' in page, page
 
-        # Only page one is real markup; the rest waits as script text, so the
-        # browser never builds thousands of rows it is not showing.
+        # Only page one is markup; the rest is script text.
         table_page = render_run_evaluations_page(summary_path)
         assert f'data-page-size="{EVALS_PER_PAGE}"' in table_page, table_page
         body = table_page[table_page.index("<tbody"):table_page.index("</tbody>")]
@@ -3920,10 +3741,8 @@ def _self_check_pagination():
 
         out_path = os.path.join(tmp_dir, "page.html")
         write_html_doc(out_path, "t", "s", table_page)
-        with open(out_path) as f:
-            doc = f.read()
-        # The paginator ships with the page, and a no-JS reader is told why
-        # only the first page is there.
+        doc = Path(out_path).read_text()
+        # The paginator ships, and no-JS readers are told why only page one shows.
         assert "[data-page-size]" in doc, doc
         assert "JavaScript is off" in doc, doc
     finally:
@@ -3931,15 +3750,13 @@ def _self_check_pagination():
 
     assert (EVALS_PER_PAGE, IMAGES_PER_PAGE) == (100, 20)
 
-    # Only evaluations that kept an image get a card: a dash per imageless
-    # evaluation used to be most of the gallery page's bytes.
+    # Only evaluations that kept an image get a card.
     tmp_dir = tempfile.mkdtemp(prefix="ns-report-gallery-")
     try:
         run_dir = os.path.join(tmp_dir, "r2d2-run")
         os.makedirs(os.path.join(run_dir, "evals"))
         kept = os.path.join(run_dir, "evals", "kept.fits")
-        with open(kept, "wb") as f:
-            f.write(b"not really a fits")
+        Path(kept).write_bytes(b"not really a fits")
         summary_path = os.path.join(run_dir, "summary.json")
         with open(summary_path, "w") as f:
             json.dump({
@@ -3983,8 +3800,7 @@ def _self_check_pagination():
         assert NO_IMAGE not in gallery, gallery
         assert f"Showing {shown} of {shown + 2} evaluations" in gallery, gallery
         assert f"View {shown} evaluation images" in page, page
-        # Pagination still applies to what is left, and only page one is DOM:
-        # off-page thumbnails cannot be fetched from inside script text.
+        # Pagination still applies, and only page one is DOM.
         assert f'data-page-size="{IMAGES_PER_PAGE}"' in gallery, gallery
         visible = gallery[gallery.index("eval-gallery"):gallery.index("<noscript>")]
         assert visible.count("<img ") == IMAGES_PER_PAGE, visible.count("<img ")
@@ -3992,8 +3808,7 @@ def _self_check_pagination():
     finally:
         shutil.rmtree(tmp_dir)
 
-    # A bar per evaluation used to widen the strip past any viewport, so long
-    # runs bucket down to a drawable number of bars.
+    # Long runs bucket bars so the strip fits the viewport.
     many = [{"eval_id": i, "objective": float(1000 - i)} for i in range(1000)]
     glance = render_eval_glance_summary(many, "snr", 0)
     bars = glance.count("eval-strip-cell")

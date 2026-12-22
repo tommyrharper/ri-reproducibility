@@ -272,8 +272,7 @@ def history(times: list[float]) -> dict[str, object] | None:
     counts = [int(c) for c in sums]  # _bucket sums floats; these are tallies
     peak = max(counts)
     return {
-        # Scaled to the run's own peak: this answers "what changed", and an
-        # absolute scale shared with nothing else would only flatten it.
+        # Scaled to the run's own peak: it answers "what changed".
         "bar": "".join(HISTORY_EMPTY if c == 0
                        else HISTORY_LEVELS[(c * len(HISTORY_LEVELS) - 1) // peak]
                        for c in counts),
@@ -291,9 +290,8 @@ def occupancy(times: list[float], costs: list[float | None],
     if binned is None:
         return None
     seconds, width = binned
-    # Clamped for the same reason the `imaging` line clamps: an evaluation is
-    # attributed to the slice it *finished* in while its cost was spent partly
-    # in the one before, so a slice can bank more imaging seconds than it had.
+    # Clamped: an evaluation counts in the slice it finished in, though part of
+    # its cost fell in the one before.
     fractions = [min(s / (width * procs), 1.0) for s in seconds]
     return {
         "bar": "".join(HISTORY_EMPTY if f == 0 else
@@ -442,12 +440,9 @@ def evaluation_scan(run_dir: Path, procs: int = 0,
     imaging_costs = [r.wall_seconds for r in records if r.wall_seconds is not None]
     if imaging_costs:
         threshold = max(threshold, STALL_COST_FACTOR * statistics.median(imaging_costs))
-    # Restart downtime is already reported and excluded from stall gaps. Open
-    # the match one second early: restart stamps are whole seconds, mtimes are
-    # fractional.
+    # Restart downtime is excluded from stall gaps and rates. Match one second
+    # early: restart stamps are whole seconds, mtimes fractional.
     downtime = restart_times(run_dir)
-    # Rates use running time, matching this downtime mask and avoiding a
-    # self-healed run appearing slow because of its stopped interval.
     explained = [gap > threshold
                  and any(start - RESTART_STAMP_SECONDS <= t <= start + gap for t in downtime)
                  for start, gap in zip(times, gaps)]
@@ -469,15 +464,12 @@ def evaluation_scan(run_dir: Path, procs: int = 0,
     window = max(RATE_WINDOW, len(times) // RATE_WINDOW_DIVISOR)
     if len(times) >= 2 * window:
         recent_times = times[-window:]
-        # Capped, but never below the floor: a run too slow to fit fifty
-        # evaluations inside the cap still gets a sample, just a longer one.
+        # Capped, but never below RATE_WINDOW evaluations.
         cutoff = times[-1] - RATE_WINDOW_MAX_SECONDS
         capped = [t for t in recent_times if t >= cutoff]
         if len(capped) >= RATE_WINDOW:
             recent_times = capped
-        # Through _elapsed, so a restart's or a resume's downtime comes out of
-        # this window exactly as it comes out of the span beside it - a resume
-        # lands inside it precisely when someone is watching the run.
+        # Through _elapsed so downtime comes out of this window as out of the span.
         recent_span = _elapsed(len(times) - len(recent_times))
         overall_rate = len(times) * 60 / span if span > 0 else None
         if recent_span > 0 and overall_rate:
@@ -503,8 +495,7 @@ def evaluation_scan(run_dir: Path, procs: int = 0,
     if span >= MIN_RATE_SPAN_SECONDS and len(gaps) >= 2 * RATE_WINDOW:
         recent_cost = _median(records[-RATE_WINDOW:], "wall_seconds")
         recent_peak_memory = _median(records[-RATE_WINDOW:], "peak_memory_bytes")
-        # +1: RATE_WINDOW records span RATE_WINDOW - 1 gaps, one fewer than the
-        # rate above measures over.
+        # +1: RATE_WINDOW records span RATE_WINDOW - 1 gaps.
         recent_busy_ranks = _duty(records[-RATE_WINDOW:],
                                   _elapsed(len(gaps) + 1 - RATE_WINDOW))
 
@@ -516,16 +507,13 @@ def evaluation_scan(run_dir: Path, procs: int = 0,
                       if sample else None)
     rate = (len(times) * 60 / span if span >= MIN_RATE_SPAN_SECONDS else None)
 
-    # A resumed PolyChord run loses evaluations after its checkpoint because
-    # they are re-imaged; WSClean resumes reuse them. A fresh restart costs
-    # nothing here because its deterministic seed regenerates the same stream.
+    # A resume loses evaluations after the checkpoint: they are re-imaged over
+    # different proposals (see docs/run-health.md, "at risk").
     banked = bisect.bisect_right(times, checkpoint) if checkpoint else len(times)
     at_risk_seconds = None
     if checkpoint and len(times) > banked:
-        # To the last evaluation rather than to now, so a stopped run reports
-        # the work it is holding rather than growing it while nobody runs it,
-        # and minus any downtime inside the window for the same reason every
-        # other duration here drops it.
+        # To the last evaluation, not now, minus downtime, so a stopped run's
+        # figure does not grow.
         at_risk_seconds = (times[-1] - checkpoint
                            - sum(gap for start, gap, skip in zip(times, gaps, explained)
                                  if skip and start >= checkpoint))
@@ -599,16 +587,14 @@ def restart_budget(run_dir: Path, retries: int | None,
         if when is None:
             continue
         if " resumed " in line:
-            # `./ri resume` runs its own run_with_retries, which starts at
-            # attempt 0 whatever the restarts before it cost.
+            # `./ri resume` starts its own run_with_retries at attempt 0.
             used, boundary = 0, when
             continue
         if when - boundary >= RETRY_RESET_SECONDS:
             used = 0
         used, boundary = used + 1, when
-    # The attempt now running earns the reset the moment it clears the window,
-    # not when it eventually dies - the loop checks elapsed time before the
-    # budget - so a run hours past its last restart has its whole budget back.
+    # The running attempt earns its reset once it clears the window: the loop
+    # checks elapsed time before the budget.
     if now - boundary >= RETRY_RESET_SECONDS:
         used = 0
     return {"limit": retries, "used": min(used, retries),
@@ -620,8 +606,7 @@ def log_tail(run_dir: Path) -> dict[str, object] | None:
     try:
         with path.open("rb") as handle:
             handle.seek(0, os.SEEK_END)
-            # Enough to hold every rank's copy: the one real crash captured
-            # here was 15 tracebacks in 18KB.
+            # Room for every rank's traceback (one crash: 15 in 18KB).
             handle.seek(max(0, handle.tell() - 65536))
             lines = [line.strip() for line in
                      handle.read().decode("utf-8", "replace").splitlines() if line.strip()]
@@ -669,8 +654,7 @@ def sampler_stats(run_dir: Path) -> dict[str, object] | None:
         except OSError:
             return None
         found: dict[str, object] = {}
-        # The global evidence, which is the first `log(Z)` in the file - the
-        # per-cluster ones below it are `log(Z_1)` and so on.
+        # Global evidence; per-cluster ones below are `log(Z_1)` etc.
         match = re.search(r"^log\(Z\)\s*=\s*(\S+)\s*\+/-\s*(\S+)", text, re.MULTILINE)
         if match:
             try:
@@ -706,14 +690,11 @@ def evidence_forecast(run_dir: Path, stats: dict[str, object] | None,
         total, estimated = max_ndead, False
     else:
         live = live_loglikelihoods(run_dir)
-        # Before the first e-fold the live set is still the prior and the
-        # ratio is ~1, so the forecast would be reporting the constant
-        # nlive*ln(1/ratio) and nothing about this run.
+        # Before the first e-fold the live set is still the prior, so the
+        # forecast would be a constant, nlive*ln(1/ratio).
         if "log_z" not in stats or not live or ndead < nlive:
             return None
-        # Shifted by the largest live likelihood before exponentiating, so a
-        # metric with real dynamic range cannot overflow the mean. The metrics
-        # used here span ~0.006 nats and would be safe either way.
+        # Shifted by the peak before exponentiating so the mean cannot overflow.
         peak = max(live)
         log_z_live = (-ndead / nlive + peak
                       + math.log(sum(math.exp(x - peak) for x in live) / len(live)))
@@ -770,9 +751,8 @@ def own_process_tree(processes: list[dict[str, object]]) -> set[int]:
 
 def _cpu_seconds(pid: int) -> float | None:
     try:
-        # The comm field can itself contain spaces and brackets, so everything
-        # before the last ") " is skipped rather than parsed. What is left
-        # starts at `state`, which makes utime and stime fields 11 and 12.
+        # comm may contain spaces and brackets, so skip past the last ") ";
+        # from `state` on, utime and stime are fields 11 and 12.
         fields = Path(f"/proc/{pid}/stat").read_text().rsplit(") ", 1)[1].split()
         return (int(fields[11]) + int(fields[12])) / os.sysconf("SC_CLK_TCK")
     except (OSError, ValueError, IndexError):
@@ -807,8 +787,7 @@ def cpu_busy_fractions(pids: list[int]) -> dict[int, float]:
         # /proc resolves to a percent, so a second is a long enough sample.
         before, interval = fine, 1.0
     else:
-        # `ps` counts whole seconds, so the interval has to be long enough that
-        # the rounding does not swamp the difference.
+        # `ps` counts whole seconds, so sample long enough to beat rounding.
         before, interval = _cpu_seconds_from_ps(pids), 5.0
     time.sleep(interval)
     after = ({pid: _cpu_seconds(pid) for pid in pids} if interval == 1.0
@@ -849,24 +828,17 @@ def describe(run_dir: Path, processes: list[dict[str, object]],
     effective_busy = dict(busy or {})
     job = (queued_jobs() if jobs is None else jobs).get(run_dir.resolve().name)
     spinning = spinning_ranks(ranks, effective_busy)
-    # RSS, so shared pages are counted once per process holding them. The
-    # imager workers are separate containers with separate model copies, so on
-    # the run this exists for the sum lands within a percent of what the host
-    # reports as used - and overcounting is the safe direction for a number
-    # read to answer "can another run fit".
+    # RSS double-counts shared pages, but workers hold separate model copies,
+    # so the sum is close; overcounting is safe for "can another run fit".
     resident_mb = sum(int(p["rss_mb"]) for p in owned)
     cores_busy = sum(effective_busy.get(int(p["pid"]), 0.0) for p in owned)
-    # Swap is read here rather than hoisted into main the way `busy` is: it is
-    # a handful of /proc reads with no sample interval to share.
+    # Not hoisted into main like `busy`: no sample interval to share.
     if swapped is None:
         swapped = swap_mb([int(p["pid"]) for p in owned])
     swapped_mb = sum(swapped.get(int(p["pid"]), 0) for p in owned)
-    # A process with more of itself on disk than in memory has to be paged back
-    # in before it can do anything. Self-relative rather than a threshold in
-    # GB: on the run this exists for, every healthy imager worker keeps ~70MB
-    # of cold startup pages swapped against a 3.2GB footprint and costs
-    # nothing, while the one worker the host squeezed sat at 52MB resident
-    # against 2.9GB swapped - parked, and invisible in every number here.
+    # More on disk than in memory means it must page back in before working.
+    # Self-relative, not a GB threshold: healthy workers keep ~70MB of cold
+    # pages swapped, which costs nothing.
     paged_out = [p for p in owned
                  if swapped.get(int(p["pid"]), 0) > max(int(p["rss_mb"]), PAGED_OUT_MB)]
     tail = log_tail(run_dir)
@@ -893,19 +865,13 @@ def describe(run_dir: Path, processes: list[dict[str, object]],
                   else "stalled" if idle is not None and idle > stale_seconds
                   else "healthy")
     elif watched is not None:
-        # A run whose ranks vanished mid-search and whose client is already
-        # back is a self-heal restart, not a fresh start - `run_stage` is
-        # "starting up" only before anything has touched `chains/` at all, so
-        # a run with a live point file or a checkpoint already has the
-        # progress a first-time STARTING would wrongly promise is not there
-        # yet.
+        # Anything already in `chains/` means a self-heal restart, not a fresh
+        # start.
         status = "starting" if run_stage == "starting up" else "restarting"
     else:
         status = "stopped"
 
-    # Only for a run that is still going: a stopped run's remaining dead
-    # points are not remaining, they are lost, and its hours-left would be
-    # counted off a rate that stopped.
+    # Only for a run still going: a stopped run's remaining points are lost.
     stats = sampler_stats(run_dir)
     forecast = None
     if status in ("healthy", "stalled", "starting", "restarting"):
@@ -916,9 +882,8 @@ def describe(run_dir: Path, processes: list[dict[str, object]],
                             int(scan["completed_by_checkpoint"]))
             if stats and "ndead" in stats else None)
     if forecast and float(scan["span_seconds"] or 0) >= MIN_RATE_SPAN_SECONDS:
-        # Dead points per second over the run's own life. Not the evaluation
-        # rate: the two are related by the sampler efficiency this line exists
-        # to make visible, and that efficiency changes as the search moves.
+        # Dead points per second, not evaluations: sampler efficiency between
+        # them changes as the search moves.
         now = int(forecast["dead_points_now"])
         left = int(forecast["total_dead_points"]) - now
         rate = now / float(scan["span_seconds"])
@@ -937,9 +902,7 @@ def describe(run_dir: Path, processes: list[dict[str, object]],
             f"{failed} of {completed} evaluations scored FAILURE_OBJECTIVE, which "
             "PolyChord maximizes - the run is chasing its own failures"
         )
-    # Only reached when the overall ratio is fine, which is the whole point: an
-    # imager that breaks part-way through a long run stays under that ratio for
-    # hours while every point it adds from now on is a failure.
+    # An imager that breaks part-way stays under the overall ratio for hours.
     elif scan["recent_failed"] is not None \
             and int(scan["recent_failed"]) >= RECENT_FAILURE_FRACTION * RATE_WINDOW:
         warnings.append(
@@ -948,24 +911,16 @@ def describe(run_dir: Path, processes: list[dict[str, object]],
             "- the imager broke part-way through, and the search is now feeding on it"
         )
     if status == "stalled":
-        # What happens next, not just what has stopped. `_ns_stall_watchdog`
-        # is the only thing that acts on a run that is alive and landing
-        # nothing, and until run.env recorded its timeout nothing here could
-        # say when - so a stalled run read as a dead end when it was minutes
-        # from healing itself, and a run whose watchdog was gone read exactly
-        # the same. Silent for runs from before that was recorded: guessing
-        # the default would be a promise the run never made.
+        # Say when `_ns_stall_watchdog` will act. Silent for runs whose
+        # run.env predates NS_STALL_TIMEOUT: guessing the default would mislead.
         timeout = _setting(run_env, "NS_STALL_TIMEOUT")
         due = ""
         if timeout == 0:
             due = ("; --stall-timeout 0 turned the stall watchdog off, "
                    "so nothing will end this")
         elif timeout and idle is not None:
-            # The watchdog polls rather than sleeping to the deadline, so its
-            # kill lands inside one poll of the timeout and not on it. A
-            # countdown that has just run out is due; only a run still stalled
-            # past that window is one no watchdog is left to kill, which is
-            # the case where waiting is the wrong thing to do.
+            # The watchdog polls, so its kill lands within one poll of the
+            # timeout; only past that is the watchdog presumed gone.
             if idle < timeout:
                 due = ("; the stall watchdog kills and restarts it in "
                        f"{format_elapsed(timeout - idle)}")
@@ -978,20 +933,14 @@ def describe(run_dir: Path, processes: list[dict[str, object]],
             f"are still running" + due
         )
     if status == "stopped":
-        # What the log said, because "why" is the question a stopped run raises
-        # and this is the only artifact that answers it. Runs from before
-        # run.log was captured have none, hence the plain form.
+        # run.log answers "why"; older runs have none, hence the plain form.
         ending = ""
         if tail:
             copies = int(tail["occurrences"])
             ending = (f'; run.log ends "{tail["line"]}"'
                       + (f" (x{copies} ranks)" if copies > 1 else ""))
-        # `stage` is "sampling" exactly when PolyChord left a .resume file, so
-        # it is also the answer to what `./ri resume` will do: without one
-        # there are no live points on disk and the sampler starts over, and
-        # calling that "continue it" overstated what three runs on this host
-        # had (they died during startup with nothing scored). The evaluations
-        # that were scored are still reused - they go into the point cache.
+        # "sampling" means a .resume file exists; without one the sampler
+        # starts over, reusing scored evaluations via the point cache.
         warnings.append(
             f"stopped before finishing{ending}; "
             + (f"continue it with ./ri resume {resume_target(run_dir)}"
@@ -1000,10 +949,7 @@ def describe(run_dir: Path, processes: list[dict[str, object]],
                f"./ri resume {resume_target(run_dir)} reuses the evaluations "
                "already scored and drops the rest")
         )
-    # A run that reached the end of sampling and was killed writing its
-    # summary is not the same failure as one that stopped mid-flight, so it
-    # says so on its own line: nothing stopped it, and what it needs is not a
-    # continuation but a rewrite of the one file every other tool reads.
+    # Killed while writing its summary: it needs a rewrite, not a continuation.
     if status == "stopped" and (run_dir / "summary.json").exists():
         warnings.append(
             "its summary.json is half written, so no report, merge or profile can "
@@ -1033,16 +979,9 @@ def describe(run_dir: Path, processes: list[dict[str, object]],
             "its containers, but nothing is left to restart it if it dies (./ri resume "
             f"{resume_target(run_dir)} after it does) or to remove the sidecars when it stops"
         )
-    # All but one, because rank 0 is PolyChord's administrator and does nothing
-    # else - and only once evaluations have stopped landing, which is the
-    # clause doing the real work here. The spin count on its own says nothing:
-    # four independent measurements of one healthy 16-rank R2D2 run, across an
-    # hour, gave 1, 2, 7 and 15, as the sampler alternated between imaging in
-    # parallel and synchronising. Each was reproducible for as long as its
-    # phase lasted - a count sampled for a minute lands there just as
-    # confidently as one sampled once - so all-but-one spinning is a coin flip
-    # on timing rather than a fault. What no phase of a working run produces is
-    # a minute with nothing completed.
+    # All but one (rank 0 is PolyChord's administrator), and only once nothing
+    # has landed: a healthy run's spin count swings from 1 to 15 between
+    # phases, but no working phase goes a minute with nothing completed.
     if ranks and spinning >= max(1, len(ranks) - 1) and idle is not None \
             and idle > SPIN_IDLE_SECONDS:
         warnings.append(
@@ -1050,30 +989,16 @@ def describe(run_dir: Path, processes: list[dict[str, object]],
             f"completed in {idle:.0f}s - the signature of every rank spinning in "
             "one MPI collective"
         )
-    # Throughput is measured and shown but deliberately not warned on. A run
-    # can collapse to a fraction of its own rate without ever going quiet long
-    # enough to look stalled - a live 16-rank R2D2 search fell from ~25/min to
-    # ~5/min for ten minutes, passing every check here - so silence would hide
-    # it. But the same run then recovered to ~37/min with nothing done to it:
-    # five minute bins of 104, 23, 26, 93 against a 104-165 baseline. One
-    # observed dip, one observed recovery, and no established trigger, is not
-    # enough to tell a human that something needs doing. Showing the number and
-    # letting them judge is what the evidence supports; warning on a phase that
-    # heals itself would teach them to ignore the warnings that do not.
-    #
-    # A tenth of the run, not a twentieth: a few percent is the ordinary spread
-    # of evaluation cost across the parameter space, and the deadlock this
-    # number exists to catch cost 23-27% before the watchdogs absorbed it.
+    # Throughput dips are shown, not warned on: they heal themselves (see
+    # docs/run-health.md, "activity"). A tenth, not less: a few percent is
+    # ordinary cost spread; the deadlock this catches cost 23-27%.
     if float(scan["stall_fraction"]) > 0.10:
         warnings.append(
             f"{scan['stall_fraction']:.0%} of running time lost to gaps over "
             f"{scan['stall_threshold_seconds']:.0f}s"
         )
-    # Pages on disk are a warning only while something is waiting on them, and
-    # `memory_stall_pct` is the kernel's own answer to that; None means the host
-    # cannot be asked, where the unconditional warning is the best reading left.
-    # The swapped total stays on the `resources` line either way - what is
-    # withheld is the claim that it is costing evaluation time.
+    # Warn only while the kernel reports memory stalls; None (no PSI) warns
+    # unconditionally. The swapped total stays on `resources` either way.
     if paged_out and (memory_stall_pct is None or memory_stall_pct >= MEMORY_STALL_PERCENT):
         worst = max(paged_out, key=lambda p: swapped.get(int(p["pid"]), 0))
         one = len(paged_out) == 1
@@ -1134,9 +1059,8 @@ def describe(run_dir: Path, processes: list[dict[str, object]],
         "forecast": forecast,
         "log_tail": tail,
         "restarts": restarted,
-        # Only for a run that can still crash: what a finished or stopped run
-        # had left is history, and a stopped run's "0 left" would read as the
-        # reason it stopped when the reason is in its run.log.
+        # Only for a run that can still crash: a stopped run's "0 left" would
+        # read as why it stopped.
         "restart_budget": (restart_budget(run_dir, _setting(run_env, "NS_RETRIES"),
                                           restarted, time.time())
                            if status in ("healthy", "stalled", "starting", "restarting") else None),
@@ -1163,11 +1087,8 @@ def host_report() -> dict[str, object]:
             f"{memory}MB available is below the {HEADROOM_MB}MB headroom rank-budget.sh "
             "keeps free; a new run will refuse to size itself"
         )
-    # What the shortage is costing, as against how large it is. io as well as
-    # memory because they are the two this workload can lose real time to and
-    # they are read from the same place at the same price - one file each, no
-    # sample interval - while cpu pressure on a box deliberately run at every
-    # core busy is the normal state and says nothing.
+    # Memory and io pressure: what the shortage costs. cpu pressure is normal
+    # on a host run at every core busy.
     memory_pressure = pressure("memory")
     io_pressure = pressure("io")
     memory_stall = memory_pressure["avg300"] if memory_pressure else None
@@ -1187,10 +1108,8 @@ def host_report() -> dict[str, object]:
         "memory_stall_percent": memory_stall,
         "total_mb": meminfo_mb("MemTotal"),
         "swap_total_mb": swap_total,
-        # Reported, never warned on: swap in use says the host went over at
-        # some point, which may have been days ago and cost nothing since.
-        # What is actionable is whose pages are out there, and that is the
-        # per-run paged_out warning.
+        # Never warned on: used swap may be days old. The per-run paged_out
+        # warning is the actionable one.
         "swap_used_mb": (swap_total - swap_free
                          if swap_total is not None and swap_free is not None else None),
         "disk_free_bytes": space[0] if space is not None else None,
@@ -1204,11 +1123,8 @@ def host_report() -> dict[str, object]:
 # --- rendering ---------------------------------------------------------------
 
 
-# Colour goes on the two things a reader scans a twenty-line-per-run report for
-# - the status word and the warnings - and on nothing else, because a report
-# where every line is coloured is one where no line stands out. Bold as well as
-# coloured so the headline still reads on a terminal whose palette makes one of
-# these hard to see.
+# Colour only the status word and warnings, so they stand out. Bold too, for
+# palettes where a colour is hard to see.
 GREEN, YELLOW, RED, CYAN = "32", "33", "31", "36"
 STATUS_COLORS = {"healthy": GREEN, "finished": GREEN, "starting": CYAN,
                  "restarting": CYAN, "queued": CYAN, "stalled": RED, "stopped": RED}
@@ -1246,21 +1162,14 @@ def format_hours(hours: float) -> str:
 def format_clock(hours: float, now: float | None = None) -> str:
     now = time.time() if now is None else now
     end = now + hours * 3600
-    # The calendar date rather than tm_yday, which repeats every year and would
-    # drop the day name off a wait that lands on the same date next year.
+    # Full date, not tm_yday, which repeats yearly.
     same_day = time.localtime(end)[:3] == time.localtime(now)[:3]
     return time.strftime("%H:%M" if same_day else "%a %H:%M", time.localtime(end))
 
 
 def render(run: dict[str, object]) -> None:
-    # The headline is the whole report for anyone who does not read to the
-    # bottom, so it never says HEALTHY over a body that is warning - which is
-    # what a run holding a paged-out worker printed, one word above the warning
-    # naming it and with an exit status of 1. `healthy` is the only status word
-    # that is a claim about the run rather than a point in its lifecycle, so it
-    # is the one that steps aside; the others (STALLED, STOPPED) already say
-    # trouble and only gain the count. That count is the exit status made
-    # visible: no suffix on any run and no host warning is exactly exit 0.
+    # Never HEALTHY over warnings: it is the only status that is a claim, so it
+    # becomes RUNNING. The count mirrors the exit status.
     warnings = list(run["warnings"])
     headline = str(run["status"])
     color = STATUS_COLORS.get(headline)
@@ -1268,9 +1177,7 @@ def render(run: dict[str, object]) -> None:
         if headline == "healthy":
             headline = "running"
         headline += f" - {len(warnings)} warning{'' if len(warnings) == 1 else 's'}"
-        # Amber for anything warning that is not already red: FINISHED,
-        # STARTING and RESTARTING carry warnings too, and a green headline
-        # over a warning is the exact miscue the rename above exists to avoid.
+        # Amber for any warning headline not already red.
         if color != RED:
             color = YELLOW
     print(f"{run['name']}  {run['algorithm']}  {paint(headline.upper(), color)}")
@@ -1288,69 +1195,41 @@ def render(run: dict[str, object]) -> None:
     idle = run["last_activity_seconds"]
     rate = run["evals_per_minute"]
     slowdown = run["slowdown_factor"]
-    # Where the count will next move past, so a reader coming back has
-    # something to compare against rather than a number that looks stuck.
-    # "past" because nlive is the cadence PolyChord checkpoints on, not the
-    # size of the jump: six writes on one nlive=50 run moved the count by 57,
-    # 56, 60, 57, 56, 56. A floor, not a band fitted to those - a short series
-    # cannot carry one, which is the over-reading this line exists to prevent.
-    # Only for a run still going: a finished or dead run's count never moves
-    # again, and promising a next value would make it read as work still to
-    # come.
+    # "past" because nlive is the checkpoint cadence, not the jump size (see
+    # docs/run-health.md). Only for a run still going.
     next_update = ""
     if run["status"] in ("healthy", "stalled", "starting", "restarting") \
             and settings.get("NS_NLIVE", "").isdigit() \
             and run["checkpoint_age_seconds"] is not None:
         next_update = f", next past ~{int(run['dead_points']) + int(settings['NS_NLIVE'])}"
     lines = [
-        # Only for a run this checkout did not start. The default report now
-        # reaches every run with ranks on the host, and two worktrees' runs
-        # otherwise render as two identical names over one shared host block.
+        # Only for another checkout's run, which could share this one's name.
         *([("path", str(run["path"]))]
           if not is_local_run(Path(str(run["path"]))) else []),
-        # The dead-point count never appears without how old it is. PolyChord
-        # writes it every ~nlive points, so it is stale by design between
-        # writes and a frozen-looking count means nothing on its own.
+        # Always with its age: PolyChord writes it only every ~nlive points.
         ("stage", f"{run['stage']}, {run['dead_points']} dead points"
                   + (f" as of {format_elapsed(float(run['checkpoint_age_seconds']))} ago"
                      f"{next_update}"
                      if run["checkpoint_age_seconds"] is not None else "")),
-        # ...and what standing behind that checkpoint costs, which is the half
-        # of "3m53s ago" nobody can work out for themselves. A restart carries
-        # on from the checkpoint's dead points and re-images its way back with
-        # different proposals - the seed that makes a from-scratch restart free
-        # is re-drawn from the top on a resume, so the point cache answers none
-        # of it (measured: a killed WSClean search and an uninterrupted control
-        # from the same seed shared every evaluation before the kill and none
-        # after the resume). Not a warning: on a healthy run this only ever
-        # grows until the next checkpoint lands, and there is nothing to do
-        # about it. Withheld from a finished run, which has nothing to redo.
+        # What a restart would redo (see docs/run-health.md, "at risk"). Not a
+        # warning: nothing can be done about it.
         *([("at risk", f"{run['at_risk']} evaluations scored since that checkpoint"
                        + (f", {format_elapsed(float(run['at_risk_seconds']))} of imaging "
                           "a restart would redo"
                           if run["at_risk_seconds"] else ""))]
           if int(run["at_risk"] or 0) and run["status"] != "finished" else []),
-        # Directories without a metrics.json are evaluations in flight only
-        # while something is still flying them. On a run with no ranks left
-        # they are what the ranks were holding when it died, and calling those
-        # "in flight" reads as work still happening on a run that ended hours
-        # ago.
+        # With no ranks left, unfinished evaluations are abandoned, not in flight.
         ("progress", f"{run['completed']} evaluations, {run['in_flight']} "
                      + ("in flight" if run.get("flying", run["ranks"]) else "abandoned")),
         ("activity", "nothing yet" if idle is None else
                      f"last evaluation {format_elapsed(float(idle))} ago"
                      + (f", {rate:.1f}/min over {format_elapsed(float(run['span_seconds']))}"
                         if rate else "")
-                     # The span is running time, not age, so a run that was
-                     # ever stopped has to say where the difference went -
-                     # otherwise "over 18s" on a run four hours old reads
-                     # as a report of the wrong run.
+                     # The span is running time, so name the downtime.
                      + (f" + {format_elapsed(float(run['downtime_seconds']))} stopped"
                         if rate and float(run["downtime_seconds"] or 0) >= 1 else "")
-                     # Only when pace has changed materially, either
-                     # direction: two agreeing numbers say nothing. Labelled in
-                     # time, not evaluations - the window is a share of the
-                     # run, so its span is what the reader needs.
+                     # Only when pace has changed materially. Labelled in time:
+                     # the window is a share of the run.
                      + (f" ({run['recent_evals_per_minute']:.1f}/min over the last "
                         f"{format_elapsed(float(run['recent_span_seconds']))})"
                         if slowdown is not None and (
@@ -1385,10 +1264,7 @@ def render(run: dict[str, object]) -> None:
                        f"{_busy(run['recent_busy_ranks']).replace(' ranks', '')})")
         lines.append(("imaging", f"{float(cost):.1f}s per evaluation"
                                  + _busy(run["busy_ranks"]) + changed))
-    # ...and that occupancy as a shape, which is the one line here that says
-    # whether the hardware the run is holding has been earning its keep all
-    # along or only at the moment it was asked. Absolute scale, unlike
-    # `history` above: a full bar is every rank imaging.
+    # Absolute scale, unlike `history`: a full bar is every rank imaging.
     used = run["occupancy"]
     if used:
         assert isinstance(used, dict)
@@ -1397,11 +1273,7 @@ def render(run: dict[str, object]) -> None:
                        f"{float(used['high_fraction']):.0%} of "
                        f"{used['ranks']} ranks busy per "
                        f"{format_elapsed(float(used['bucket_seconds']))} slice")))
-    # What the search has actually found, and what each dead point cost it.
-    # Every other line here is operational; this one is the result, and the
-    # calls-per-dead-point is the sampler's own efficiency - the thing an
-    # evaluation rate is being spent on, and the only place a search that is
-    # working hard for nothing shows up as such.
+    # The result, plus calls per dead point: the sampler's own efficiency.
     stats = run["sampler"]
     if stats and "log_z" in stats:
         per_dead = ""
@@ -1413,27 +1285,17 @@ def render(run: dict[str, object]) -> None:
             "sampler",
             (f"logZ = {float(stats['log_z']):.3f} "
              f"+/- {float(stats['log_z_error']):.3f}{per_dead}")))
-    # The denominator a `--max-ndead -1` search otherwise has nowhere: without
-    # it, "healthy and fast" is all this report can say about a run that might
-    # be a tenth done or nearly finished.
+    # The denominator a `--max-ndead -1` search otherwise lacks.
     ahead = run["forecast"]
     if ahead:
         assert isinstance(ahead, dict)
         about = "~" if ahead["estimated"] else ""
         left = ahead.get("hours_remaining")
-        # The numerator is marked separately: with an explicit --max-ndead the
-        # total is exact and only the carried-forward count is an estimate.
+        # Marked separately: with --max-ndead only the carried-forward count is estimated.
         now = int(ahead["dead_points_now"])
         carried = "~" if now != int(ahead["dead_points"]) else ""
-        # An estimated total is only as fresh as the checkpoint it was computed
-        # from, and the carried-forward count can walk past it - at which point
-        # the arithmetic gives "~100% done, ~452 of ~452" and nothing left to
-        # run, which the live R2D2 search here printed for over three hours
-        # while it was still sampling. That is the one reading of this line
-        # that is flatly wrong, so a run that has overtaken its own estimate
-        # says so instead of claiming to be finished, and names the checkpoint
-        # that will revise it. Only a live run gets here at all: `describe`
-        # withholds the forecast entirely from one that has stopped.
+        # The carried-forward count can overtake an estimate from an old
+        # checkpoint; say so rather than print "~100% done" on a live run.
         if ahead["estimated"] and float(ahead["fraction"] or 0) >= 1.0:
             age = run["checkpoint_age_seconds"]
             lines.append(("forecast",
@@ -1448,10 +1310,7 @@ def render(run: dict[str, object]) -> None:
                           + (f", {about}{format_hours(float(left))} left "
                              f"({about}{format_clock(float(left))})" if left else "")))
     lines.append(("ranks", ranks))
-    # Only for a run that still holds something. "0.0GB over 0 processes" is
-    # what every finished run on disk would print, and none of them is the
-    # question this line answers: memory, not CPU, is what caps a run, and what
-    # a live one is holding is what the next one has to fit around.
+    # Only for a run still holding something: what the next run must fit around.
     if run["processes"]:
         cores = run["host_cores"]
         lines.append(("resources",
@@ -1462,19 +1321,9 @@ def render(run: dict[str, object]) -> None:
                       + (f", {run['cores_busy']:.1f}"
                          + (f" of {cores}" if cores else "")
                          + " cores busy" if run["cores_busy"] else "")))
-    # What the imager peaks at, and what that costs across the whole rank
-    # complement. `resources` above is what the run holds right now and only
-    # exists while it is alive; this is measured by the run itself, survives
-    # it, and is the number rank-budget.sh's fixed MB-per-rank is a standing
-    # estimate of - so a drift in the imaging stack's footprint shows up here
-    # before it shows up as an OOM kill. Not "per evaluation": WSClean's
-    # figure is GNU time on that one imaging run, while R2D2's is the warm
-    # worker's own high-water RSS and so is a running maximum over the rank's
-    # life. Both answer what one rank has to be budgeted, which is the
-    # question; neither is an average. Recent value only when it has moved
-    # materially, because on this host it does not - 3.45-3.57GB across 6,600
-    # R2D2 evaluations - so printing it twice unchanged would be noise while a
-    # doubling is exactly what wants saying.
+    # Per-rank imager peak, checked against rank-budget.sh's MB-per-rank so a
+    # footprint drift shows before an OOM kill. Recent value only when it has
+    # moved materially; normally it is flat.
     peak = run["peak_memory_bytes"]
     if peak:
         across = ""
@@ -1489,8 +1338,7 @@ def render(run: dict[str, object]) -> None:
             moved = f"  (last {RATE_WINDOW}: {format_gb(float(recent_peak))})"
         lines.append(("memory", f"{format_gb(float(peak))} peak imager memory"
                                 + across + moved))
-    # Memory and cores return; disk only accumulates. Show its write rate and
-    # remaining time while the run is active.
+    # Disk only accumulates, so show its write rate and time left.
     if run["disk_bytes"]:
         per_hour = run["disk_bytes_per_hour"]
         remaining = run["disk_hours_remaining"]
@@ -1499,18 +1347,16 @@ def render(run: dict[str, object]) -> None:
                       + (f", +{format_gb(float(per_hour))}/hour" if per_hour else "")
                       + (f", {float(remaining):.0f}h of space left at that rate"
                          if remaining is not None else "")))
-    # Report crashes only when present. Separate self-heals from manual resumes
-    # because they have different budgets and meanings.
+    # Self-heals and manual resumes have different budgets, so list apart.
     events = list(run["restarts"])
     healed = [e for e in events if " resumed " not in e]
     resumed = [e for e in events if " resumed " in e]
-    # Show remaining self-heal budget, not manual resumes. Exhaustion is
-    # reported while healthy; stopped-run warning handles the later crash.
+    # Exhaustion shows while healthy; the stopped warning covers the crash.
     budget = run.get("restart_budget")
     budget_note = ""
     if budget:
         if not budget["left"]:
-            # No resume command: crash has not happened; stopped warning covers it.
+            # No resume command yet: the crash has not happened.
             budget_note = (f"; {budget['used']} of {budget['limit']} used, so the next "
                            "crash stops the run until someone resumes it")
         elif not budget["used"]:
@@ -1552,18 +1398,14 @@ def render_host(host: dict[str, object]) -> None:
     if swap_total and host["swap_used_mb"] is not None:
         print(f"  {'swap':<9} {int(host['swap_used_mb']) / 1024:.1f}GB of "
               f"{int(swap_total) / 1024:.1f}GB used")
-    # Beside the pressure line because the two are read the same way - a short
-    # window against a longer one - and above it because this is the coarse
-    # "is the host full" reading the finer ones qualify.
+    # The coarse "is the host full" reading; pressure below refines it.
     load = host["load_average"]
     if load is not None:
         cores = host["cores"]
         print(f"  {'load':<9} " + " / ".join(f"{v:.1f}" for v in load)
               + (f" against {cores} cores" if cores else "")
               + " (1m / 5m / 15m)")
-    # Omitted rather than printed as "unknown" where the kernel has no PSI:
-    # every other line here works on macOS and this is the one that does not,
-    # so a permanent "unknown" would be the only thing a mac user ever read.
+    # Omitted without PSI (macOS) rather than a permanent "unknown".
     memory_pressure, io_pressure = host["memory_pressure"], host["io_pressure"]
     if memory_pressure or io_pressure:
         def _psi(name: str, values: dict[str, float] | None) -> str:
@@ -1584,8 +1426,7 @@ def started_at(run_dir: Path) -> str:
     return match.group(1) if match else run_dir.name
 
 
-# Markers distinguishing run directories from unrelated or merged directories.
-# `run.env` covers runs since its introduction; other markers preserve older runs.
+# Any of these marks a run directory; the rest cover runs older than `run.env`.
 RUN_ARTIFACTS = ("run.env", "run.log", "summary.json", "evaluations", "chains")
 
 
@@ -1637,9 +1478,7 @@ def resolve(name: str | None,
                 if run.name == name:
                     return run
             raise SystemExit(f"No such run: {name}")
-        # A directory that is not a run is not a run that stopped. Only the
-        # filesystem candidate is asked: a run found in the process list is
-        # one by definition, whatever it has managed to write yet.
+        # Not a run, rather than a stopped one. Process-list runs skip this check.
         if not is_run_directory(candidate):
             raise SystemExit(
                 f"Not a nested-sampling run: {candidate}\n"
@@ -1767,31 +1606,20 @@ def self_check() -> None:
                         for i in range(wedges)))
 
     try:
-        # Resolved, because everything that matches a run to a process here
-        # goes through `run_dir.resolve()` - so a temp root reached by symlink
-        # would give every fixture two spellings and match neither. macOS puts
-        # every temporary directory behind /var -> /private/var.
+        # Resolved: runs match processes via `run_dir.resolve()`, and macOS
+        # temp dirs sit behind the /var -> /private/var symlink.
         with tempfile.TemporaryDirectory() as raw_tmp:
             tmp = str(Path(raw_tmp).resolve())
             NESTED_SAMPLING_DIR = Path(tmp)
 
-            # The real `ps`, because its output format is what this parses
-            # and BSD and GNU differ. This interpreter is in its own table,
-            # alive, and holding more than a megabyte - so a column that moved
-            # or stopped being a number fails here rather than silently
-            # reporting a run as holding nothing.
+            # Real `ps`, since BSD and GNU formats differ: a moved column fails
+            # here instead of silently reporting nothing.
             table = process_table()
             mine = [p for p in table if p["pid"] == os.getpid()]
             assert len(mine) == 1, f"{len(mine)} rows for pid {os.getpid()}"
             assert mine[0]["alive"] and int(mine[0]["rss_mb"]) > 0, mine
-            # Real /proc, because VmSwap and the kB the kernel prints it in
-            # are what this parses. Pinned against the kernel's own text, for
-            # this interpreter and then for the first process on the host with
-            # more than a megabyte out: this one's VmSwap is 0, which pins the
-            # field (VmRSS sits three lines away and would read as gigabytes of
-            # swap for every process) but not the kB-to-MB divide, since 0 kB
-            # is 0 MB either way. A host with no swap in use pins only the
-            # field, which is all there is to pin there.
+            # Real /proc VmSwap, checked for this process (pins the field) and
+            # the first with over 1MB out (pins the kB-to-MB divide).
             def vmswap_kb(pid: int) -> int | None:
                 try:
                     status = Path(f"/proc/{pid}/status").read_text()
@@ -1808,23 +1636,14 @@ def self_check() -> None:
                     assert swap_mb([pid]) == {pid: kb // 1024}, (pid, kb)
                     if kb > 1024:
                         break
-            # A pid that is gone must be absent rather than zero or a raise:
-            # the process table and these reads are a moment apart, and a rank
-            # exiting between them is ordinary.
+            # A pid gone since the process table is absent, not zero or a raise.
             assert swap_mb([]) == {} and swap_mb([-1]) == {}
 
-            # The ppid column, against the real `ps`: this process's parent
-            # has to be in its own tree, or the tool counts itself as part of
-            # the run below.
+            # The ppid column: else the tool counts itself as part of a run.
             assert {os.getpid(), os.getppid()} <= own_process_tree(table)
 
-            # `./ri health <run>` puts the run directory in this process's
-            # arguments and in its parent's, so a finished run reported by
-            # path used to come back holding "0.1GB over 3 processes" - the
-            # tool measuring itself. A process that is neither must still
-            # count.
-            # Not created: nothing here reads the directory, and a stray one
-            # under NESTED_SAMPLING_DIR would be a run to every glob below.
+            # `./ri health <run>` names the run in its own args: the tool must
+            # not count itself. Not created, or later globs would see a run.
             named = NESTED_SAMPLING_DIR / "named-by-argument"
             marker = str(named.resolve())
             self_named = [
@@ -1908,20 +1727,15 @@ def self_check() -> None:
                  "cpu_seconds": 90.0, "rss_mb": 3300,
                  "args": f"python3 r2d2_serve.py --fifo-dir {live.resolve()}/.r2d2-workers"},
             ]
-            # PolyChord writes the dead-point count every ~nlive points, so it
-            # is stale by design between writes. Aged here at ten minutes while
-            # evaluations land every second: a run in exactly the state that
-            # has already been misread as "progress has stopped", so the count
-            # must never be shown without how old it is.
+            # A ten-minute-old checkpoint while evaluations land: the count
+            # must show its age.
             os.utime(live / "chains" / "r2d2_vlaa_dead-birth.txt", (now - 600, now - 600))
             report = describe(live, not_ranks + ranks, DEFAULT_STALE_SECONDS)
             assert report["status"] == "healthy", report
             assert 590 < float(report["checkpoint_age_seconds"]) < 620, report
             aged = io_capture(report)
             assert "3 dead points as of 10m00s ago" in aged, aged
-            # ...and where it next moves past. nlive is 4 here, and the
-            # bound is a floor: the count overshoots nlive, by 57, 56 and 60
-            # on one nlive=50 run.
+            # ...and the floor it next moves past (nlive 4).
             assert "next past ~7" in aged, aged
             assert report["completed"] == 4 and report["in_flight"] == 1, report
             assert report["dead_points"] == 3, report
@@ -1941,24 +1755,17 @@ def self_check() -> None:
                 assert scanned["failed"] == 1 and scanned["span_seconds"] == now - 1000.0, scanned
             assert report["ranks"] == 4 and report["failed"] == 0, report
             assert report["warnings"] == [], report
-            # The headline is the exit status in words. Clean run: HEALTHY and
-            # nothing else. The same run with warnings must not still headline
-            # HEALTHY - that is what it did over the paged-out-worker warning,
-            # one word above the warning itself and with exit 1.
+            # Clean run: HEALTHY. With warnings: never HEALTHY.
             assert aged.splitlines()[0].endswith("  HEALTHY"), aged
             warned = io_capture({**report, "warnings": ["a"]})
             assert warned.splitlines()[0].endswith("  RUNNING - 1 WARNING"), warned
             assert "HEALTHY" not in warned, warned
             plural = io_capture({**report, "warnings": ["a", "b"]})
             assert plural.splitlines()[0].endswith("  RUNNING - 2 WARNINGS"), plural
-            # A status word that already says trouble keeps it and only gains
-            # the count, so STALLED never becomes RUNNING.
+            # STALLED keeps its word and only gains the count.
             stalled = io_capture({**report, "status": "stalled", "warnings": ["a"]})
             assert stalled.splitlines()[0].endswith("  STALLED - 1 WARNING"), stalled
-            # Colour, on a terminal only. Every assertion here reads plain
-            # text because io_capture pipes through a StringIO - which is what
-            # a `> file` or a `| grep` gives too, and is why the escapes can be
-            # added without rewriting any of them.
+            # Colour on a terminal only; io_capture's StringIO is a pipe.
             class _Tty(io.StringIO):
                 def isatty(self) -> bool:
                     return True
@@ -1986,26 +1793,23 @@ def self_check() -> None:
             try:
                 lit = io_capture({**report, "warnings": ["a"]})
                 assert f"\033[1;{YELLOW}mRUNNING - 1 WARNING\033[0m" in lit, repr(lit)
-                # The warning label too, and only the label - so the sentence
-                # after it still greps and the column stays aligned.
+                # Only the WARNING label, so the sentence still greps.
                 assert f"  \033[1;{YELLOW}mWARNING\033[0m   a\n" in lit, repr(lit)
                 assert f"\033[1;{GREEN}mHEALTHY\033[0m" in io_capture(report)
                 assert f"\033[1;{CYAN}mSTARTING\033[0m" in io_capture(
                     {**report, "status": "starting"})
                 assert f"\033[1;{CYAN}mRESTARTING\033[0m" in io_capture(
                     {**report, "status": "restarting"})
-                # Already red stays red rather than being softened to amber...
+                # Red stays red...
                 assert f"\033[1;{RED}mSTALLED - 1 WARNING\033[0m" in io_capture(
                     {**report, "status": "stalled", "warnings": ["a"]})
-                # ...and a status that is not a claim about health still loses
-                # its green once something is warning underneath it.
+                # ...and green turns amber under a warning.
                 assert f"\033[1;{YELLOW}mFINISHED - 1 WARNING\033[0m" in io_capture(
                     {**report, "status": "finished", "warnings": ["a"]})
             finally:
                 use_color = plain
             assert "\033[" not in io_capture(report), repr(io_capture(report))
-            # ...and the same run with its shell killed: still healthy by
-            # every measurement, warning about the one thing it has lost.
+            # Same run with its shell killed: healthy, one warning.
             orphaned = describe(live, [p for p in not_ranks if p["pid"] != 89] + ranks,
                                 DEFAULT_STALE_SECONDS)
             assert orphaned["status"] == "healthy" and orphaned["supervised"] is False
@@ -2023,9 +1827,7 @@ def self_check() -> None:
                                            DEFAULT_STALE_SECONDS, {92: 0.9}))
             assert "0.9 of " in with_cpu and "cores busy" in with_cpu, with_cpu
 
-            # Swap. Nothing swapped is the ordinary case and must add nothing
-            # to the line - RSS excludes swap, so what is out there is real
-            # memory the run holds that no other number here accounts for.
+            # Nothing swapped adds nothing to the line.
             assert report["swapped_mb"] == 0 and report["processes_paged_out"] == 0, report
             assert "swapped out" not in aged, aged
 
@@ -2033,32 +1835,26 @@ def self_check() -> None:
                 return describe(live, not_ranks + ranks, DEFAULT_STALE_SECONDS,
                                 None, pages)
 
-            # Summed over everything the run owns, not just its ranks, and a
-            # pid outside the run does not count towards it.
+            # Summed over all owned processes; outside pids do not count.
             spread = with_swap({92: 1000, 100: 100, 999: 5000})
             assert spread["swapped_mb"] == 1100, spread
             assert "3.3GB resident (+1.1GB swapped out) over 6 processes" \
                 in io_capture(spread), io_capture(spread)
 
-            # The worker holds 3300MB resident, so 3000MB out is a squeeze it
-            # is still winning: more than PAGED_OUT_MB, but not most of it.
+            # 3000MB out against 3300MB resident: not mostly on disk.
             partly = with_swap({92: 3000})
             assert partly["processes_paged_out"] == 0, partly
             assert not any("on disk" in w for w in partly["warnings"]), partly
 
-            # ...and 3400MB out is the parked worker this exists for: 52MB
-            # resident against 2.9GB swapped was the live 16-rank R2D2 search.
+            # ...3400MB out is the parked worker this exists for.
             parked = with_swap({92: 3400})
             assert parked["processes_paged_out"] == 1, parked
             assert ("1 of this run's 6 processes is mostly on disk rather than in "
                     "memory (3.3GB swapped against 3.2GB resident)"
                     in io_capture(parked)), io_capture(parked)
 
-            # ...but only while the kernel says something is waiting on those
-            # pages. The same parked worker on a host reporting no memory
-            # stalls is the live 16-rank R2D2 search, which warned and exited 1
-            # on every call while `some avg300` sat at 0.02%. The swapped total
-            # stays on the resources line; only the claim of a cost goes.
+            # ...but warns only while the kernel reports memory stalls; the
+            # swapped total stays on the resources line.
             def parked_at(stall: float | None) -> dict[str, object]:
                 return describe(live, not_ranks + ranks, DEFAULT_STALE_SECONDS,
                                 None, {92: 3400}, memory_stall_pct=stall)
@@ -2067,8 +1863,7 @@ def self_check() -> None:
             assert quiet["processes_paged_out"] == 1, quiet
             assert not any("on disk" in w for w in quiet["warnings"]), quiet
             assert "+3.3GB swapped out" in io_capture(quiet), io_capture(quiet)
-            # At the threshold it warns and says what it measured, so the
-            # number the decision turned on is next to the decision.
+            # At the threshold it warns, quoting the measurement.
             stalling = parked_at(MEMORY_STALL_PERCENT)
             assert any("on disk" in w for w in stalling["warnings"]), stalling
             assert "stalled on memory" in io_capture(stalling), io_capture(stalling)
@@ -2078,10 +1873,7 @@ def self_check() -> None:
             assert not any("on disk" in w
                            for w in parked_at(MEMORY_STALL_PERCENT - 0.1)["warnings"])
 
-            # A rank at 10MB resident with 100MB swapped is mostly on disk by
-            # the ratio alone and means nothing - every long-lived Python
-            # process here accumulates tens of MB of cold startup pages. The
-            # floor is what keeps the warning about workers.
+            # PAGED_OUT_MB floor: small ranks' cold pages are not a warning.
             trivial = with_swap({pid: 100 for pid in range(100, 104)})
             assert trivial["swapped_mb"] == 400, trivial
             assert trivial["processes_paged_out"] == 0, trivial
@@ -2093,16 +1885,8 @@ def self_check() -> None:
             assert ("2 of this run's 6 processes are mostly on disk rather than in "
                     "memory (worst: 3.3GB swapped" in io_capture(both)), io_capture(both)
 
-            # The sampler's own view: what PolyChord has found, and how much
-            # of the search is left. nlive 50 and 200 dead points is four
-            # e-folds of prior volume gone, so a sixteen-thousandth of it is
-            # left; a flat likelihood puts the same fraction of the evidence
-            # in the live points, and the run stops when that reaches
-            # TERMINATION_EVIDENCE_RATIO. ln(1/1.2e-4) = 9.03 e-folds in all,
-            # so 451 dead points and 200 of them done. Replayed against the
-            # two searches that ran to natural termination here, the same
-            # arithmetic forecast 452-459 from ndead=100 onward against
-            # observed 446 and 463.
+            # Forecast: nlive 50, flat likelihood; ln(1/1.2e-4) = 9.03 e-folds
+            # gives 451 dead points, 200 done.
             fc = NESTED_SAMPLING_DIR / "wsclean-vlaa-20260101T000100Z"
             (fc / "chains").mkdir(parents=True)
             (fc / "chains" / "w.resume").write_text("")
@@ -2122,8 +1906,7 @@ def self_check() -> None:
                          "cpu_seconds": 20.0, "rss_mb": 10,
                          "args": f"python3 polychord_wsclean.py --output-dir {fc.resolve()}"}
                         for i in range(4)]
-            # The local `log(Z_1)` line sits below the global one and must not
-            # be read instead of it.
+            # The per-cluster `log(Z_1)` must not be read as the global one.
             stats = sampler_stats(fc)
             assert stats == {"log_z": 0.0, "log_z_error": 0.00201075706705112,
                              "ndead": 200, "nlive": 50, "nlike": 4800}, stats
@@ -2136,46 +1919,28 @@ def self_check() -> None:
             shown = io_capture(report)
             # 4800 calls over 200 dead points.
             assert "logZ = 0.000 +/- 0.002, 24 likelihood calls per dead point" in shown, shown
-            # Nothing to carry while the checkpoint is newer than every
-            # evaluation, so the position is the checkpoint's own count and
-            # prints without a tilde of its own.
+            # Checkpoint newer than every evaluation: nothing carried, no tilde.
             assert report["completed_by_checkpoint"] == 60, report
-            # Nothing behind the checkpoint either, so no restart exposure to
-            # report and no line for it.
+            # Nothing at risk, so no line.
             assert report["at_risk"] == 0 and report["at_risk_seconds"] is None, report
             assert "at risk" not in shown, shown
             assert ahead["dead_points_now"] == 200, ahead
             assert "~44% done, 200 of ~451 dead points, ~4h11m left" in shown, shown
-            # The same wait as a clock time, so nobody has to add four hours to
-            # `date` by hand. Matched as a shape rather than against a second
-            # call to format_clock, which would disagree with the rendered one
-            # across a minute boundary. The day name is optional because this
-            # fixture is anchored to the real clock: run after ~19:49 local,
-            # four hours from now is tomorrow and format_clock says so - which
-            # used to fail this check for a few hours every evening.
+            # Matched as a shape (minute boundaries); day name optional since
+            # four hours from the real clock may be tomorrow.
             assert re.search(r"~4h11m left \(~(?:[A-Z][a-z]{2} )?\d\d:\d\d\)", shown), shown
-            # Wednesday noon, in a week with no daylight-saving transition
-            # anywhere, so the arithmetic is the same in every timezone CI and
-            # this host run in.
+            # Wednesday noon, in a week with no DST transition anywhere.
             noon = time.mktime((2026, 6, 10, 12, 0, 0, 0, 0, -1))
             assert format_clock(1.5, noon) == "13:30", format_clock(1.5, noon)
-            # Past midnight the day name is what stops `08:00` reading as this
-            # morning, and it stays the whole answer for a wait of weeks -
-            # `~9d 6h left` beside it is what says which Wednesday.
+            # Past midnight the day name appears.
             assert format_clock(20, noon) == "Thu 08:00", format_clock(20, noon)
             assert format_clock(24 * 8, noon) == "Thu 12:00", format_clock(24 * 8, noon)
-            # No wait at all is still today, whatever the hour it is asked at.
+            # No wait is today.
             assert re.fullmatch(r"\d\d:\d\d", format_clock(0.0)), format_clock(0.0)
 
-            # PolyChord rewrites chains/ only every `nlive` dead points, so
-            # between writes the count is frozen and everything derived from it
-            # sits still and then jumps by fifty - two hours at a time on the
-            # 16-rank R2D2 search here, which put it at 38% done with 8h12m
-            # left when the next write showed it was past half way. Ten of the
-            # sixty evaluations landed after this checkpoint, and the fifty
-            # before it bought 200 dead points, so those ten are worth 40 more.
-            # Rounded, not truncated - truncation pins a slow run to its
-            # checkpoint - and never a division by zero at either end of a run.
+            # Carry the count past the checkpoint: 50 evaluations bought 200
+            # dead points, so 10 more are worth 40. Rounded (truncation pins a
+            # slow run), and no division by zero at either end.
             assert dead_points_now(200, 60, 49) == 245, dead_points_now(200, 60, 49)
             assert dead_points_now(200, 60, 50) == 240, dead_points_now(200, 60, 50)
             assert dead_points_now(0, 60, 50) == 0
@@ -2184,49 +1949,36 @@ def self_check() -> None:
             os.utime(fc / "chains" / "w_dead-birth.txt", (now - 2000, now - 2000))
             carried = describe(fc, fc_ranks, DEFAULT_STALE_SECONDS)
             assert carried["completed_by_checkpoint"] == 50, carried
-            # Ten of the sixty landed after the checkpoint, over the 2000s it
-            # has been standing.
+            # Ten landed in the 2000s since the checkpoint.
             assert carried["at_risk"] == 10, carried
             assert abs(float(carried["at_risk_seconds"]) - 2000) < 1, carried
             assert ("at risk   10 evaluations scored since that checkpoint, 33m20s "
                     "of imaging a restart would redo" in io_capture(carried)), io_capture(carried)
             assert carried["dead_points"] == 200, carried
             assert carried["forecast"]["dead_points_now"] == 240, carried["forecast"]
-            # The total still comes from the checkpoint's own ndead, because
-            # the log(Z) and live points it is computed from were written by
-            # that same checkpoint.
+            # The total uses the checkpoint's ndead, matching its log(Z).
             assert carried["forecast"]["total_dead_points"] == 451, carried["forecast"]
             # 211 left at the 240-per-12000s the carried count implies.
             assert 2.8 < float(carried["forecast"]["hours_remaining"]) < 3.0, carried
             assert ("~53% done, ~240 of ~451 dead points, ~2h55m left"
                     in io_capture(carried)), io_capture(carried)
 
-            # An explicit --max-ndead is a hard stop, so the total is known
-            # rather than estimated and prints without a tilde - but the
-            # position within it is still carried across the checkpoint
-            # interval, and keeps its own.
+            # --max-ndead: exact total, no tilde; the carried count keeps one.
             (fc / "run.env").write_text(
                 "NS_ALGORITHM=wsclean\nNS_MPI_PROCS=4\nNS_NLIVE=50\nNS_MAX_NDEAD=300\n")
             capped = describe(fc, fc_ranks, DEFAULT_STALE_SECONDS)
             assert capped["forecast"]["total_dead_points"] == 300, capped["forecast"]
             assert capped["forecast"]["estimated"] is False, capped["forecast"]
             assert "80% done, ~240 of 300 dead points, 0h50m left" in io_capture(capped)
-            # ...and a carried count cannot run past the total and report more
-            # than 100% done on a run that is about to stop. A --max-ndead is
-            # a hard stop the sampler will honour, so 100% of it is the truth
-            # and the line says so in the ordinary words.
+            # ...and a carried count stops at a hard total: 100% is the truth.
             os.utime(fc / "chains" / "w_dead-birth.txt", (now - 11000, now - 11000))
             past = describe(fc, fc_ranks, DEFAULT_STALE_SECONDS)
             assert past["forecast"]["dead_points_now"] == 300, past["forecast"]
             assert past["forecast"]["fraction"] == 1.0, past["forecast"]
             assert "100% done, ~300 of 300 dead points" in io_capture(past), io_capture(past)
 
-            # An *estimated* total at 100% is a different claim, and a false
-            # one: the estimate came from a checkpoint that is now hours old,
-            # and the live R2D2 search here printed "~100% done, ~452 of ~452"
-            # for over three hours while it was still sampling. A run that has
-            # overtaken its own estimate says that instead of claiming to be
-            # done, and names the checkpoint that will revise it.
+            # An estimated total at 100% is false: say the run is past its
+            # estimate instead.
             (fc / "run.env").write_text(
                 "NS_ALGORITHM=wsclean\nNS_MPI_PROCS=4\nNS_NLIVE=50\nNS_MAX_NDEAD=-1\n")
             overshot = describe(fc, fc_ranks, DEFAULT_STALE_SECONDS)
@@ -2238,15 +1990,12 @@ def self_check() -> None:
                              r"checkpoint \d+h\d\dm ago and revised by the next one",
                              shown), shown
             assert "% done" not in shown, shown
-            # Only a live run says any of this: a stopped one is not waiting
-            # for a checkpoint that will never come, and `describe` withholds
-            # its forecast altogether rather than the render doing it again.
+            # A stopped run gets no forecast.
             stopped_shown = io_capture(describe(fc, [], DEFAULT_STALE_SECONDS))
             assert "forecast" not in stopped_shown, stopped_shown
             os.utime(fc / "chains" / "w_dead-birth.txt", (now, now))
 
-            # Inside the first e-fold the live set is still the prior, so the
-            # estimate would be reporting its own constant and not this run.
+            # Inside the first e-fold there is no estimate.
             (fc / "chains" / "w.stats").write_text(
                 "log(Z)       =   0.000000000000000E+000 +/-   0.2E-002\n"
                 " ndead:            20\n nlive:            50\n nlike:           480\n")
@@ -2254,7 +2003,7 @@ def self_check() -> None:
                 "NS_ALGORITHM=wsclean\nNS_MPI_PROCS=4\nNS_NLIVE=50\nNS_MAX_NDEAD=-1\n")
             early = describe(fc, fc_ranks, DEFAULT_STALE_SECONDS)
             assert early["forecast"] is None, early["forecast"]
-            # ...but the evidence it has is still worth showing.
+            # ...but logZ still shows.
             assert "logZ = 0.000" in io_capture(early)
 
             # A run with no chains at all says nothing rather than guessing.
@@ -2262,20 +2011,15 @@ def self_check() -> None:
             assert live_loglikelihoods(live) == []
             assert describe(live, ranks, DEFAULT_STALE_SECONDS)["forecast"] is None
 
-            # Disk: the resource whose exhaustion ends a run outright, and
-            # the one this cannot reserve. A search prunes each evaluation's
-            # Measurement Set as it scores it, which cut the rate ~3.4x and
-            # did not remove the need to forecast it.
+            # Disk: exhaustion ends a run, and nothing reserves it.
             bulky = NESTED_SAMPLING_DIR / "r2d2-vlaa-20260101T000200Z"
             (bulky / "evaluations").mkdir(parents=True)
             (bulky / "run.env").write_text("NS_ALGORITHM=r2d2\n")
-            # Sizes that shrink over the run, the way a nested-sampling run's
-            # do as it concentrates: sampling the tail would read 8KB where the
-            # run averages 68KB, which is why the sample is strided.
+            # Sizes shrink over the run, so a tail sample would read 8KB
+            # against a 68KB average: hence the stride.
             for i in range(40):
                 eval_dir = bulky / "evaluations" / f"eval-{i:04d}-abc"
-                # A measurement set is a directory, so a walk that does not
-                # recurse reports an evaluation as costing a few hundred bytes.
+                # A Measurement Set is a directory: the walk must recurse.
                 (eval_dir / "point.ms").mkdir(parents=True)
                 (eval_dir / "point.ms" / "table.dat").write_bytes(
                     b"\0" * ((128 if i < 20 else 8) * 1024))
@@ -2293,12 +2037,8 @@ def self_check() -> None:
             estimate = float(report["disk_bytes"])
             assert abs(estimate - truth) < 0.1 * truth, (estimate, truth)
 
-            # Free space is real and enormous on this host, so the projection
-            # is exercised against a stub: the arithmetic is what is under
-            # test, not statvfs. The fixture has no chains/, so these are the
-            # no-forecast cases, judged against its 39-minute life: four hours
-            # of space is the smoke run that warned at HEAD's 12h floor and
-            # must not now, and eighteen minutes is the one that must.
+            # free_bytes stubbed: the arithmetic is under test. No forecast, so
+            # judged against the 39-minute age: 4h is fine, 18m warns.
             per_hour = float(report["disk_bytes_per_hour"])
             real_free = globals()["free_bytes"]
             try:
@@ -2308,8 +2048,7 @@ def self_check() -> None:
                 tight = describe(bulky, bulky_ranks, DEFAULT_STALE_SECONDS)
                 globals()["free_bytes"] = lambda _p: (500 * 1024 ** 3, 900 * 1024 ** 3)
                 roomy = describe(bulky, bulky_ranks, DEFAULT_STALE_SECONDS)
-                # No ranks and a stale mtime: a stopped run's rate is history,
-                # so it reports what it wrote and projects nothing.
+                # A stopped run reports what it wrote and projects nothing.
                 globals()["free_bytes"] = lambda _p: (int(per_hour * 4), 400 * 1024 ** 3)
                 done = describe(bulky, [], DEFAULT_STALE_SECONDS)
             finally:
@@ -2324,16 +2063,11 @@ def self_check() -> None:
             assert done["status"] == "stopped" and done["disk_hours_remaining"] is None, done
             ended = io_capture(done)
             assert "of space left" not in ended, ended
-            # Megabytes, not "0.0GB": the fixture is 2.7MB, and so is a run ten
-            # minutes old.
+            # Megabytes, not "0.0GB".
             assert "MB written" in ended, ended
 
-            # The same four hours of space against a forecast, which replaces
-            # the age when there is one: a run twelve minutes from finishing is
-            # not in trouble, a multi-day search with four hours of space is.
-            # The forecast is stubbed because the fixture has no chains/ -
-            # describe recomputes hours_remaining from the run's own span, so
-            # the totals are derived from it rather than guessed.
+            # A forecast replaces the age: 4h of space is fine 12m from the end,
+            # not 40h from it. Stubbed totals derive from the run's own span.
             span = float(short["span_seconds"])
             real_forecast = globals()["evidence_forecast"]
 
@@ -2358,12 +2092,10 @@ def self_check() -> None:
             assert len(enospc) == 1, lengthy["warnings"]
             assert "against ~1d 16h still to run" in enospc[0], enospc[0]
 
-            # A stopped run says why, when the run script captured a log for it
-            # - which is the whole reason run.log exists.
+            # A stopped run quotes run.log for why.
             assert log_tail(live) is None
-            # The shape a real MPI crash leaves: every rank raises the same
-            # thing, so the last line is the right answer only by luck of where
-            # the output happened to stop, and the count is the diagnosis.
+            # A real MPI crash: every rank raises the same thing; the count is
+            # the diagnosis.
             crash = "TypeError: _connect_shell_started_worker() missing 1 required argument"
             (live / "run.log").write_text(
                 "ndead: 40\n"
@@ -2381,14 +2113,12 @@ def self_check() -> None:
             assert any("TypeError" in w and "(x15 ranks)" in w and "./ri resume" in w
                        for w in stopped_report["warnings"]), stopped_report
 
-            # One rank alone is a different fault and must not be reported as
-            # if every rank hit it.
+            # One rank alone is not reported as every rank.
             (live / "run.log").write_text(f"chatter\n{crash}\nmpirun: exiting\n")
             assert log_tail(live)["occurrences"] == 1
             assert not any("ranks)" in w for w in describe(live, [], 5.0)["warnings"])
 
-            # A run that stopped without a traceback still reports where it got
-            # to, rather than nothing.
+            # No traceback: report the last line.
             (live / "run.log").write_text("ndead: 113  logZ = -1.2\n\n")
             quiet_exit = log_tail(live)
             assert quiet_exit["line"] == "ndead: 113  logZ = -1.2", quiet_exit
@@ -2400,11 +2130,8 @@ def self_check() -> None:
             assert any("./ri resume" in w for w in resumable), resumable
             assert any("continue it with" in w for w in resumable), resumable
 
-            # The same run without PolyChord's checkpoint. `./ri resume` is
-            # still the command, but it starts the sampler over rather than
-            # continuing - which is what three runs on this host that died
-            # during startup have, and "continue it" was a promise about work
-            # that is not on disk.
+            # Without a .resume file, `./ri resume` starts the sampler over,
+            # so it must not say "continue it".
             (live / "chains" / "r2d2_vlaa.resume").rename(live / "chains" / "held")
             fresh = describe(live, [], 5.0)
             assert fresh["stage"] != "sampling", fresh["stage"]
@@ -2416,9 +2143,7 @@ def self_check() -> None:
             assert any("continue it with" in w
                        for w in describe(live, [], 5.0)["warnings"])
 
-            # A run that crashed and restarted itself is still healthy, but
-            # the restarts must be visible: whatever killed it once will do it
-            # again, and nothing else on disk records that it happened.
+            # Self-healed restarts are healthy but must be visible.
             assert "restarts" not in io_capture(describe(live, ranks, 5.0))
             (live / "restarts.log").write_text(
                 "2026-08-28T09:00:00Z exit 1 after 40 dead points\n"
@@ -2426,27 +2151,20 @@ def self_check() -> None:
             )
             healed = describe(live, ranks, 5.0)
             assert len(healed["restarts"]) == 2, healed["restarts"]
-            # Reported, never warned on - a self-healed run is fine right now,
-            # and warning would make `./ri health` exit nonzero for one.
+            # Not warned on: that would exit nonzero for a fine run.
             assert not any("restart" in w for w in healed["warnings"]), healed["warnings"]
             shown = io_capture(healed)
             assert ("restarts  2 self-healed restarts, last 2026-08-28T11:00:00Z "
                     "exit 1 after 91 dead points") in shown, shown
             (live / "restarts.log").unlink()
 
-            # What is left of that self-healing. `run_with_retries` stops after
-            # NS_RETRIES, so a run that has spent them is one crash from
-            # sitting there until a human types `./ri resume` - and the
-            # `restarts` line above says only what has already happened.
-            # Fixtures are relative to `now` because both rules that decide the
-            # answer are durations: the reset window, and how long the attempt
-            # running right now has lasted.
+            # Remaining NS_RETRIES budget. Fixtures are relative to `now`: the
+            # reset window and the current attempt's age decide it.
             def budget_report(retries: str, entries: list[tuple[float, str]],
                               age: float) -> str:
                 (live / "run.env").write_text(
                     f"NS_ALGORITHM=r2d2\nNS_MPI_PROCS=4\nNS_NLIVE=4\n{retries}")
-                # The first attempt's start, which restart_budget takes from
-                # run.env's mtime.
+                # run.env's mtime is the first attempt's start.
                 os.utime(live / "run.env", (now - age, now - age))
                 (live / "restarts.log").write_text("".join(
                     time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now - ago))
@@ -2454,9 +2172,7 @@ def self_check() -> None:
                 return io_capture(describe(live, ranks, 5.0))
 
             crash = "exit 1 after 40 evaluations"
-            # A run whose run.env predates NS_RETRIES being recorded: the
-            # budget is unknown, so the line says nothing about it rather than
-            # asserting the default the run may not have had.
+            # run.env without NS_RETRIES: the budget is unknown, say nothing.
             def restarts_line(text: str) -> str:
                 return [line for line in text.splitlines()
                         if line.strip().startswith("restarts ")][0]
@@ -2465,13 +2181,11 @@ def self_check() -> None:
             assert "self-healed restart," in silent, silent
             assert " left" not in silent and " used," not in silent, silent
 
-            # Two restarts against `--retries 2`, both inside the reset window:
-            # the budget is gone and the next crash is final.
+            # Two restarts inside the reset window spend `--retries 2`.
             spent = budget_report("NS_RETRIES=2\n", [(900, crash), (600, crash)], 1000)
             assert ("2 of 2 used, so the next crash stops the run until someone "
                     "resumes it") in spent, spent
-            # Still a report, not a warning - the run is fine at this instant,
-            # and warning would make `./ri health` exit nonzero for one that is.
+            # Still not a warning.
             assert not any("crash stops the run" in w
                            for w in describe(live, ranks, 5.0)["warnings"])
 
@@ -2479,24 +2193,19 @@ def self_check() -> None:
             assert "; 1 of 2 left" in half, half
             assert "next crash" not in half, half
 
-            # The attempt running now has already cleared the reset window, so
-            # the budget is back whatever the restart before it cost.
+            # The current attempt cleared the reset window: budget back.
             back = budget_report("NS_RETRIES=2\n", [(4000, crash)], 5000)
             assert ("; 2 of 2 left, the budget handed back by an attempt that has "
                     "run over 30m00s") in back, back
 
-            # Three restarts and only one counted: the attempt between the
-            # second and the third ran past the reset window, which is exactly
-            # what keeps a multi-day search from running out of retries on the
-            # strength of a bad first hour.
+            # Only one of three counts: the attempt before it outlived the
+            # reset window.
             long_lived = budget_report(
                 "NS_RETRIES=2\n", [(9500, crash), (5000, crash), (600, crash)], 10000)
             assert "3 self-healed restarts" in long_lived, long_lived
             assert "; 1 of 2 left" in long_lived, long_lived
 
-            # `./ri resume` starts a fresh retry loop, so the restarts before
-            # it are not charged against the budget of the one after it - and
-            # the budget belongs to the restarts line, not to the resumes line.
+            # `./ri resume` starts a fresh budget, shown on the restarts line only.
             continued = budget_report("NS_RETRIES=2\n", [
                 (900, crash), (800, "resumed at 40 evaluations"), (600, crash)], 1000)
             assert "; 1 of 2 left" in continued, continued
@@ -2505,11 +2214,7 @@ def self_check() -> None:
                 "; 1 of 2 left", ""), continued
             assert continued.count(" of 2 left") == 1, continued
 
-            # A line with no stamp is not a restart. Nothing writes one, but
-            # restarts.log is appended to by two scripts across a crash, and
-            # counting an unparseable line would spend a budget the run still
-            # has - the mirror of the corrupt metrics.json that used to end a
-            # search outright.
+            # An unstamped line is not a restart and spends no budget.
             (live / "restarts.log").write_text(
                 "not a stamp at all\n"
                 + time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now - 600))
@@ -2519,23 +2224,18 @@ def self_check() -> None:
             stamps = restart_times(live)
             assert len(stamps) == 1 and abs(stamps[0] - (now - 600)) <= 1, stamps
 
-            # A run that has stopped or finished cannot spend the budget, and
-            # "0 left" there would read as the reason it stopped.
+            # No budget for a stopped run.
             assert describe(live, [], 5.0)["restart_budget"] is None
             assert describe(live, ranks, 5.0)["restart_budget"] is not None
             (live / "restarts.log").unlink()
             (live / "run.env").write_text(
                 "NS_ALGORITHM=r2d2\nNS_MPI_PROCS=4\nNS_NLIVE=4\n")
 
-            # Same run, same files, no ranks: a stale mtime is only a stall
-            # while something is still running.
+            # A stale mtime is a stall only while ranks run.
             assert describe(live, [], 5.0)["status"] == "stopped"
             assert describe(live, ranks, 5.0)["status"] == "stalled"
 
-            # A stalled run says what is going to happen to it. Its
-            # evaluations are ~38s old, so a 7200s watchdog is still nearly two
-            # hours from acting - which is the difference between "wait" and
-            # "go and look".
+            # A stalled run says when the watchdog acts (~38s idle vs 7200s).
             def stall_warning(env: str) -> str:
                 (live / "run.env").write_text(env)
                 found = [w for w in describe(live, ranks, 5.0)["warnings"]
@@ -2546,26 +2246,20 @@ def self_check() -> None:
             base = "NS_ALGORITHM=r2d2\nNS_MPI_PROCS=4\nNS_NLIVE=4\n"
             waiting = stall_warning(base + "NS_STALL_TIMEOUT=7200\n")
             assert "stall watchdog kills and restarts it in 1h59m" in waiting, waiting
-            # 0 is the setting's opposite and must not read as "any moment now".
+            # 0 means off, not "any moment now".
             off = stall_warning(base + "NS_STALL_TIMEOUT=0\n")
             assert "turned the stall watchdog off" in off, off
             assert "kills and restarts" not in off, off
-            # A run recorded before run.env carried the timeout: silent rather
-            # than promising the default the run may never have had.
+            # No recorded timeout: silent.
             silent = stall_warning(base)
             assert "watchdog" not in silent, silent
-            # Inside one poll of the deadline the kill has not landed yet and
-            # the countdown has already run out, so neither of the other two
-            # sentences is true - and a negative countdown would be the one
-            # printed.
+            # Within one poll past the deadline: "due", never a negative countdown.
             imminent = stall_warning(base + "NS_STALL_TIMEOUT=10\n")
             assert "the 10s stall watchdog is due to kill and restart it" in imminent, imminent
             assert "-" not in imminent.split("landed")[1], imminent
             (live / "run.env").write_text(base)
 
-            # Still stalled long past the timeout is the opposite message: the
-            # watchdog polls once a minute, so a run an hour past its own is
-            # one nothing is left to kill - the case where waiting is wrong.
+            # Long past the timeout: no watchdog is left to kill it.
             hung = NESTED_SAMPLING_DIR / "r2d2-vlaa-20260102T000100Z"
             write_eval(hung, 1, now - 4000)
             (hung / "run.env").write_text(base + "NS_STALL_TIMEOUT=120\n")
@@ -2576,13 +2270,8 @@ def self_check() -> None:
             stuck = [w for w in abandoned["warnings"] if "no evaluation has landed" in w]
             assert "past its 120s stall watchdog, which has not killed it" in stuck[0], stuck
             shutil.rmtree(hung)
-            # The same with the shipped 600s window, which is the case that
-            # mattered: this fixture's evaluations were written a second ago,
-            # so a run SIGKILLed just now sits well inside it. Counting a
-            # recent write as "started" gave such a run ten minutes of
-            # STARTING - no warning, exit 0 - before the mtime aged enough for
-            # the report to say anything. Nothing is driving it, however
-            # recently it wrote.
+            # A run SIGKILLed a second ago is stopped, not starting, however
+            # recent its writes.
             just_died = describe(live, [], 600.0)
             assert just_died["status"] == "stopped", just_died
             assert any("./ri resume" in w for w in just_died["warnings"]), just_died
@@ -2613,8 +2302,7 @@ def self_check() -> None:
             starting = describe(fresh, fresh_client + launcher, 5.0)
             assert starting["status"] == "starting", starting
             assert io_capture(starting).splitlines()[0].endswith("  STARTING"), starting
-            # Without the client it is a run that never got going, which is
-            # the one that wants resuming.
+            # Without the client it never got going: resume it.
             dead_start = describe(fresh, launcher, 5.0)
             assert dead_start["status"] == "stopped", dead_start
             assert any("./ri resume" in w for w in dead_start["warnings"]), dead_start
@@ -2640,25 +2328,17 @@ def self_check() -> None:
             finally:
                 queued_jobs = lambda: {}  # noqa: E731
             shutil.rmtree(fresh)
-            # A stalled run's count can still move; a stopped one's cannot, so
-            # only the first may say where it will move to.
+            # Only a live run says where the count moves next.
             assert "next past ~7" in io_capture(describe(live, ranks, 5.0))
             assert "next past" not in io_capture(describe(live, [], 5.0))
-            # ...and once it finishes, neither is true however old it gets.
+            # ...not a finished one.
             (live / "summary.json").write_text("{}")
             assert describe(live, [], 5.0)["status"] == "finished"
             assert describe(live, [], 5.0)["warnings"] == []
             assert "next past" not in io_capture(describe(live, [], 5.0))
 
-            # Half a summary.json is not a finished run: it is one no report,
-            # merge or profile can read, and calling it finished was the worst
-            # of both, since nothing else offers the `./ri resume` that
-            # rewrites it. The same fixture as the finished case, with only
-            # the bytes of its summary changed, so nothing but the
-            # completeness test can be what moves it.
-            # Both shapes a real tear takes: cut mid-token, and cut right
-            # after an evaluation's own closing brace - the common one, and the
-            # one an "ends with }" test called finished.
+            # Half a summary.json is stopped, not finished. Both real tears:
+            # mid-token, and after an evaluation's "}" (fools an "ends with }" test).
             for half in ('{\n  "evaluations": [\n    {\n      "eval',
                          '{\n  "evaluations": [\n    {\n      "eval_id": 1\n    }'):
                 (live / "summary.json").write_text(half)
@@ -2667,7 +2347,7 @@ def self_check() -> None:
                 assert torn["stage"] != "finished", torn["stage"]
                 assert any("summary.json is half written" in w and "./ri resume" in w
                            for w in torn["warnings"]), torn["warnings"]
-            # ...and a whole one is still a finished run, with nothing said.
+            # ...a whole one is finished.
             (live / "summary.json").write_text("{}")
             assert describe(live, [], 5.0)["warnings"] == []
             # A dead TensorRT server is said while the run is not finished,
@@ -2684,29 +2364,21 @@ def self_check() -> None:
             (live / "r2d2-engine.txt").unlink()
             (live / "summary.json").write_text("{}")
             (live / "summary.json").unlink()
-            # Nothing to say about a run that has no summary at all - that is
-            # every stopped run, and the half-written line must not be on it.
+            # No summary at all: no half-written line.
             assert not any("half written" in w
                            for w in describe(live, [], 5.0)["warnings"])
 
-            # Ranks that spend a whole sample on CPU are the deadlock
-            # signature; ranks that wait on their imager are the healthy one,
-            # at the same rank count and with the same lifetimes.
+            # Spinning ranks vs ranks waiting on their imager.
             working = {int(r["pid"]): 0.4 for r in ranks}
             spinning = {int(r["pid"]): 0.999 for r in ranks}
             assert spinning_ranks(ranks, spinning) == 4
             assert spinning_ranks(ranks, working) == 0
-            # Unsampled is not spinning: a rank that exited between the two
-            # samples must not read as wedged.
+            # Unsampled (exited between samples) is not spinning.
             assert spinning_ranks(ranks, {}) == 0
-            # ...but busy-waiting alone is not a fault. Every rank spinning is
-            # only a deadlock once nothing is completing either: on a healthy
-            # run most ranks sit at 1.0 waiting for whichever peer is still
-            # imaging. These evaluations landed seconds ago, so no warning.
+            # Spinning alone is not a fault while evaluations still land.
             assert describe(live, ranks, DEFAULT_STALE_SECONDS, spinning)["warnings"] == []
             assert describe(live, ranks, DEFAULT_STALE_SECONDS, working)["warnings"] == []
-            # The same ranks against a run that has gone quiet: a deadlock, and
-            # said so well before the much longer stale threshold is reached.
+            # Gone quiet: a deadlock, flagged before the stale threshold.
             quiet = NESTED_SAMPLING_DIR / "r2d2-vlaa-20260101T010000Z"
             (quiet / "chains").mkdir(parents=True)
             for i in range(4):
@@ -2722,11 +2394,8 @@ def self_check() -> None:
             assert describe(quiet, quiet_ranks, DEFAULT_STALE_SECONDS,
                             all_but_one)["warnings"] == []
 
-            # The sampler itself, against a process that really is spinning and
-            # one that really is not - both in the same interval, because a
-            # discriminator that always returned zero would pass a check made
-            # only of idle processes. The bar is 0.5 rather than 0.95 so a
-            # loaded host cannot fail it; the two are an order apart.
+            # A real spinner and an idle process in one interval. Bar 0.5, not
+            # 0.95, so a loaded host cannot fail it.
             assert cpu_busy_fractions([]) == {}
             spinner = subprocess.Popen([sys.executable, "-c", "while True: pass"])
             try:
@@ -2743,18 +2412,12 @@ def self_check() -> None:
             collapsed = NESTED_SAMPLING_DIR / "r2d2-vlaa-20260101T020000Z"
             (collapsed / "chains").mkdir(parents=True)
             (collapsed / "chains" / "r2d2_vlaa.resume").write_text("")
-            # 200s of healthy phase plus 720s of collapse, landed so that the
-            # last evaluation is a few seconds old: still well inside every
-            # timeout the run itself has, which is the point.
+            # 200s healthy, 720s collapsed, last evaluation seconds old.
             stamp = now - (200 + 60 * 12) - 5
             for i in range(200):          # the healthy phase, one a second
                 stamp += 1
                 write_eval(collapsed, i + 1, stamp)
-            # ...and the collapse, averaging one per 12s but arriving in a
-            # skewed 8,8,8,24 cycle, so that the mean and the median of the
-            # same window are 12s and 8s. A tail of identical gaps cannot tell
-            # the two statistics apart, and telling them apart is the whole
-            # point of the assertions below.
+            # A skewed 8,8,8,24 cycle so mean (12s) and median (8s) differ.
             for i in range(60):
                 stamp += 24 if i % 4 == 3 else 8
                 write_eval(collapsed, 201 + i, stamp)
@@ -2762,33 +2425,21 @@ def self_check() -> None:
                                                                    str(collapsed.resolve())))
                                for r in ranks]
             report = describe(collapsed, collapsed_ranks, DEFAULT_STALE_SECONDS, spinning)
-            # Not stalled: something landed seconds ago, well inside every
-            # timeout - which is exactly why the rate had to be measured.
+            # Not stalled: something landed seconds ago.
             assert report["status"] == "healthy", report
             assert float(report["last_activity_seconds"]) < SPIN_IDLE_SECONDS, report
-            # Both rates are evaluations over the time they took, so they
-            # divide: 60/min over the fast phase, 5 over the collapse, 17
-            # overall since the fast phase is most of the run. Median-of-gaps
-            # would read 5 against 60 and call it a twelvefold collapse.
+            # Both rates are evaluations over time, so they divide (median of
+            # gaps would claim twelvefold).
             assert abs(float(report["recent_evals_per_minute"]) - 5.1) < 0.2, report
             assert abs(float(report["evals_per_minute"]) - 17.0) < 0.2, report
             assert abs(float(report["slowdown_factor"]) - 3.3) < 0.2, report
-            # The window reports the time it covers, not a count: the last
-            # fifty of this run's 8,8,8,24 cycle are ten minutes of it.
+            # The window reports its span: fifty of the cycle is ten minutes.
             assert abs(float(report["recent_span_seconds"]) - 600) < 2, report
-            # Measured and shown, never warned on: a run that halves its pace
-            # and recovers is a phase, and warning on it would teach the reader
-            # to ignore the warnings that mean something.
+            # Shown, never warned on.
             assert not any("throughput" in w for w in report["warnings"]), report
 
-            # The same collapse seen from the imager's side, which is where the
-            # two explanations for a falling arrival rate come apart. Eight
-            # ranks; 150 evaluations 2s apart costing the imager 20s each, then
-            # 60 evaluations 10s apart costing 5s each - so the imager got four
-            # times *faster* while arrivals got five times slower, and the only
-            # reading that fits is ranks going idle. This is the live R2D2
-            # search's real shape (25.4s at full occupancy over its life, 12.3s
-            # at 6% over its last 50), not an invented one.
+            # The imager's side: it got 4x faster while arrivals got 5x slower,
+            # so ranks went idle (the live R2D2 search's real shape).
             idle = NESTED_SAMPLING_DIR / "r2d2-vlaa-20260101T025900Z"
             (idle / "chains").mkdir(parents=True)
             (idle / "chains" / "r2d2_vlaa.resume").write_text("")
@@ -2796,24 +2447,19 @@ def self_check() -> None:
             stamp = now - (150 * 2 + 60 * 10) - 5
             for i in range(150):
                 stamp += 2
-                # One 1s outlier, so the cost is a median and not whatever the
-                # first or the cheapest evaluation happened to be.
+                # One 1s outlier: the cost must be a median.
                 write_eval(idle, i + 1, stamp, wall_seconds=1.0 if i == 0 else 20.0,
                            peak_memory_bytes=1024.0 ** 3)
             for i in range(60):
                 stamp += 10
-                # Four times the footprint over the tail, which is the drift
-                # that would put a 16-rank R2D2 run past what the host holds.
+                # 4x the footprint over the tail: the drift to catch.
                 write_eval(idle, 151 + i, stamp, wall_seconds=5.0,
                            peak_memory_bytes=4 * 1024.0 ** 3)
             serial = describe(idle, [], DEFAULT_STALE_SECONDS)
             assert float(serial["seconds_per_evaluation"]) == 20.0, serial
             assert float(serial["recent_seconds_per_evaluation"]) == 5.0, serial
-            # 3281 imaging seconds banked over 898 of wall clock is 3.65 of the
-            # 8 ranks kept busy across a life that was full for its first third
-            # and idle after; the last 50 evaluations are all in the idle phase
-            # at 250s over 490, half a rank. A ratio of the two medians would
-            # have said 125% and 50% - see _duty.
+            # 3281 imaging s over 898 wall s = 3.65 of 8 ranks; last 50: 250
+            # over 490. A ratio of medians would say 125% and 50%.
             assert abs(float(serial["busy_ranks"]) - 3.654) < 0.01, serial
             assert abs(float(serial["recent_busy_ranks"]) - 0.510) < 0.01, serial
             # With scratch a live run leaves no directory for an evaluation it
@@ -2825,9 +2471,8 @@ def self_check() -> None:
             rendered_idle = io_capture(serial)
             assert "20.0s per evaluation, ranks 46% busy" in rendered_idle, rendered_idle
             assert "(last 50: 5.0s, 6% busy)" in rendered_idle, rendered_idle
-            # The same run as a shape. Its slices are 44.9s, so an early one
-            # banks 22 evaluations at 20s - more imaging seconds than 8 ranks
-            # had to spend, hence the clamp - and a late one banks 4 at 5s.
+            # As a shape: an early 44.9s slice banks 22 x 20s, more than 8
+            # ranks had (the clamp); a late one 4 x 5s.
             used = serial["occupancy"]
             assert used is not None, serial
             assert used["bar"][0] == HISTORY_LEVELS[-1], used
@@ -2835,20 +2480,13 @@ def self_check() -> None:
             assert abs(float(used["high_fraction"]) - 1.0) < 0.01, used
             assert abs(float(used["low_fraction"]) - 0.0625) < 0.01, used
             assert "6%-100% of 8 ranks busy per 44s slice" in rendered_idle, rendered_idle
-            # ...and what the imager peaked at over them. A median: 150 of
-            # the 210 at 1GB and 60 at 4GB, so the mean would be 1.9GB and only
-            # the median is 1.0. Multiplied out over the ranks, because what
-            # the host has to hold is every rank's worker at once, and the
-            # recent window printed alongside it because a 4x drift is the
-            # whole reason to measure this rather than trust rank-budget.sh's
-            # fixed MB-per-rank.
+            # Peak memory: a median (the mean would be 1.9GB), times the ranks,
+            # with the drifted recent window alongside.
             assert float(serial["peak_memory_bytes"]) == 1024.0 ** 3, serial
             assert float(serial["recent_peak_memory_bytes"]) == 4 * 1024.0 ** 3, serial
             assert ("memory    1.0GB peak imager memory, 8.0GB across 8 ranks"
                     "  (last 50: 4.0GB)") in rendered_idle, rendered_idle
-            # Absolute scale, unlike `history` above: a run that spent its
-            # whole life at half occupancy must draw half-height bars, not the
-            # full ones a peak-relative scale would give it.
+            # Absolute scale: half occupancy draws half-height bars.
             half = NESTED_SAMPLING_DIR / "r2d2-vlaa-20260101T025700Z"
             (half / "chains").mkdir(parents=True)
             (half / "run.env").write_text("NS_MPI_PROCS=8\n")
@@ -2859,9 +2497,8 @@ def self_check() -> None:
             steady = flat_memory["occupancy"]
             assert set(steady["bar"]) == {HISTORY_LEVELS[4]}, steady
             assert abs(float(steady["high_fraction"]) - 0.5) < 0.01, steady
-            # A run whose footprint has not moved says so once, not twice: the
-            # recent window is measured (200 evaluations is past the 2x50 the
-            # window needs) and withheld because it agrees.
+            # A flat footprint prints once: the recent window is measured but
+            # withheld.
             assert float(flat_memory["recent_peak_memory_bytes"]) == 2 * 1024.0 ** 3, \
                 flat_memory
             assert ("memory    2.0GB peak imager memory, 16.0GB across 8 ranks\n"
@@ -2878,33 +2515,26 @@ def self_check() -> None:
             (half / "run.env").write_text("")
             no_procs = describe(half, [], DEFAULT_STALE_SECONDS)
             assert no_procs["occupancy"] is None
-            # ...and no rank multiple either, rather than one against a guess.
+            # ...and no rank multiple.
             assert "memory    2.0GB peak imager memory\n" in io_capture(no_procs), \
                 io_capture(no_procs)
 
-            # A run whose evaluations all landed in the same millisecond has no
-            # occupancy to report, for the same reason it has no rate: the gap
-            # median is zero and the ratio would be a division by noise.
+            # All evaluations in one millisecond: no occupancy, as no rate.
             burst = NESTED_SAMPLING_DIR / "r2d2-vlaa-20260101T025800Z"
             (burst / "chains").mkdir(parents=True)
             for i in range(100):
                 write_eval(burst, i + 1, now - 3600 + i * 0.005, wall_seconds=13.0)
             flat = describe(burst, [], DEFAULT_STALE_SECONDS)
-            # Its evaluations record no peak memory, so there is no line at all
-            # rather than a zero - runs predating the field must not read as
-            # having cost nothing.
+            # No peak memory recorded: no line, not a zero.
             assert flat["peak_memory_bytes"] is None, flat
             assert "memory" not in io_capture(flat), io_capture(flat)
             assert flat["busy_ranks"] is None, flat
             assert "% busy" not in io_capture(flat), io_capture(flat)
             rendered = io_capture(report)
-            # The pair as a reader sees it, in the same units, and the
-            # recent window labelled by the time it covers.
+            # Both rates in the same units, the recent one labelled by span.
             assert "17.0/min over 15m19s" in rendered, rendered
             assert "5.0/min over the last 10m00s" in rendered, rendered
-            # The same collapse as a shape: the healthy phase fills the early
-            # slices to the peak and the collapse empties the late ones, which
-            # is the difference two numbers cannot show.
+            # The collapse as a shape: full early slices, empty late ones.
             past = report["history"]
             assert past is not None, report
             assert past["bar"][0] == HISTORY_LEVELS[-1], past
@@ -2912,26 +2542,19 @@ def self_check() -> None:
             assert len(past["bar"]) == HISTORY_BUCKETS, past
             assert past["high_per_minute"] > 10 * past["low_per_minute"], past
             assert "/min per" in rendered, rendered
-            # A steady run draws a flat line rather than a false trend: equal
-            # counts must all land on the same level, whatever the peak is.
+            # A steady run draws a flat line.
             flat = history([now + i for i in range(4 * HISTORY_BUCKETS)])
             assert set(flat["bar"]) == {HISTORY_LEVELS[-1]}, flat
-            # A slice where nothing landed is marked, not rounded down to
-            # "slow" - a hole in the run is exactly what a reader is scanning
-            # this line for.
+            # An empty slice is marked, not rounded down to "slow".
             holed = history([now + i * 0.1 for i in range(3 * HISTORY_BUCKETS)]
                             + [now + 1000])
             assert HISTORY_EMPTY in holed["bar"], holed
-            # Too few evaluations to be a shape rather than noise.
+            # Too few evaluations for a shape.
             assert history([now + i for i in range(HISTORY_BUCKETS)]) is None
             assert history([now] * 100) is None  # no span, no bins
 
-            # A run killed inside its opening batch: the ranks all landed
-            # together, so the span is mtime granularity and every rate derived
-            # from it is arithmetic on noise. Real runs here printed
-            # "6176.5/min over 0s" and a "0-8700112/min" sparkline off
-            # exactly this shape, which discredits the honest numbers beside
-            # them. Neither line is printed rather than printed wrong.
+            # Killed inside its opening batch: the span is mtime granularity,
+            # so no rate or history rather than nonsense like "6176.5/min".
             batch = NESTED_SAMPLING_DIR / "wsclean-vlaa-20260101T040000Z"
             (batch / "chains").mkdir(parents=True)
             for i in range(4 * HISTORY_BUCKETS):
@@ -2941,23 +2564,19 @@ def self_check() -> None:
             assert burst["evals_per_minute"] is None, burst
             assert burst["history"] is None, burst
             assert "/min" not in io_capture(burst), io_capture(burst)
-            # ...and one second later the same run does report both, so the
-            # floor is a floor and not a way to lose a fast run's numbers.
+            # ...but a second's span reports both.
             for i in range(4 * HISTORY_BUCKETS):
                 write_eval(batch, 1000 + i, now - 3600 + i * 1.0)
             fast = describe(batch, [], DEFAULT_STALE_SECONDS)
             assert fast["evals_per_minute"] is not None, fast
             assert fast["history"] is not None, fast
 
-            # Directories with no metrics.json are "in flight" only while
-            # something is still flying them; on a dead run they are what its
-            # ranks were holding when it died.
+            # Abandoned on a dead run, in flight on a live one.
             assert "0 abandoned" in io_capture(burst), io_capture(burst)
             assert "in flight" in io_capture(describe(live, ranks, 5.0))
 
-            # An imager that broke part-way through a long healthy run: 400
-            # good evaluations then 50 failures is 11% overall, well under the
-            # whole-run bar, while every point it is adding now is a failure.
+            # Broke part-way: 50 failures after 400 good is 11% overall, under
+            # the whole-run bar.
             broke = NESTED_SAMPLING_DIR / "r2d2-vlaa-20260101T030000Z"
             (broke / "chains").mkdir(parents=True)
             for i in range(400):
@@ -2969,22 +2588,18 @@ def self_check() -> None:
             assert report["recent_failed"] == RATE_WINDOW, report
             assert any("broke part-way through" in w for w in report["warnings"]), report
             assert "(50 of the last 50)" in io_capture(report), io_capture(report)
-            # ...and the run before it broke says nothing, so the warning is
-            # the break rather than the presence of any failure at all.
+            # ...and a healthy window says nothing.
             healthy_window = describe(collapsed, [], DEFAULT_STALE_SECONDS)
             assert healthy_window["recent_failed"] == 0, healthy_window
             assert not any("broke part-way" in w for w in healthy_window["warnings"])
             # A run holding its pace prints one rate, not two.
             steady = describe(live, ranks, DEFAULT_STALE_SECONDS, working)
             assert "over the last" not in io_capture(steady), io_capture(steady)
-            # Too few evaluations to compare a window against a history: no
-            # ratio at all rather than one drawn from a handful of gaps.
+            # Too few evaluations: no ratio.
             assert describe(live, ranks, DEFAULT_STALE_SECONDS)["slowdown_factor"] is None
 
-            # The window is bounded in wall clock as well as in evaluations.
-            # A tenth of a long run reaches back further and further, until
-            # "recent" stops meaning recent - seven hours into one search it
-            # had grown to 62 minutes and hid a real half-hour slowdown.
+            # The window is capped in wall clock too, or "recent" stops being
+            # recent on a long run.
             def evenly_spaced(name: str, count: int, spacing: float) -> Path:
                 run = NESTED_SAMPLING_DIR / name
                 (run / "chains").mkdir(parents=True)
@@ -2997,22 +2612,17 @@ def self_check() -> None:
                     os.utime(metrics, (when, when))
                 return run
 
-            # A tenth is 100 evaluations spanning 2000s, so the cap trims it to
-            # the last 1800s - which still holds 90, comfortably over the floor.
+            # A tenth spans 2000s; the cap trims it to 1800s (90 evaluations).
             long_run = evenly_spaced("r2d2-vlaa-20260101T035000Z", 1000, 20.0)
             capped = describe(long_run, [], DEFAULT_STALE_SECONDS)
             assert abs(float(capped["recent_span_seconds"]) - 1800) < 40, capped
 
-            # But the floor outranks the cap: at one evaluation a minute the
-            # cap would leave 30, so the window stays at the proportional 60
-            # and reaches back further than the cap asks. A short sample is
-            # worse than a long one.
+            # The floor outranks the cap: at one a minute the window keeps 60.
             slow_run = evenly_spaced("r2d2-vlaa-20260101T040000Z", 600, 60.0)
             floored = describe(slow_run, [], DEFAULT_STALE_SECONDS)
             assert abs(float(floored["recent_span_seconds"]) - 3540) < 120, floored
 
-            # A run whose imager is broken: every count healthy, every point
-            # worthless. This is the one the other checks cannot see.
+            # A broken imager: every count healthy, every point worthless.
             poisoned = NESTED_SAMPLING_DIR / "r2d2-vlaa-20260102T000000Z"
             (poisoned / "chains").mkdir(parents=True)
             for i in range(3):
@@ -3020,20 +2630,13 @@ def self_check() -> None:
             report = describe(poisoned, [], DEFAULT_STALE_SECONDS)
             assert report["failed"] == 3, report
             assert any("broken imager" in w for w in report["warnings"]), report
-            # Three evaluations is not a window: no recent ratio at all, rather
-            # than one drawn from a handful.
+            # Three evaluations is not a window.
             assert report["recent_failed"] is None, report
             # It died before PolyChord's main loop, which no count shows.
             assert report["stage"] == "starting up", report
 
-            # P ranks finish together, so the gaps are bimodal: bursts of
-            # near-zero, then one evaluation's worth while the next batch
-            # images. The median sits in the burst, so on the gap statistic
-            # alone the threshold was its 2s floor and every ordinary
-            # inter-batch gap was a stall - a real healthy 8-rank R2D2 search
-            # read "86% of running time lost" with its ranks 78% busy. The
-            # cost floor is what stops that, so this is the shape of that run:
-            # 11 batches of 8, 14s apart, each batch landing in 40ms.
+            # Ranks finish in batches, so the median gap is ~0 and every
+            # inter-batch gap would be a stall; the cost floor prevents that.
             batched = NESTED_SAMPLING_DIR / "r2d2-vlaa-20260101T015000Z"
             (batched / "chains").mkdir(parents=True)
             for batch in range(11):
@@ -3047,15 +2650,12 @@ def self_check() -> None:
             assert burst["stall_count"] == 0, burst
             assert burst["stall_fraction"] == 0.0, burst
             assert not any("lost to gaps" in w for w in burst["warnings"]), burst
-            # ...and a rank that stops answering for a minute is still a stall
-            # on the same run, so the floor did not simply switch the check off.
+            # ...but a minute's silence is still a stall.
             write_eval(batched, 200, now - 300 + 11 * 14 + 60, wall_seconds=14.0)
             wedged = describe(batched, [], DEFAULT_STALE_SECONDS)
             assert wedged["stall_count"] == 1, wedged
 
-            # Stall accounting: an outlier gap against the run's own steady
-            # state. Ten evaluations a second apart and then one 20s hole -
-            # median 1s, so the threshold is 10s and only the hole clears it.
+            # Ten evaluations 1s apart then a 20s hole: threshold 10s.
             stalled = NESTED_SAMPLING_DIR / "wsclean-vlaa-20260103T000000Z"
             (stalled / "chains").mkdir(parents=True)
             for i in range(10):
@@ -3068,18 +2668,12 @@ def self_check() -> None:
             assert abs(float(report["stall_fraction"]) - 20 / 29) < 0.01, report
             assert report["meqserver_wedges"] == 1, report
             assert any("of running time lost" in w for w in report["warnings"]), report
-            # Both spellings of the fraction name the same denominator. The
-            # line said "of wall clock" while the number was already over the
-            # run's running time, which is a 900x mislabel on exactly the
-            # resumed runs the running-time span exists for.
+            # The fraction is of running time, and says so.
             assert "stalls    1 gaps over 10s, 20s = 69.0% of running time" \
                 in io_capture(report), io_capture(report)
 
-            # The same hole, now explained: a restart landing inside it means
-            # the run was down, not stalled, and the `restarts` line already
-            # says so. Written in UTC as progress-bar.sh writes it, so reading
-            # it as local time here would miss the gap on any host east or
-            # west of Greenwich.
+            # A restart inside the hole means down, not stalled. Stamps are
+            # UTC, as progress-bar.sh writes them.
             def _restart_at(run: Path, when: float) -> None:
                 stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(when))
                 (run / "restarts.log").write_text(
@@ -3090,20 +2684,14 @@ def self_check() -> None:
             assert healed["stall_count"] == 0, healed
             assert healed["stall_seconds"] == 0, healed
             assert not any("of running time lost" in w for w in healed["warnings"]), healed
-            # And the same gap is out of every rate as well, not only out of
-            # the stall count: the run was not running, so those seconds are
-            # not seconds it was slow for. 29s of wall clock either side of a
-            # 20s stop is 9s of work, and 11 evaluations over it.
+            # Downtime leaves the rates too: 29s minus a 20s stop is 9s.
             assert abs(float(healed["downtime_seconds"]) - 20) < 0.1, healed
             assert abs(float(healed["span_seconds"]) - 9) < 0.1, healed
             assert abs(float(healed["evals_per_minute"]) - 11 * 60 / 9) < 1, healed
             assert (f" + {format_elapsed(float(healed['downtime_seconds']))} stopped"
                     in io_capture(healed)), io_capture(healed)
-            # A `./ri resume` writes the same stamp to the same file with
-            # "resumed" in place of "exit", so the downtime accounting is
-            # identical and only the line the report prints differs - calling
-            # a resume someone typed a self-healed restart is a lie about what
-            # the run did.
+            # A `./ri resume` stamp counts the same downtime but prints as a
+            # manual resume, not a self-heal.
             stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now - 20))
             (stalled / "restarts.log").write_text(
                 f"{stamp} resumed at 10 evaluations\n")
@@ -3113,14 +2701,9 @@ def self_check() -> None:
             printed = io_capture(by_hand)
             assert f"resumes   1 manual resume, last {stamp} resumed at 10" in printed, printed
             assert "self-healed" not in printed, printed
-            # A run with both kinds of hole is the only fixture that can tell
-            # the two denominators apart, and the one the printed line was
-            # wrong about: 15s of real stall inside 47s of wall clock is 32%,
-            # inside the 27s the run was actually running it is 56%, and the
-            # line called the second number the first. The two holes are kept
-            # apart because one stamp explains any gap it touches, and the
-            # window opens a second early - a real stall starting where a
-            # restart ended is excused by it, deliberately.
+            # Both kinds of hole: 15s of stall over 27s running is 56%, not
+            # 32% of wall clock. Kept apart, as one stamp excuses any gap it
+            # touches.
             both = NESTED_SAMPLING_DIR / "wsclean-vlaa-20260103T002000Z"
             (both / "chains").mkdir(parents=True)
             for i in range(10):
@@ -3137,15 +2720,8 @@ def self_check() -> None:
             assert abs(float(mixed["stall_fraction"]) - 15 / 27) < 0.01, mixed
             assert "15s = 55.6% of running time" in io_capture(mixed), io_capture(mixed)
 
-            # What a restart would throw away: the evaluations scored since the
-            # checkpoint, and the time they took. Measured against a real
-            # killed-and-resumed WSClean search, whose post-resume evaluations
-            # had nothing in common with an uninterrupted control from the same
-            # seed - so this work is re-imaged rather than served from the
-            # point cache. Ten evaluations either side of a checkpoint 60s old,
-            # with 21s of that spent stopped: 14s of imaging is at risk, not
-            # the 35s of wall clock, for the same reason every rate here drops
-            # a restart's downtime.
+            # At risk since a 60s-old checkpoint: 14s of imaging, not 35s of
+            # wall clock, as downtime is dropped.
             risky = NESTED_SAMPLING_DIR / "wsclean-vlaa-20260103T002500Z"
             (risky / "chains").mkdir(parents=True)
             birth = risky / "chains" / "w_dead-birth.txt"
@@ -3167,33 +2743,26 @@ def self_check() -> None:
             (risky / "restarts.log").unlink()
             whole_window = describe(risky, [], DEFAULT_STALE_SECONDS)
             assert abs(float(whole_window["at_risk_seconds"]) - 35) < 0.1, whole_window
-            # A finished run has nothing to redo, whatever it left behind its
-            # own last checkpoint.
+            # A finished run has nothing to redo.
             (risky / "summary.json").write_text("{}\n")
             done_now = describe(risky, [], DEFAULT_STALE_SECONDS)
             assert done_now["status"] == "finished" and done_now["at_risk"] == 6, done_now
             assert "at risk" not in io_capture(done_now), io_capture(done_now)
             (risky / "summary.json").unlink()
-            # And a run with no checkpoint at all is not standing behind one:
-            # `./ri resume` starts it over, which the stopped warning says.
+            # No checkpoint: nothing at risk (the stopped warning covers it).
             birth.unlink()
             fresh_start = describe(risky, [], DEFAULT_STALE_SECONDS)
             assert fresh_start["at_risk"] == 0, fresh_start
             assert fresh_start["at_risk_seconds"] is None, fresh_start
             assert "at risk" not in io_capture(fresh_start), io_capture(fresh_start)
 
-            # And a restart outside the gap excuses nothing - otherwise any
-            # restarts.log at all would silence the check for the rest of the run.
+            # A restart outside the gap excuses nothing.
             _restart_at(stalled, now - 5)
             assert describe(stalled, [], DEFAULT_STALE_SECONDS)["stall_count"] == 1
             (stalled / "restarts.log").unlink()
 
-            # The stamp is whole seconds and an evaluation mtime is not, and a
-            # crash lands in the same second as the last evaluation that
-            # survived it - so the stamp routinely reads just *before* the gap
-            # it explains. Observed on a real self-healed wsclean run: gap
-            # start ...45.09 against a ...45 stamp, missed by 90ms, and the
-            # run was warned about for having healed itself.
+            # A whole-second stamp often reads just before the gap it explains
+            # (a real run missed by 90ms).
             edge = NESTED_SAMPLING_DIR / "wsclean-vlaa-20260103T003000Z"
             (edge / "chains").mkdir(parents=True)
             whole = float(int(now)) - 60      # an exact second, as a stamp is
@@ -3202,14 +2771,11 @@ def self_check() -> None:
             write_eval(edge, 11, whole + 19)  # ...and then a 20s hole
             _restart_at(edge, whole - 1)      # the truncation of whole - 1 + 0.09
             assert describe(edge, [], DEFAULT_STALE_SECONDS)["stall_count"] == 0
-            # Only the truncation is forgiven: a restart a whole second before
-            # the gap opened is a different event and excuses nothing.
+            # Only the truncation is forgiven.
             _restart_at(edge, whole - 3)
             assert describe(edge, [], DEFAULT_STALE_SECONDS)["stall_count"] == 1
 
-            # The same shape at WSClean's own pace - 30 evaluations a second -
-            # must not turn ordinary jitter into stalls, which is what the
-            # floor under the relative threshold is for.
+            # At WSClean's pace the floor keeps jitter from being stalls.
             fast = NESTED_SAMPLING_DIR / "wsclean-vlaa-20260103T010000Z"
             (fast / "chains").mkdir(parents=True)
             for i in range(20):
@@ -3244,11 +2810,7 @@ def self_check() -> None:
             assert real["swap_used_mb"] == (None if total is None or free is None
                                             else total - free), (real, total, free)
 
-            # Pressure, against the real /proc/pressure on Linux: this is the
-            # one reading here that says what a shortage costs rather than that
-            # one exists, and its file format is the thing that can break under
-            # it. None where there is no PSI (macOS, pre-4.20 kernels), which
-            # is why every use of it is written to fall back rather than fail.
+            # Real /proc/pressure on Linux; None without PSI (macOS, pre-4.20).
             live_psi = pressure("memory")
             if Path("/proc/pressure/memory").exists():
                 assert live_psi is not None and set(live_psi) == {"avg60", "avg300"}, live_psi
@@ -3264,18 +2826,15 @@ def self_check() -> None:
                 render_host(quiet_host)
             assert "pressure  memory 0.0% / 0.0%, io 0.0% / 0.0% of wall clock stalled" \
                 in rendered_host.getvalue(), rendered_host.getvalue()
-            # No PSI at all drops the line rather than printing "unknown"
-            # forever on every macOS report.
+            # No PSI drops the line.
             rendered_host = io.StringIO()
             with contextlib.redirect_stdout(rendered_host):
                 render_host(dict(host, memory_pressure=None, io_pressure=None,
                                  memory_stall_percent=None))
             assert "pressure" not in rendered_host.getvalue(), rendered_host.getvalue()
 
-            # Load, the only host-wide CPU reading in the report and the only
-            # one that sees work this project did not start. Rendered against
-            # the core count so "19.2" is readable without knowing the box, and
-            # never warned on: this host runs at every core busy by design.
+            # Load, against the core count; never warned on (every core busy
+            # by design).
             rendered_host = io.StringIO()
             with contextlib.redirect_stdout(rendered_host):
                 render_host(dict(host, load_average=(19.24, 17.8, 16.05), cores=20))
@@ -3288,8 +2847,7 @@ def self_check() -> None:
                 render_host(dict(host, load_average=(1.0, 2.0, 3.0), cores=None))
             assert "load      1.0 / 2.0 / 3.0 (1m / 5m / 15m)" \
                 in rendered_host.getvalue(), rendered_host.getvalue()
-            # Dropped, not printed as "unknown", where the platform has none -
-            # the same treatment the pressure line gets for the same reason.
+            # No load average: dropped, like pressure.
             rendered_host = io.StringIO()
             with contextlib.redirect_stdout(rendered_host):
                 render_host(dict(host, load_average=None))
@@ -3318,23 +2876,16 @@ def self_check() -> None:
             # Resolution: a bare name, a path, and the newest by default.
             assert resolve(live.name) == live
             assert resolve(str(stalled)) == stalled
-            # Newest means newest, not last alphabetically: `wsclean-*` sorts
-            # after `r2d2-*` whatever their stamps say.
+            # Newest by stamp, not name: `wsclean-*` sorts after `r2d2-*`.
             assert resolve(None).name == fast.name
             newest = NESTED_SAMPLING_DIR / "r2d2-vlaa-20260104T000000Z"
             newest.mkdir()
-            # A run that died before its first evaluation still has the
-            # run.env written milliseconds after its directory was claimed,
-            # which is what makes it a run and not a stray directory.
+            # Died before its first evaluation: run.env still makes it a run.
             (newest / "run.env").write_text("NS_ALGORITHM=r2d2\n")
             assert resolve(None).name == newest.name
             assert [d.name for d in run_directories()][0] == newest.name
 
-            # A directory that is not a run is not a run that stopped. Both
-            # the listing and the resolver used to take any directory: `./ri
-            # health results/nested-sampling` headlined the runs directory
-            # itself as STOPPED and offered `./ri resume` on it, which `./ri
-            # resume` refuses for having no run.env.
+            # A non-run directory is neither listed nor resolved.
             stray = NESTED_SAMPLING_DIR / "notes-20260104T000001Z"
             stray.mkdir()
             (stray / "scratch.txt").write_text("not a run\n")
@@ -3347,10 +2898,8 @@ def self_check() -> None:
                 assert "Not a nested-sampling run" in str(error), error
             else:
                 assert False, "resolved a directory with nothing a run leaves"
-            # Any one of them is enough - a legacy run predating run.env has
-            # evaluations, and `./ri merge` writes summary.json alone. Spelled
-            # out rather than looped over RUN_ARTIFACTS, which would make
-            # deleting an entry delete its own case.
+            # Any one marker suffices. Spelled out, not looped over
+            # RUN_ARTIFACTS, so deleting an entry fails here.
             for artifact in ("run.env", "run.log", "summary.json",
                              "evaluations", "chains"):
                 target = stray / artifact
@@ -3375,28 +2924,18 @@ def self_check() -> None:
             # the wrong run for exactly as long as nobody reaped them.
             leftover = [p for p in not_ranks if "r2d2_serve.py" in str(p["args"])]
             assert leftover and resolve(None, leftover).name == newest.name
-            # Two runs going at once - the shared host this is written for -
-            # and the newer of them wins, so "newest" still means newest.
+            # Two live runs: the newer wins.
             also_live = [dict(ranks[0], pid=777,
                               args=f"python3 polychord_r2d2.py --output-dir {newest.resolve()}")]
             assert resolve(None, ranks + also_live).name == newest.name
-            # ...and both are reported by default, newest first, rather than
-            # only that one: memory is what caps a run here and the host block
-            # under them is shared, so a report showing one of two live
-            # searches explains a squeezed run with its cause off the page.
+            # ...and both are reported by default, newest first: they share
+            # the host's memory.
             assert [d.name for d in default_directories(ranks + also_live)] == \
                 [newest.name, live.name], default_directories(ranks + also_live)
-            # With nothing running it is still exactly one run, not all of them.
+            # Nothing running: just the newest run.
             assert [d.name for d in default_directories(processes)] == [newest.name]
-            # A live run in another checkout is reported too, and named by its
-            # path so it is not mistaken for one of this checkout's. This is
-            # the common case on this host: the report used to answer "why is
-            # there no memory left" from a worktree by showing that worktree's
-            # newest finished smoke run, with the 48GB search that owned the
-            # machine off the page because its directory is under a different
-            # repository.
-            # Its own temporary directory, not a subdirectory of this one:
-            # anything under NESTED_SAMPLING_DIR is a run to every glob here.
+            # A live run in another checkout is reported too, with its path.
+            # Outside NESTED_SAMPLING_DIR so globs here miss it.
             with tempfile.TemporaryDirectory() as raw_other:
                 other_checkout = str(Path(raw_other).resolve())
                 foreign = Path(other_checkout) / "r2d2-vlaa-20260105T000000Z"
@@ -3407,23 +2946,15 @@ def self_check() -> None:
                     default_directories(abroad)
                 assert [d.name for d in default_directories(ranks + abroad)] == \
                     [foreign.name, live.name], default_directories(ranks + abroad)
-                # ...and it says where it is. Only that one: a `path` line on
-                # every run would be noise, and two worktrees' runs under one
-                # shared host block are indistinguishable without it.
+                # Only a foreign run gets a `path` line.
                 here = describe(live, ranks, DEFAULT_STALE_SECONDS)
                 assert "\n  path " not in io_capture(here), io_capture(here)
                 there = io_capture({**here, "path": str(foreign)})
                 assert f"\n  path      {foreign}\n" in there, there
-                # ...and that bare name resolves back. The headline names a
-                # foreign run by its name alone, and `./ri health <that name>`
-                # used to answer "No such run" for the run `./ri health` had
-                # printed one line above. `foreign` is an empty directory, so
-                # this also pins that the not-a-run guard above is asked only
-                # of a filesystem candidate: a run in the process table is a
-                # run whatever it has managed to write yet.
+                # Its bare name resolves back, though `foreign` is empty: the
+                # not-a-run guard applies only to filesystem candidates.
                 assert resolve(foreign.name, abroad) == foreign
-                # Exactly that name: a prefix of it is not a match, and a name
-                # nothing is running is still an error rather than a guess.
+                # No prefix matches; an unknown name is an error.
                 for miss in (foreign.name[:-1], foreign.name):
                     try:
                         resolve(miss, abroad if miss == foreign.name[:-1] else ranks)
@@ -3431,21 +2962,15 @@ def self_check() -> None:
                         pass
                     else:
                         assert False, f"resolved {miss!r} with nothing to match"
-                # A run in this checkout wins its own name over a live foreign
-                # namesake: the local one is the one the caller can see.
+                # A local run wins its name over a live foreign namesake.
                 twin = [dict(ranks[0], pid=780,
                              args=f"python3 polychord_r2d2.py "
                                   f"--output-dir {Path(other_checkout) / live.name}")]
                 (Path(other_checkout) / live.name).mkdir()
                 assert resolve(live.name, twin) == live
 
-                # Every `./ri resume` line this report writes has to be one
-                # `./ri resume` takes. It takes a bare name only under this
-                # checkout, so the headline name that iteration made resolvable
-                # here is the one thing the advice must not paste for a foreign
-                # run - both warnings that offer a resume answered "no such
-                # run" for every run outside this checkout. The path is what
-                # both commands take.
+                # `./ri resume` takes a bare name only for local runs, so
+                # foreign runs get their path.
                 assert resume_target(live) == live.name, resume_target(live)
                 assert resume_target(foreign) == str(foreign.resolve()), \
                     resume_target(foreign)
@@ -3453,8 +2978,7 @@ def self_check() -> None:
                 assert stopped_abroad["status"] == "stopped", stopped_abroad
                 assert f"./ri resume {foreign.resolve()}" in stopped_abroad["warnings"][0], \
                     stopped_abroad["warnings"]
-                # The orphaned-launcher warning offers one too: the same
-                # processes as the local orphan case above, pointed abroad.
+                # The orphaned-launcher warning too.
                 away = [dict(q, args=str(q["args"]).replace(str(live.resolve()),
                                                             str(foreign.resolve())))
                         for q in [r for r in not_ranks if r["pid"] != 89] + ranks]
@@ -3473,11 +2997,9 @@ def self_check() -> None:
             # sub-second, against minutes of a healthy run being invisible.
             assert default_directories(not_ranks) == [live], \
                 default_directories(not_ranks)
-            # The sidecar workers still do not count: they outlive a killed run
-            # holding ~3.4GB each, and that is not a run still going.
+            # Sidecar workers still do not count.
             assert default_directories(leftover) == [newest]
-            # A rank whose directory has been deleted underneath it is dropped
-            # rather than reported as a run with no files.
+            # A rank whose directory was deleted is dropped.
             gone = [dict(ranks[0], pid=779,
                          args=f"python3 polychord_r2d2.py --output-dir {tmp}/deleted")]
             assert default_directories(gone) == [newest]
@@ -3499,25 +3021,18 @@ def self_check() -> None:
                 meminfo_mb = lambda key: HEADROOM_MB * 2  # noqa: E731
                 with contextlib.redirect_stdout(io.StringIO()):
                     assert main(["--all", "--json"]) == 1
-                # `live` scores 0 only with its ranks in the process table:
-                # STARTING and HEALTHY are both states of a run something is
-                # still driving, and this fixture used to reach exit 0 through
-                # the mtime clause dropped from `describe` above - i.e. by
-                # being a dead run too freshly dead to notice.
+                # `live` scores 0 only with its ranks in the process table.
                 process_table = lambda: ranks
-                # ...and no CPU sample for four pids that do not exist: the
-                # real one sleeps a second to take it.
+                # Skip the real CPU sample's sleep for fake pids.
                 cpu_busy_fractions = lambda pids: {}
                 with contextlib.redirect_stdout(io.StringIO()):
                     assert main([live.name]) == 0
-                # ...and no-argument `./ri health` reaches the running run,
-                # not the newest directory: `fast` is newer and finished.
+                # No argument: the running run, not the newer finished `fast`.
                 sink = io.StringIO()
                 with contextlib.redirect_stdout(sink):
                     main([])
                 assert sink.getvalue().startswith(live.name), sink.getvalue()
-                # Two live runs and the report has two blocks, newest first,
-                # over the one host block they are sharing.
+                # Two live runs: two blocks, newest first, one host block.
                 second = [dict(ranks[0], pid=778,
                                args="python3 polychord_wsclean.py "
                                     f"--output-dir {fast.resolve()}")]

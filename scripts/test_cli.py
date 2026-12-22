@@ -551,11 +551,8 @@ def load_script(name):
 
 
 with tempfile.TemporaryDirectory() as tmp:
-    # Reached through a symlink on purpose. macOS puts its temporary
-    # directories under /var, which is one, so a resolve() wrongly applied to
-    # a bare run name rewrites the path there and nowhere else - which is how
-    # it once reached main green on every Linux job. This reproduces it
-    # anywhere.
+    # Through a symlink on purpose: reproduces macOS's /var symlink, where a
+    # stray resolve() on a bare run name once broke only macOS.
     real = Path(tmp) / "real"
     real.mkdir()
     runs_dir = Path(tmp) / "runs"

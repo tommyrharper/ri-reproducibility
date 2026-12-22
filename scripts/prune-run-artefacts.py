@@ -1,14 +1,8 @@
 #!/usr/bin/env python3
 """Apply the image retention policy to runs that finished before it existed.
 
-A run scored before prune_run_artefacts() was wired into the summary writers kept
-an image for every evaluation. This applies the same policy after the fact,
-from the records summary.json already embeds, and rewrites the summary so it
-never names a file this deleted.
-
-Only finished runs are touched: summary.json is written once PolyChord returns,
-so a run without one is incomplete or resumable, and `./ri resume` rebuilds its
-cache by walking evaluations/.
+Uses the records in summary.json and rewrites it so it names no deleted file.
+Only runs with a summary.json (finished) are touched.
 
 It also packs a finished run's record files into evaluations/records.jsonl,
 as a run finishing today does (round 93): ~1 file an evaluation back to the

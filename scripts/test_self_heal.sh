@@ -5,33 +5,24 @@
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-# Under REPO_ROOT: sidecars only bind-mount the repo, and workers use FIFOs in
-# the run directory. Keep outputs under results/ but outside nested-sampling/:
-# git ignores them and `./ri runs` does not list them.
+# Under REPO_ROOT so sidecars see them; outside nested-sampling/ so git and
+# `./ri runs` ignore them.
 OUT="${REPO_ROOT}/results/.self-heal-check-$$"
 HUNG_OUT="${REPO_ROOT}/results/.self-heal-hang-check-$$"
 RESUME_OUT="${REPO_ROOT}/results/.self-heal-resume-check-$$"
 WORKER_OUT="${REPO_ROOT}/results/.self-heal-worker-check-$$"
 SIDECAR_OUT="${REPO_ROOT}/results/.self-heal-sidecar-check-$$"
-# Deliberately fewer than `--nlive`, so the kill lands before PolyChord has
-# written its first `.resume` - the regime that was broken. A run killed after
-# one takes the same path with strictly more on disk to adopt.
+# Below `--nlive`, so the kill lands before PolyChord's first `.resume`.
 KILL_AFTER_EVALS=8
 RECOVER_TIMEOUT_SECONDS=300
 SEARCH_PID=""
 PASSED=""
 
-# The run directory is kept when the check fails: run.log is the only artifact
-# that says why a search stopped, and this is the check that produces one worth
-# reading.
+# Outputs are kept on failure: run.log is the only record of why it stopped.
 cleanup() {
-  # `|| true` on both: this runs under `set -e`, and a pkill that matches
-  # nothing exits 1, which killed the trap half-way through and left every run
-  # of this check behind - including the ones that passed.
+  # `|| true`: under `set -e` a pkill matching nothing would abort the trap.
   [ -n "${SEARCH_PID}" ] && { kill -9 "${SEARCH_PID}" 2>/dev/null || true; }
-  # -CONT before the -9 on the hang scenario: a stopped process does take a
-  # SIGKILL, but anything of this check's own that is blocked waiting on it
-  # will not move until it does.
+  # -CONT first so anything blocked on the stopped rank can move.
   pkill -CONT -f "polychord_wsclean.py --output-dir ${HUNG_OUT}" 2>/dev/null || true
   pkill -9 -f "polychord_wsclean.py --output-dir ${OUT}" 2>/dev/null || true
   pkill -9 -f "polychord_wsclean.py --output-dir ${HUNG_OUT}" 2>/dev/null || true
@@ -63,9 +54,7 @@ completed_evals() {
   } | sort -u | wc -l | tr -d ' '
 }
 
-# Bounded rather than a bare `wait`, because the failure this whole script is
-# most likely to catch is a hang, not an exit - waiting forever on one would
-# turn a regression into a check that never returns.
+# Bounded, not a bare `wait`: a hang regression must not hang the check.
 wait_for_exit() {
   local pid="$1" seconds="$2"
   for _ in $(seq 1 "${seconds}"); do
@@ -76,20 +65,13 @@ wait_for_exit() {
 }
 
 echo "self-heal: starting a wsclean search in ${OUT}"
-# --retries 1 rather than the default 2, so the run finishing also proves the
-# first retry was the one that did it.
+# --retries 1 so finishing proves the first retry did it.
 "${REPO_ROOT}/ri" search wsclean \
   --nlive 20 --num-repeats 2 --mpi-procs 3 --retries 1 \
   --output-dir "${OUT}" >"${OUT}.log" 2>&1 &
 SEARCH_PID=$!
 
-# Killing before the first evaluation would be a different test - that case is
-# the anti-spin guard, and progress-bar.sh's own self-check covers it.
-# Polled every 0.05s rather than every second: a 3-rank search runs at ~25
-# evaluations a second, so a one-second tick overshot the 8 this wants and
-# landed past PolyChord's first checkpoint at 20 - the drift the assertion
-# below is there to catch. Throughput only goes up, so poll finer than the
-# window is wide.
+# 0.05s poll: at ~25 evals/s a 1s tick overshoots past the first checkpoint.
 for _ in $(seq 1 2400); do
   [ "$(completed_evals "${OUT}")" -ge "${KILL_AFTER_EVALS}" ] && break
   kill -0 "${SEARCH_PID}" 2>/dev/null || fail "search exited before scoring ${KILL_AFTER_EVALS} evaluations; see ${OUT}.log"
@@ -98,27 +80,19 @@ done
 before="$(completed_evals "${OUT}")"
 [ "${before}" -ge "${KILL_AFTER_EVALS}" ] || fail "only ${before} evaluations after 120s; see ${OUT}.log"
 
-# The point of killing this early: PolyChord writes `.resume` at its first
-# checkpoint, so before that the restart has evaluations on disk and no
-# checkpoint to resume from. Adopting them was once conditional on the resume
-# file, and without it the restart began at eval id 1 on top of the first
-# attempt's directories - one rank died on FileExistsError and the others hung
-# in the collective forever. Asserted rather than assumed, because a fixture
-# that quietly drifts past the first checkpoint stops testing that.
+# The restart must adopt evaluations with no checkpoint to resume from.
+# Asserted so fixture drift past the first checkpoint is caught.
 compgen -G "${OUT}/chains/*.resume" >/dev/null && {
   echo "FAIL: PolyChord already checkpointed at ${before} evaluations; lower KILL_AFTER_EVALS" >&2
   exit 1
 }
 
-# Matched on this run's own --output-dir so a search someone else is running on
-# this host is not caught in it. SIGKILL because that is what the OOM killer
-# sends, and it leaves no chance to shut down cleanly.
+# Own --output-dir only, so other searches are untouched. SIGKILL, as the
+# OOM killer sends.
 echo "self-heal: killing the sampler at ${before} evaluations, before any checkpoint"
 pkill -9 -f "polychord_wsclean.py --output-dir ${OUT}" || fail "no sampler process to kill"
 
-# The restarted run itself takes ~30s. An exception in one rank unwinds that
-# rank and leaves the others in a collective that never completes, which is why
-# the likelihood aborts the whole job on anything it does not expect.
+# One rank's exception would leave the others stuck in a collective.
 wait_for_exit "${SEARCH_PID}" "${RECOVER_TIMEOUT_SECONDS}" \
   || fail "the restarted run neither finished nor died within ${RECOVER_TIMEOUT_SECONDS}s - a rank is stuck in an MPI collective; see ${OUT}.log"
 wait "${SEARCH_PID}" && status=0 || status=$?
@@ -131,9 +105,7 @@ restarts="$(wc -l <"${OUT}/restarts.log" | tr -d ' ')"
 [ "${restarts}" -eq 1 ] || fail "expected 1 restart, restarts.log has ${restarts}"
 grep -q "exit 137" "${OUT}/restarts.log" || fail "restarts.log did not record the SIGKILL: $(cat "${OUT}/restarts.log")"
 
-# The evaluations the first attempt scored have to survive the restart, or the
-# retry is redoing hours of imaging rather than resuming (adopt_completed_
-# evaluations in common.py serves those points from cache).
+# Scored evaluations must survive the restart, or retries redo hours of imaging.
 after="$(completed_evals "${OUT}")"
 [ "${after}" -ge "${before}" ] || fail "restart lost work: ${before} evaluations before the kill, ${after} after"
 
@@ -148,16 +120,8 @@ ${health}"
 
 echo "self-heal: killed at ${before} evaluations, recovered and finished at ${after}"
 
-# Scenario two: the run does not die, it stops answering. SIGSTOP on one rank
-# is the real thing - the rank is alive and PolyChord is mid-collective, so
-# every other rank blocks in the Fortran caller forever. Nothing exits, so
-# run_with_retries is never reached and `./ri health` sees a live run. Only
-# _ns_stall_watchdog notices, and all it has to go on is that no evaluation is
-# finishing.
-#
-# --stall-timeout 20 with a 2s poll rather than the shipped 7200s/60s, so the
-# check costs a minute instead of two hours; the code path is the same one.
-# Any value has to clear this search's own gaps, which are milliseconds.
+# Scenario two: a hang, caught only by _ns_stall_watchdog. Short timeout and
+# poll, same code path as the shipped defaults. See docs/robustness.md.
 echo "self-heal: starting a second wsclean search in ${HUNG_OUT}"
 NS_STALL_POLL_SECONDS=2 "${REPO_ROOT}/ri" search wsclean \
   --nlive 20 --num-repeats 2 --mpi-procs 3 --retries 1 \
@@ -174,9 +138,7 @@ hung_before="$(completed_evals "${HUNG_OUT}")"
 [ "${hung_before}" -ge "${KILL_AFTER_EVALS}" ] \
   || fail "only ${hung_before} evaluations after 60s; see ${HUNG_OUT}.log"
 
-# One rank, not all of them: freezing every rank would also be recovered by a
-# watchdog that only looked at whether the ranks were running. What has to be
-# caught here is a job that is fully alive and simply not progressing.
+# One rank only: the job must be alive but not progressing.
 frozen="$(pgrep -f "polychord_wsclean.py --output-dir ${HUNG_OUT}" | tail -1)"
 [ -n "${frozen}" ] || fail "no rank of the second search to freeze"
 echo "self-heal: freezing rank ${frozen} at ${hung_before} evaluations"
@@ -205,7 +167,7 @@ esac
 
 echo "self-heal: hung at ${hung_before} evaluations, recovered and finished at ${hung_after}"
 
-# Scenario three: retries disabled, then resume a stopped run through every health route.
+# Scenario three: no retries, then resume via what `./ri health` offers.
 echo "self-heal: starting a third wsclean search in ${RESUME_OUT}"
 "${REPO_ROOT}/ri" search wsclean \
   --nlive 20 --num-repeats 2 --mpi-procs 3 --retries 0 \
@@ -255,30 +217,20 @@ else
   unreadable="${corrupt_name} in ${pack}"
 fi
 
-# The report is how anyone finds out, so it is asserted before the resume: a
-# stopped run has to headline STOPPED and name the command that continues it.
-# Not the exit status - that is 1 for a host warning too, on a host this check
-# shares with other searches.
+# Headline, not exit status: host warnings also exit 1.
 health="$("${REPO_ROOT}/ri" health "${RESUME_OUT}" 2>&1)" || true
 case "$(printf '%s\n' "${health}" | head -1)" in
   *STOPPED*) ;;
   *) fail "./ri health does not headline the killed run STOPPED:
 ${health}" ;;
 esac
-# Taken from the report and run verbatim, rather than compared against a
-# spelling this check believes in. `./ri health` gives a run under
-# results/nested-sampling/ its bare name and any other run - these throwaway
-# directories included - its path, and asserting either one here only says
-# which branch was taken. What matters is that the command a human is handed
-# is one `./ri resume` accepts, and the only way to know that is to type it.
+# Run the offered command verbatim: proves `./ri resume` accepts it.
 resume_advice="$(grep -o './ri resume [^ ]*' <<<"${health}" | head -1)"
 [ -n "${resume_advice}" ] \
   || fail "./ri health does not offer ./ri resume on a stopped run:
 ${health}"
 
-# `./ri resume` reads run.env for every setting the run was started with and
-# re-clamps only the rank count, so this also covers that file being written,
-# sourceable, and complete enough to finish a search from.
+# Also covers run.env being complete enough to finish from.
 echo "self-heal: resuming by hand with what the report offered: ${resume_advice}"
 "${REPO_ROOT}/ri" resume "${resume_advice##* }" >>"${RESUME_OUT}.log" 2>&1 &
 SEARCH_PID=$!
@@ -316,10 +268,8 @@ resume_after="$(completed_evals "${RESUME_OUT}")"
 [ "${resume_after}" -ge "${resume_before}" ] \
   || fail "the resume lost work: ${resume_before} evaluations before the kill, ${resume_after} after"
 
-# The stop between the kill and the resume is downtime, and every rate `./ri
-# health` prints is measured over the time the run was running - so the resume
-# has to have recorded itself in restarts.log, and the report has to say a
-# human continued this run rather than counting it as a self-healed restart.
+# The resume must be logged so health rates exclude downtime, and reported as
+# manual, not self-healed.
 grep -q 'Z resumed at [0-9]\+ evaluations$' "${RESUME_OUT}/restarts.log" 2>/dev/null \
   || fail "./ri resume left no record of the downtime: $(cat "${RESUME_OUT}/restarts.log" 2>/dev/null)"
 resumed_report="$("${REPO_ROOT}/ri" health "${RESUME_OUT}" 2>&1 || true)"
@@ -330,8 +280,7 @@ grep -q 'self-healed restart' <<<"${resumed_report}" \
   && fail "./ri health called a resume someone typed a self-healed restart:
 ${resumed_report}"
 
-# And now it is finished, so the advice stops: resuming a second time is a
-# no-op rather than a second job over the same chains.
+# Resuming a finished run is a no-op.
 again="$("${REPO_ROOT}/ri" resume "${RESUME_OUT}" 2>&1)" \
   || fail "./ri resume on a finished run must succeed and do nothing, got: ${again}"
 grep -qF "already finished" <<<"${again}" \
@@ -339,13 +288,8 @@ grep -qF "already finished" <<<"${again}" \
 
 echo "self-heal: killed unretried at ${resume_before} evaluations, resumed by hand and finished at ${resume_after}"
 
-# Scenario four: nothing about the run is killed - one of its workers is, while
-# the rank that owns it is between evaluations. That is the host's OOM killer's
-# usual victim (the biggest resident process on a shared box is always an
-# imager worker, and an idle R2D2 one still holds ~3.4GB), and common.py's
-# retry loops exist to absorb it inside the evaluation. So this is the one
-# scenario where a *restart* is the failure: the run has to finish with
-# restarts.log never written.
+# Scenario four: idle workers killed (the OOM killer's usual victim). Must be
+# retried in place: any restart is a failure.
 echo "self-heal: starting a fourth wsclean search in ${WORKER_OUT}"
 "${REPO_ROOT}/ri" search wsclean \
   --nlive 20 --num-repeats 2 --mpi-procs 3 --retries 1 \
@@ -380,8 +324,7 @@ SEARCH_PID=""
 [ "${worker_status}" -eq 0 ] \
   || fail "the search did not survive losing its workers (exit ${worker_status}); see ${WORKER_OUT}.log"
 [ -f "${WORKER_OUT}/summary.json" ] || fail "run finished with no summary.json"
-# The whole point. A restart here means the death escaped the evaluation and
-# aborted the job, which is what it did before worker_send in common.py.
+# A restart means the death escaped the evaluation.
 [ -e "${WORKER_OUT}/restarts.log" ] \
   && fail "losing a worker cost a whole restart instead of being retried in place: $(cat "${WORKER_OUT}/restarts.log")"
 worker_after="$(completed_evals "${WORKER_OUT}")"
@@ -428,11 +371,7 @@ SEARCH_PID=""
 [ "${sidecar_status}" -eq 0 ] \
   || fail "the search did not survive losing its sidecar (exit ${sidecar_status}); see ${SIDECAR_OUT}.log"
 [ -f "${SIDECAR_OUT}/summary.json" ] || fail "run finished with no summary.json"
-# Asserted as well as the finish, because a run that happened to be told to
-# stop by something else would also produce a summary: this is the line that
-# says the missing container is what came back. In run.log rather than the
-# terminal capture, because run.log is the artifact a stopped run is diagnosed
-# from and the restore is part of why it restarted.
+# Proves the restore, not just a finish; must be in run.log for diagnosis.
 grep -q "sidecar_restore: .* starting it again" "${SIDECAR_OUT}/run.log" \
   || fail "nothing restarted the removed sidecar; see ${SIDECAR_OUT}/run.log"
 sidecar_after="$(completed_evals "${SIDECAR_OUT}")"
@@ -443,9 +382,7 @@ echo "self-heal: sidecar removed at ${sidecar_before} evaluations, started again
 
 # Scenario six: a truncated `chains/*.resume` makes PolyChord abort before
 # evaluation 1. Recovery moves it aside, then re-samples from the point cache.
-#
-# Reuse scenario five's finished run: truncation is deterministic, and deleting
-# summary.json is the documented way to make it resumable.
+# Reuses scenario five's finished run; deleting summary.json makes it resumable.
 resume_file="$(find "${SIDECAR_OUT}/chains" -maxdepth 1 -name '*.resume' | head -1)"
 [ -n "${resume_file}" ] || fail "the finished run left no checkpoint to tear; see ${SIDECAR_OUT}/chains"
 torn_before="$(completed_evals "${SIDECAR_OUT}")"
@@ -455,28 +392,20 @@ echo "self-heal: truncating ${resume_file##*/} and resuming at ${torn_before} ev
 "${REPO_ROOT}/ri" resume "${SIDECAR_OUT}" >"${SIDECAR_OUT}.torn.log" 2>&1 \
   || fail "an unreadable checkpoint stopped the run for good; see ${SIDECAR_OUT}.torn.log"
 [ -f "${SIDECAR_OUT}/summary.json" ] || fail "the resume finished with no summary.json"
-# The checkpoint was moved, not deleted: it is the only record of where the
-# sampler had reached, and unreadable to PolyChord is not unreadable to a human.
+# Kept as evidence: the only record of where the sampler had reached.
 [ -f "${resume_file}.unreadable" ] \
   || fail "the torn checkpoint was not kept as evidence; see ${SIDECAR_OUT}/chains"
-# Started over rather than resumed, which is the whole point of moving the file.
 grep -q 'no checkpoint to resume from, re-sampling from the cache' "${SIDECAR_OUT}/run.log" \
   || fail "the retry read the torn checkpoint again; see ${SIDECAR_OUT}/run.log"
-# And the work already on disk survived it. Equal, not greater: every point the
-# restart drew came back out of the cache, so nothing was imaged twice.
+# Work on disk survived; redrawn points come from the cache.
 torn_after="$(completed_evals "${SIDECAR_OUT}")"
 [ "${torn_after}" -ge "${torn_before}" ] \
   || fail "the checkpoint recovery lost work: ${torn_before} evaluations before, ${torn_after} after"
 
 echo "self-heal: torn checkpoint at ${torn_before} evaluations, sampler restarted and finished at ${torn_after}"
 
-# Scenario seven: the summary is what is broken. summary.json is written once,
-# after PolyChord returns, and carries every evaluation of the run - seconds of
-# writing on a long R2D2 search - so a rank killed there leaves half a file.
-# Every reader called a run with a summary.json finished, which made that the
-# worst case of all: `./ri health` said FINISHED, the report died on it, and
-# `./ri resume` - the only command that can rewrite it - refused. Again on the
-# run scenario six just finished, because tearing a file needs no kill timing.
+# Scenario seven: half a summary.json must read as unfinished and be repaired
+# by `./ri resume`. See docs/robustness.md.
 summary_before="$(completed_evals "${SIDECAR_OUT}")"
 head -c "$(( $(wc -c <"${SIDECAR_OUT}/summary.json") / 2 ))" \
   "${SIDECAR_OUT}/summary.json" >"${SIDECAR_OUT}/summary.half"

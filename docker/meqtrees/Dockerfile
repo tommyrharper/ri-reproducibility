@@ -40,9 +40,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && apt-get install -y --no-install-recommends \
         /tmp/casacore-data.deb \
         makems=1.5.6-1kern1 \
-        meqtrees=1.8.0-1kern1 \
-        meqtrees-timba=1.11-1kern1 \
-        python3-meqtrees-cattery=1.8.0-1kern1 \
+        meqtrees=1.8.0-2kern1 \
+        meqtrees-timba=1.11-2kern1 \
+        python3-meqtrees-cattery=1.8.0-2kern1 \
         python3-casacore=3.7.1-1kern2 \
         python3-numpy \
     && rm -rf /var/lib/apt/lists/* /tmp/casacore-data.deb

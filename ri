@@ -72,14 +72,11 @@ def site_submits(env):
 
 
 def env_from(args, pairs):
-    """Environment overrides for the flags that were actually given.
+    """Environment overrides for the flags actually given.
 
-    A flag left unset contributes nothing, so an environment variable the
-    caller exported by hand survives, and defaults.toml supplies the rest.
-    """
+    Unset flags add nothing, so hand-exported variables survive."""
     return {
-        # bool renders as "1"/"0", not "True"/"False": these become shell
-        # environment variables, and the scripts test them the shell way.
+        # Shell scripts test bools as "1"/"0", not "True"/"False".
         var: ("1" if getattr(args, dest) else "0") if isinstance(getattr(args, dest), bool)
         else str(getattr(args, dest))
         for dest, var in pairs
@@ -161,19 +158,11 @@ def do_search(args):
     # builds its own, and refuses to start without one elsewhere.
     commands = [[SEARCH_SCRIPT[args.imager]]]
     if args.then:
-        # main() stops at the first command that fails, so the second search
-        # runs only if the first one finished - the reason to chain rather
-        # than start both and find out in the morning.
-        #
-        # OUTPUT_DIR is emptied rather than inherited: it names one directory,
-        # the flag that set it named it for the first search, and a second run
-        # pointed at a directory that already holds a finished one is refused
-        # by ns_refuse_live_run. Empty is what the run scripts read as "claim
-        # your own", so the chained search names itself the usual way.
+        # Runs only if the first search succeeded. OUTPUT_DIR is cleared so the
+        # second search claims its own directory; reusing the first's is refused.
         commands.append(["env", "OUTPUT_DIR=", SEARCH_SCRIPT[args.then]])
-    # Both only reached if every search above finished: main() stops at the
-    # first command that fails. --plot before --report, so the report's
-    # comparisons page picks up the figure this run just wrote.
+    # Reached only if every search succeeded. --plot first so the report
+    # includes the new figure.
     if args.plot:
         commands.append(uv("scripts/plot-merged-likelihood-compare.py", "--last"))
     if args.report:
@@ -197,8 +186,7 @@ def do_runs(args):
 
 
 def do_health(args):
-    # A run and --all both travel: asking for both is a mistake, and the script
-    # says so rather than quietly reporting on something else.
+    # Pass both run and --all through; the script rejects the combination.
     flags = [args.run] if args.run else []
     flags += ["--all"] if args.all else []
     flags += ["--stale-seconds", str(args.stale_seconds)] if args.stale_seconds else []
@@ -208,20 +196,16 @@ def do_health(args):
     return {}, [uv("scripts/nested-sampling-health.py", *flags)]
 
 
-# Where `./ri tui` keeps its built binary. Gitignored: it is a build artefact,
-# and it is named for the sources it came from, so it is never shared.
+# Where `./ri tui` keeps its built binaries (gitignored).
 TUI_DIR = os.path.join(REPO_ROOT, "tui")
 TUI_BUILD_DIR = os.path.join(TUI_DIR, ".build")
 
 
 def tui_binary():
-    """Where the TUI built from the current sources lives.
+    """Path of the TUI binary for the current sources.
 
-    `go run` caches the compile, but still re-resolves the module graph on
-    every start, and that was most of the wait before the interface appeared.
-    The name is a digest of every input to the build, so a binary is only ever
-    reused for the sources that produced it - a stale one is not picked up,
-    it simply has a different name and gets built."""
+    Faster to start than `go run`, which re-resolves modules every time.
+    Named by a digest of the build inputs, so a stale binary is never reused."""
     digest = hashlib.sha256()
     for name in sorted(os.listdir(TUI_DIR)):
         if name.endswith((".go", ".mod", ".sum")):
@@ -233,15 +217,11 @@ def tui_binary():
 
 
 def do_tui(args):
-    # `go -C tui` rather than a go.mod at the repository root: the TUI is the
-    # only Go in here. It shells back into this script for everything it shows.
+    # The TUI is the only Go here, so it keeps its own go.mod under tui/.
     binary = tui_binary()
     if os.path.exists(binary):
         return {}, [[binary]]
-    # Building is the rare path, so it also clears out the binaries built from
-    # sources that are no longer current. Done as a command rather than here,
-    # because --dry-run prints what a handler returns without running it, and
-    # printing must not delete anything.
+    # Prune stale binaries as a command, not here, so --dry-run deletes nothing.
     return {}, [
         ["mkdir", "-p", TUI_BUILD_DIR],
         ["go", "-C", "tui", "build", "-o", binary, "."],
@@ -264,9 +244,8 @@ def do_report(args):
     if not args.live:
         return env, [["scripts/generate-report.sh"]]
     env["LIVE"] = "1"
-    # Finding a run in progress reads the host's process table, and the report
-    # renders inside an image that has none, so the summaries a live run has
-    # no summary.json for are written out here first.
+    # Live runs are found via the host's process table, which the report's
+    # container lacks, so write their summaries on the host first.
     return env, [uv("scripts/live_runs.py"), ["scripts/generate-report.sh"]]
 
 
@@ -319,8 +298,7 @@ def do_plot_likelihood(args):
 
 
 def do_plot_gui(args):
-    # Both, when both were given: the script is the one place that says a run
-    # in progress cannot also be a named one.
+    # Pass both through; the script rejects --live with a named run.
     selector = (["--live"] if args.live else []) + ([args.run] if args.run else [])
     return {}, [uv("scripts/anesthetic-gui.py", *selector)]
 
@@ -350,9 +328,8 @@ def do_disk_usage(args):
 
 
 def build_parser():
-    # --dry-run is accepted before or after the subcommand. SUPPRESS is what
-    # makes the second form work: without it argparse would copy the
-    # subparser's own `False` default back over a `-n` given up front.
+    # --dry-run works before or after the subcommand. SUPPRESS stops the
+    # subparser's False default overwriting a leading `-n`.
     dry_run = argparse.ArgumentParser(add_help=False)
     dry_run.add_argument(
         "-n", "--dry-run", action="store_true", default=argparse.SUPPRESS,
@@ -991,8 +968,6 @@ if __name__ == "__main__":
     try:
         sys.exit(main())
     except KeyboardInterrupt:
-        # Ctrl-C is the documented way to stop `./ri serve`, and the ordinary
-        # way to abandon a long `./ri search`. subprocess.run re-raises it out
-        # of its own waitpid, so without this every one of those ends in a
-        # traceback. 130 is the shell's convention for SIGINT.
+        # Ctrl-C is how `./ri serve` and long searches are stopped; exit 130
+        # (shell SIGINT convention) instead of a traceback.
         sys.exit(130)

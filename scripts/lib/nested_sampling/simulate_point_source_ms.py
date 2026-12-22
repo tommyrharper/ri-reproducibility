@@ -32,9 +32,7 @@ ANTENNA_TABLE_NAME = "VLAA_ANT"
 TDL_SCRIPT = Path(__file__).resolve().with_name("point_source_forest.py")
 # Shared with prebuild_skeletons(), which enumerates evaluation NTimes.
 DEFAULT_INTEGRATION_SECONDS = 120.0
-# The declination every archived run was simulated at, and the only one the
-# skeletons baked into the image were built for; `declination_deg` in
-# defaults.toml pins back to this while it is disabled.
+# Archived runs and baked skeletons all use this.
 DEFAULT_DECLINATION_DEG = 65.0
 SPEED_OF_LIGHT = 299792458.0
 
@@ -77,8 +75,7 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--declination-deg", type=float, default=DEFAULT_DECLINATION_DEG)
     parser.add_argument("--dynamic-range", type=float, required=True)
     parser.add_argument("--seed", type=int, default=0)
-    # On the argv rather than in the worker request, so the command recorded in
-    # metrics.json reproduces the evaluation's bound as well as its parameters.
+    # On argv so the command in metrics.json reproduces the bound too.
     parser.add_argument("--predict-wait-seconds", type=float, default=None)
     # The R2D2 PoC's .mat, written from the arrays this run just put in the MS
     # instead of a second worker request reading them back (round 13).
@@ -104,12 +101,9 @@ def require_clean_output(output_ms: Path) -> None:
 
 
 def makems_declination(degrees: float) -> str:
-    """Decimal degrees as the dotted sexagesimal makems hands to casacore's MVAngle.
+    """Dotted sexagesimal for makems/MVAngle, rounded to whole arcseconds.
 
-    Rounded to whole arcseconds, so the string is always three dotted fields:
-    a fractional-second field would be a fourth, which MVAngle reads as
-    something else entirely. `declination_deg` is a whole-degree dimension, so
-    the rounding only bites on a hand-passed `--declination-deg`.
+    A fractional-second field would be a fourth field, which MVAngle misreads.
     """
     d, rest = divmod(round(abs(degrees) * 3600.0), 3600)
     m, s = divmod(rest, 60)
@@ -669,8 +663,7 @@ def prebuild_skeletons(space: dict) -> None:
     for minutes, n_chan in shapes:
         with tempfile.TemporaryDirectory(dir=SCRATCH_ROOT) as scratch:
             ms = Path(scratch) / "sim.ms"
-            # StartFreq/StepFreq are outside the cache key and are rewritten on
-            # every hit, so any value builds a reusable entry.
+            # StartFreq/StepFreq are outside the cache key, so any value works.
             built = parse_args([
                 "--output-ms", str(ms), "--observation-minutes", repr(minutes),
                 "--channel-count", str(n_chan), "--start-frequency-hz", "1.0e9",
@@ -716,8 +709,7 @@ def redirect_fds(out_path: Path, err_path: Path | None = None):
 _MQS = None
 _PREDICTS_SINCE_RESTART = 0
 
-# The forest currently loaded into the meqserver, keyed on the tdlconf text
-# with the MS name removed - see run_meqtrees_predict().
+# Forest loaded in the meqserver, keyed on tdlconf minus the MS name.
 _FOREST: dict[str, object] = {}
 
 
@@ -736,11 +728,8 @@ def meqserver_session():
     return _MQS
 
 
-# Bound MeqTrees deadlocks so worker can restart its server, without blocking
-# PolyChord's collective. The floor, for a run that does not say otherwise: the
-# predict is linear in NTimes, so a rank asking for a large Measurement Set
-# sends the bound it sized for that shape as --predict-wait-seconds. See
-# predict_wait_seconds() in common.py and docs/robustness.md.
+# Bounds MeqTrees deadlocks so the worker can restart its server. Floor only:
+# large MSs pass a sized --predict-wait-seconds (common.py, docs/robustness.md).
 PREDICT_WAIT_SECONDS = 3.0
 
 
@@ -758,8 +747,7 @@ def restart_meqserver_session() -> None:
     _MQS = None
     _PREDICTS_SINCE_RESTART = 0
     _FOREST.clear()
-    # default_mqs() hands back its own module global whenever that is already a
-    # meqserver, so clearing it is what makes a restart possible at all.
+    # default_mqs() reuses this global, so it must be cleared to restart.
     meqserver.mqs = None
     if pid:
         with contextlib.suppress(OSError):
@@ -775,7 +763,6 @@ def stop_meqserver_session() -> None:
         from Timba.Apps import meqserver
 
         _MQS = None
-        # The forest lives in the server, not here.
         _FOREST.clear()
         meqserver.stop_default_mqs()
 
@@ -785,9 +772,8 @@ def point_to_measurement_set(module, output_ms: Path) -> None:
     if not mssel._select_new_ms(str(output_ms)):
         raise SystemExit(f"FATAL: MeqTrees could not read {output_ms}")
     mssel.msname = str(output_ms)
-    # _select_new_ms() re-lists the MS's data columns, which resets the output
-    # column option that _define_forest set to DATA. Miss this and the sinks
-    # write to CORRECTED_DATA instead - no error, just an all-zero DATA column.
+    # _select_new_ms() resets the output column; without this the sinks
+    # silently write CORRECTED_DATA and leave DATA all zero.
     mssel.output_column = "DATA"
 
 
@@ -800,9 +786,7 @@ def run_meqtrees_predict(
     wait_seconds: float | None = None,
     extra_lm_rad: list[tuple[float, float]] | tuple = (),
 ) -> None:
-    # None, not the module constant as a default argument: the constant is a
-    # global the self-checks replace, and a default argument would freeze the
-    # value this module was imported with.
+    # Not a default argument: self-checks patch the global at runtime.
     wait_seconds = PREDICT_WAIT_SECONDS if wait_seconds is None else wait_seconds
     tdlconf = output_ms.parent / "point_source_forest.tdlconf"
     tdlconf.write_text(
@@ -821,13 +805,8 @@ def run_meqtrees_predict(
             ]
         )
     )
-    # Compiling the forest is ~0.034s of every evaluation and depends on every
-    # tdlconf key except ms_sel.msname: the antenna layout and phase centre come
-    # from the fixed antenna table and RightAscension/Declination that
-    # write_makems_config() hardcodes, and the MS shape is runtime data. So the
-    # forest is compiled once per distinct source/correlation setup and later
-    # evaluations just point it at their own MS. self_check_forest_reuse()
-    # is the guard on that claim.
+    # Compiling costs ~0.034s and depends on nothing but the non-msname keys,
+    # so compile once per source setup (guarded by self_check_forest_reuse()).
     key = "\n".join(line for line in tdlconf.read_text().splitlines() if not line.startswith("ms_sel.msname"))
     # A wedged meqserver is replaced once and the predict retried against the
     # fresh one, which costs ~0.2s and the caller never sees. Twice in a row is
@@ -850,10 +829,7 @@ def run_meqtrees_predict(
                 continue
             break
         except MeqserverWedged as exc:
-            # Its own file, not meqtree-pipeliner.log: the retry reopens that
-            # log and truncates it, so a wedge that was recovered from left no
-            # trace of ever having happened. This is the only record that an
-            # evaluation cost seconds instead of milliseconds.
+            # Own file: the retry truncates meqtree-pipeliner.log.
             with (output_ms.parent / "meqserver-wedged.log").open("a") as note:
                 note.write(f"attempt {attempt + 1}: {exc}\n")
             if attempt:
@@ -884,8 +860,7 @@ def _compile_and_predict(tdlconf: Path, key: str, output_ms: Path, wait_seconds:
             TDLOptions.config.set_save_filename(None)
             module, _ns, msg = Compile.compile_file(mqs, str(TDL_SCRIPT), config="predict")
             print("###", msg)
-            # The meqserver holds one forest, so a new compile invalidates the
-            # previous entry rather than adding to it.
+            # The meqserver holds one forest at a time.
             _FOREST.clear()
             _FOREST[key] = module
             # The compiled selector can still name the MS an earlier compile
@@ -897,19 +872,15 @@ def _compile_and_predict(tdlconf: Path, key: str, output_ms: Path, wait_seconds:
         try:
             TDLOptions.get_job_func("predict")(mqs, None, wait=wait_seconds)
         except AttributeError as exc:
-            # Timba's meq() ends in `return msg.payload`, and msg is None when
-            # the wait expires, so a timeout arrives here as an AttributeError
-            # off that line rather than as a return value. Anything else of the
-            # same type is a real bug and is left to propagate.
+            # Timba's timeout surfaces as `None.payload`; other AttributeErrors
+            # are real bugs.
             if "NoneType" not in str(exc):
                 raise
             raise MeqserverWedged(f"no reply to the predict in {wait_seconds}s") from exc
         # get_error_log() flushes, so each request only sees its own errors.
         errors = mqs.get_error_log()
         for index, (_event, error) in enumerate(errors):
-            # !r, not str(): Timba's DMI record __str__ is still py2
-            # (`string.join`) and raises AttributeError, which would replace the
-            # meqserver's error with a traceback from the reporting path itself.
+            # !r: Timba's DMI record __str__ is py2 and raises.
             print(f"###   {index:03d}: {error!r}")
     return errors
 
@@ -1404,8 +1375,7 @@ def simulate(args: argparse.Namespace) -> None:
         for produced in sorted(Path(scratch).iterdir()):
             destination = final_ms.parent / produced.name
             if destination.is_dir():
-                # shutil.move() nests into an existing directory instead of
-                # replacing it; the unpacked VLAA_ANT table can already be there.
+                # shutil.move() would nest into an existing VLAA_ANT dir.
                 shutil.rmtree(destination)
             shutil.move(str(produced), destination)
 
@@ -1445,8 +1415,7 @@ def serve(fifo_base: str | None = None) -> None:
     if fifo_base is None:
         requests, replies = sys.stdin, os.fdopen(os.dup(1), "w")
     else:
-        # Same order the caller opens them in: opening a FIFO blocks until the
-        # other end is opened, so a mismatch here deadlocks both processes.
+        # Must match the caller's open order or both block forever.
         requests = open(f"{fifo_base}.in")
         replies = open(f"{fifo_base}.out", "w")
     for line in requests:
@@ -1475,13 +1444,10 @@ def self_check_scratch_root() -> None:
             assert scratch_root_for(inside) == str(inside), scratch_root_for(inside)
             outside = Path(shared).parent / "not-the-scratch" / "eval-0001-abc"
             assert scratch_root_for(outside) == SCRATCH_ROOT, scratch_root_for(outside)
-            # No shared scratch at all (a self-check, a host with no writable
-            # /dev/shm): the container's own /dev/shm, exactly as before.
             del os.environ["NS_SCRATCH_DIR"]
             assert scratch_root_for(inside) == SCRATCH_ROOT
         finally:
-            # Restored, not dropped: the checks after this one run in the same
-            # process, and in a sidecar the run really does set it.
+            # Restore: later checks share this process.
             os.environ.pop("NS_SCRATCH_DIR", None)
             if was is not None:
                 os.environ["NS_SCRATCH_DIR"] = was
@@ -1611,7 +1577,7 @@ def self_check_skeleton_prebuild() -> None:
     with tempfile.TemporaryDirectory(dir=SCRATCH_ROOT) as scratch:
         use_skeleton_cache(Path(scratch) / "cache")
         prebuild_skeletons(space)
-        # Shapes are (NTimes, NFrequencies) = (2,2) (2,3) (3,2) (3,3).
+        # (NTimes, NFrequencies) = (2,2) (2,3) (3,2) (3,3).
         built = list(skeleton_dir().iterdir())
         assert len(built) == 4, f"prebuild published {len(built)} entries, expected 4"
         ms = Path(scratch) / "hit" / "sim.ms"
@@ -1643,8 +1609,7 @@ def self_check_declination_config() -> None:
 
     assert "Declination=65.0.0" in cfg_text(None), "the default declination no longer reaches makems"
     assert "Declination=-30.0.0" in cfg_text("-30"), "--declination-deg does not reach makems"
-    # make_ms_skeleton() keys the cache on the config minus StartFreq/StepFreq,
-    # so a declination that did not show up there would silently reuse +65.
+    # Otherwise a cached +65 skeleton would be silently reused.
     def cache_key(text: str) -> list[str]:
         return [line for line in text.splitlines() if not line.startswith(("StartFreq=", "StepFreq="))]
 
@@ -1670,7 +1635,6 @@ def self_check_forest_reuse() -> None:
             return np.asarray(opened.getcol("DATA"))
 
     with tempfile.TemporaryDirectory(dir=SCRATCH_ROOT) as scratch:
-        # One compile up front, then every shape runs off the cached forest.
         _FOREST.clear()
         reused = [build(Path(scratch), f"reused-{i}", *shape) for i, shape in enumerate(shapes)]
         assert len(_FOREST) == 1, "the forest was recompiled for an identical source setup"
@@ -1771,8 +1735,6 @@ def self_check_noise_weighting() -> None:
         for index, dynamic_range in enumerate((10.0, 1.0e6)):
             ms = Path(scratch) / f"weights-{index}" / "sim.ms"
             metadata_path = ms.parent / "simulation.json"
-            # simulate() prints the whole metadata document, which is the
-            # contract its callers rely on and only noise here.
             with contextlib.redirect_stdout(io.StringIO()):
                 simulate(parse_args([
                     "--output-ms", str(ms), "--metadata-json", str(metadata_path),
@@ -1830,16 +1792,12 @@ def self_check_dropped_subtables() -> None:
                 columns = opened.colnames()
                 data = np.asarray(opened.getcol("DATA"))
             assert rows, f"{ms} came out empty"
-            # The phase-centre path fills an uninitialised array from a one-row
-            # shape probe rather than reading DATA back, so a wrong shape or a
-            # missed fill would leave whatever malloc returned in the column.
+            # The phase-centre path fills np.empty; a missed fill leaves garbage.
             assert data.shape[:2] == (rows, 2), f"{ms} DATA is {data.shape}, not ({rows}, 2, ...)"
             if not (l_arcsec or m_arcsec):
                 assert abs(complex(data[..., 0].mean()) - 1.0) < 0.05, \
                     f"{ms} DATA does not average the 1 Jy source: {data[..., 0].mean()}"
-            # polychord_wsclean.py passes `-data-column DATA` rather than let
-            # WSClean open the whole measurement set to decide - which is only
-            # the same answer while the simulator writes no CORRECTED_DATA.
+            # polychord_wsclean.py's `-data-column DATA` assumes no CORRECTED_DATA.
             assert "DATA" in columns, f"{ms} has no DATA column"
             assert "CORRECTED_DATA" not in columns, (
                 f"{ms} has a CORRECTED_DATA column, so WSClean would image that "
@@ -1880,27 +1838,21 @@ def self_check_meqserver_restart() -> None:
     try:
         globals()["restart_meqserver_session"] = restart
 
-        # One wedge: restart, retry, and the caller sees an ordinary predict.
         calls.clear()
         globals()["_compile_and_predict"] = predict(wedges=1)
         run_meqtrees_predict(ms, "2x2", 1.0, 0.0, 0.0)
         assert calls == ["predict", "restart", "predict"], calls
-        # The only record that this evaluation cost seconds rather than
-        # milliseconds - meqtree-pipeliner.log cannot hold it, because the
-        # retry reopens that file and truncates whatever the wedge wrote.
         note = ms.parent / "meqserver-wedged.log"
         assert note.exists() and "attempt 1" in note.read_text(), note
         note.unlink()
 
-        # No wedge: nothing is restarted and the predict runs once.
         calls.clear()
         globals()["_compile_and_predict"] = predict(wedges=0)
         run_meqtrees_predict(ms, "2x2", 1.0, 0.0, 0.0)
         assert calls == ["predict"], calls
         assert not (ms.parent / "meqserver-wedged.log").exists()
 
-        # Two in a row: raised, not swallowed and not turned into an exit
-        # status, so serve() can kill the worker and let the rank retry it.
+        # Two in a row must reach serve() as an exception.
         calls.clear()
         globals()["_compile_and_predict"] = predict(wedges=2)
         try:
@@ -1934,9 +1886,7 @@ def self_check_predict_timeout_recovery() -> None:
             meqserver_session()
         first_pid = _MQS.serv_pid
 
-        # A bound nothing can meet, so both attempts expire: the caller has to
-        # get control back rather than block, and it has to arrive as
-        # MeqserverWedged so serve() can tell it apart from a failed evaluation.
+        # An unmeetable bound: both attempts must expire as MeqserverWedged.
         original_bound = PREDICT_WAIT_SECONDS
         globals()["PREDICT_WAIT_SECONDS"] = 0.001
         started = time.monotonic()
@@ -1952,8 +1902,7 @@ def self_check_predict_timeout_recovery() -> None:
         assert bounded < 60.0, f"a numeric wait did not bound the predict: {bounded:.1f}s"
         assert (ms.parent / "meqserver-wedged.log").exists(), "a wedge left no record"
 
-        # The server was replaced along the way, and the session it left behind
-        # still produces real visibilities rather than a half-dead forest.
+        # Replaced, and the new session still predicts real visibilities.
         assert _MQS is None or _MQS.serv_pid != first_pid, "the wedged meqserver was not replaced"
         with redirect_fds(Path(os.devnull)):
             run_meqtrees_predict(ms, corr_sel, 1.0, 0.0, 0.0)
@@ -2008,7 +1957,7 @@ def self_check_serve_fifo() -> None:
             requests.flush()
             reply = replies.readline()
         assert json.loads(reply)["returncode"] != 0, f"a bogus request should report failure: {reply!r}"
-        # Closing the request pipe is the only shutdown signal the worker gets.
+        # EOF on the request pipe is the only shutdown signal.
         assert worker.wait(timeout=120) == 0, "the --fifo worker did not exit on EOF"
     print("serve fifo self-check passed")
 
@@ -2104,20 +2053,16 @@ def self_check_mat_only() -> None:
 
 
 if __name__ == "__main__":
-    # --serve and --self-check take no other arguments, so they are checked before
-    # argparse, which requires the full simulate argument set.
+    # Mode flags are checked before argparse, which demands simulate's args.
     try:
         if sys.argv[1:] == ["--prebuild-skeletons"]:
-            # Build time only: fills BAKED_SKELETON_DIR from the one authoritative
-            # copy of the parameter space, bind-mounted in for this step so the
-            # runtime image still carries nothing but the three simulate scripts.
+            # Build time only; the parameter space is bind-mounted for this step.
             from common import load_parameter_space
 
             use_skeleton_cache(BAKED_SKELETON_DIR)
             prebuild_skeletons({spec["name"]: [spec["min"], spec["max"]] for spec in load_parameter_space()})
         elif sys.argv[1:2] == ["--serve"]:
-            # `--serve` / `--serve --fifo <base>`; neither takes the simulate
-            # argument set, so they are dispatched before argparse.
+            # `--serve` / `--serve --fifo <base>`.
             serve(sys.argv[3] if sys.argv[2:3] == ["--fifo"] else None)
         elif sys.argv[1:] == ["--self-check"]:
             self_check_scratch_root()

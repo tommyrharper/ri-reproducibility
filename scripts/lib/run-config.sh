@@ -31,7 +31,6 @@ write_run_config() {
     printf 'NS_MPI_PROCS=%q\n' "${NS_MPI_PROCS}"
     printf 'NS_IMAGE_DIM=%q\n' "${NS_IMAGE_DIM}"
     printf 'NS_RETRIES=%q\n' "${NS_RETRIES}"
-    # Persist run settings, including watchdog behavior, for exact resume.
     printf 'NS_STALL_TIMEOUT=%q\n' "${NS_STALL_TIMEOUT}"
     printf 'NS_SYNCHRONOUS=%q\n' "${NS_SYNCHRONOUS}"
     printf 'NS_KEEP_MEASUREMENT_SETS=%q\n' "${NS_KEEP_MEASUREMENT_SETS}"
@@ -86,11 +85,8 @@ write_run_config() {
   } >"${output_dir}/run.env"
 }
 
-# Claim a unique `<algorithm>-vlaa-<stamp>` directory. Bare `mkdir` prevents
-# same-second searches from sharing evaluations, FIFOs or checkpoints; retry
-# is bounded so an unwritable parent fails instead of spinning.
-#
-#   ns_claim_run_dir <parent> <prefix>   - prints created directory
+# Print a freshly created `<prefix><stamp>` dir. Bare `mkdir` stops same-second
+# searches sharing a dir; bounded retry so an unwritable parent fails.
 
 ns_claim_run_dir() {
   local parent="$1" prefix="$2" stamp="${RUN_ID:-$(date -u +%Y%m%dT%H%M%SZ)}" dir
@@ -109,19 +105,8 @@ ns_claim_run_dir() {
   return 1
 }
 
-# The other way two jobs end up in one run directory: not a stamp collision but
-# a `--output-dir` naming a run that is still going. `./ri resume` has always
-# refused that, and `./ri search` has always allowed it - measured, the second
-# search deleted the live run's FIFO directory, recreated it with its own rank
-# count, and wrote its own chains/*.resume over the live checkpoint, while the
-# first run was still imaging. `mkdir -p` cannot see any of this; only the
-# host's process list can.
-#
-# Refuses rather than claiming a different name, because a caller who named the
-# directory meant that directory - and the run they want to join is the one
-# already in it.
-#
-#   ns_refuse_live_run <output-dir>
+# A second search into a live run's `--output-dir` clobbers its FIFOs and
+# checkpoint. Refuse rather than rename: the caller meant that directory.
 
 ns_refuse_live_run() {
   ns_run_is_live "$1" || return 0
@@ -151,8 +136,6 @@ ns_refuse_live_run() {
 
 # Refuse missing checkpoints before claiming a run directory: otherwise every
 # evaluation scores FAILURE_OBJECTIVE, which PolyChord maximizes.
-#
-#   ns_refuse_missing_checkpoints <checkpoints-dir> <set-name>
 
 ns_refuse_missing_checkpoints() {
   local dir="$1/$2" candidate
@@ -172,14 +155,13 @@ ns_refuse_missing_checkpoints() {
   exit 1
 }
 
+# Containers only mount REPO_ROOT, so outputs outside it are lost inside them.
+# Compares the path as spelled, as the mount does; callers collapse `..`.
 ns_refuse_unmounted_run() {
   case "$1/" in
     "${REPO_ROOT}/"*) return 0 ;;
   esac
-  # `mkdir -p` created it a moment ago only so the path could be resolved, so
-  # unmake it - `-p` for the parents that came with it. rmdir stops at the
-  # first directory with anything in it, so a run directory that already
-  # existed, and every parent that is not ours, survives.
+  # Undo the caller's `mkdir -p`; rmdir stops at the first non-empty dir.
   rmdir -p "$1" 2>/dev/null || true
   echo "FATAL: $1" >&2
   echo "       is outside the repository, which is the only directory the run's" >&2
@@ -294,15 +276,12 @@ if [ "${BASH_SOURCE[0]}" = "$0" ] && [ "${1:-}" = "--self-check" ]; then
     *) echo "FAIL: claimed run directory is not stamp-named: ${_second}"; exit 1 ;;
   esac
 
-  # A `--output-dir` naming a live run is refused, not started into. A real
-  # process with the real command line, rather than a faked argv: this is what
-  # pgrep has to see, spelled the way a rank spells it.
+  # A live run is refused. Real process with a rank's argv, as pgrep sees it.
   # shellcheck source=scripts/lib/progress-bar.sh
   . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/progress-bar.sh"
   _live="${_dir}/wsclean-vlaa-20260101T000001Z"
   mkdir -p "${_live}"
-  # Nothing is running yet, so the guard must let the directory through - and
-  # `exit 1` inside it would take this check down with it.
+  # Subshell: the guard's `exit 1` would end this check.
   ( ns_refuse_live_run "${_live}" ) || { echo "FAIL: nothing live, so the guard must not fire"; exit 1; }
   printf 'import time\ntime.sleep(30)\n' > "${_dir}/polychord_wsclean.py"
   python3 "${_dir}/polychord_wsclean.py" --output-dir "${_live}" --nlive 50 &
@@ -324,8 +303,7 @@ if [ "${BASH_SOURCE[0]}" = "$0" ] && [ "${1:-}" = "--self-check" ]; then
   kill "${_fake}" 2>/dev/null || true
   wait "${_fake}" 2>/dev/null || true
 
-  # A `--output-dir` the containers cannot see is refused before anything is
-  # started, and one under REPO_ROOT is not.
+  # Outside REPO_ROOT is refused; under it is not.
   REPO_ROOT="${_dir}/repo"
   mkdir -p "${REPO_ROOT}/results/nested-sampling/keep-me"
   ( ns_refuse_unmounted_run "${REPO_ROOT}/results/nested-sampling/keep-me" ) ||
@@ -342,17 +320,14 @@ if [ "${BASH_SOURCE[0]}" = "$0" ] && [ "${1:-}" = "--self-check" ]; then
     *"outside the repository"*"${REPO_ROOT}"*) ;;
     *) echo "FAIL: the refusal must name the repository it is outside of, got: ${_out}"; exit 1 ;;
   esac
-  # The directory the run script created a moment ago to resolve the path is
-  # cleaned up, and only while it is empty.
+  # The refused dir is removed only while empty.
   [ ! -d "${_outside}" ] || { echo "FAIL: the empty refused directory must be removed"; exit 1; }
   mkdir -p "${_outside}/evaluations"
   ( ns_refuse_unmounted_run "${_outside}" 2>/dev/null ) && :
   [ -d "${_outside}/evaluations" ] ||
     { echo "FAIL: a refused directory with contents must be left alone"; exit 1; }
 
-  # A missing checkpoint set is refused before the run starts, because the
-  # search cannot report its own absence: every evaluation would score
-  # FAILURE_OBJECTIVE, which PolyChord maximizes.
+  # A missing checkpoint set is refused.
   _ckpts="${_dir}/checkpoints"
   mkdir -p "${_ckpts}/R2D2_A1"
   if _out="$( ns_refuse_missing_checkpoints "${_ckpts}" R2D2_A1 2>&1 )"; then
@@ -362,17 +337,15 @@ if [ "${BASH_SOURCE[0]}" = "$0" ] && [ "${1:-}" = "--self-check" ]; then
     *"no R2D2 checkpoints"*"fetch-checkpoints"*"CHECKPOINTS_DIR"*) ;;
     *) echo "FAIL: the refusal must say how to fix it, got: ${_out}"; exit 1 ;;
   esac
-  # A directory that is not there at all is the worktree case, and reads the same.
+  # Absent dir (the worktree case) is refused too.
   if _out="$( ns_refuse_missing_checkpoints "${_ckpts}" R2D2_MISSING 2>&1 )"; then
     echo "FAIL: a missing checkpoint directory must be refused, got: ${_out}"; exit 1
   fi
-  # ...and one checkpoint is enough: which realisations the run needs is the
-  # imager's business, and it says so itself once it can start.
+  # One checkpoint is enough; the imager reports which ones it needs.
   touch "${_ckpts}/R2D2_A1/R2D2_UNet_N1.ckpt"
   ( ns_refuse_missing_checkpoints "${_ckpts}" R2D2_A1 ) ||
     { echo "FAIL: a populated checkpoint directory must be allowed"; exit 1; }
-  # The name is a name, not a path: the same set under a different
-  # CHECKPOINTS_DIR is found, which is what makes a worktree fixable.
+  # CHECKPOINTS_DIR decides where to look, which makes worktrees fixable.
   mkdir -p "${_dir}/elsewhere/R2D2_A1"
   touch "${_dir}/elsewhere/R2D2_A1/R2D2_UNet_N1.ckpt"
   ( ns_refuse_missing_checkpoints "${_dir}/elsewhere" R2D2_A1 ) ||
