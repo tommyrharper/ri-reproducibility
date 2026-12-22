@@ -242,17 +242,39 @@ def weight_by_likelihood(samples):
     return samples.set_weights(weights)
 
 
+def spread_integers(samples, parameter_space: list[dict[str, Any]]):
+    """Spread integer parameters over the interval cube_to_params() rounded to each.
+
+    A KDE of the bare integers is a comb of stripes with spikes at both ends."""
+    import numpy as np
+
+    samples = samples.copy()
+    names = [col[0] if isinstance(col, tuple) else col for col in samples.columns]
+    rng = np.random.default_rng(0)  # seeded: the same run draws the same plot
+    for spec in parameter_space:
+        if spec.get("kind") != "integer" or spec.get("name") not in names:
+            continue
+        column = samples.columns[names.index(spec["name"])]
+        values = samples[column].to_numpy(dtype=float)
+        low = np.maximum(values - 0.5, spec["min"])
+        high = np.minimum(values + 0.5, spec["max"])
+        samples[column] = low + (high - low) * rng.random(len(values))
+    return samples
+
+
 def load_nested_samples(run_dir: Path):
+    """A run's samples for plotting: integer parameters are spread, not exact."""
     run_dir = Path(run_dir).resolve()
     summary_path = run_dir / "summary.json"
     merged_from = None
-    param_names: list[str] = []
+    space: list[dict[str, Any]] = []
     if summary_path.is_file():
         summary = json.loads(summary_path.read_text())
         merged_from = summary.get("merged_from")
-        param_names = [
-            str(spec["name"]) for spec in (summary.get("parameter_space") or []) if "name" in spec
-        ]
+        space = summary.get("parameter_space") or []
+    elif (space_path := run_dir / "parameter-space.json").is_file():
+        space = json.loads(space_path.read_text())
+    param_names = [str(spec["name"]) for spec in space if "name" in spec]
 
     if merged_from:
         from anesthetic.samples import merge_nested_samples
@@ -263,4 +285,4 @@ def load_nested_samples(run_dir: Path):
     samples = [read_chains_at(find_chain_root(source_dir)) for source_dir in source_dirs]
     if param_names:
         samples = [label_chain_samples(sample, param_names) for sample in samples]
-    return merge_nested_samples(samples) if merged_from else samples[0]
+    return spread_integers(merge_nested_samples(samples) if merged_from else samples[0], space)

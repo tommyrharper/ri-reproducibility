@@ -118,9 +118,8 @@ def figure_to_png_bytes(fig, **savefig_kw):
     return buf.getvalue()
 
 
-# Bump when a change to the drawing code should retire the PNGs already on
-# disk - keys describe the inputs, not how they were drawn.
-IMAGE_RENDER_VERSION = "3"
+# Bump to retire PNGs on disk when drawing changes; keys describe inputs only.
+IMAGE_RENDER_VERSION = "4"
 
 
 def png_name(key):

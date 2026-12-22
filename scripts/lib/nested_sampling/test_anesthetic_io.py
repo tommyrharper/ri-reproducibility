@@ -33,7 +33,31 @@ def _write_source(nested_dir: Path, run_id: str, with_paramnames: bool) -> None:
         (chains / f"{run_id}.paramnames").write_text("\n".join(lines) + "\n")
 
 
+def check_spread_integers() -> None:
+    import numpy as np
+    from anesthetic import NestedSamples
+    from anesthetic_io import spread_integers
+
+    # What cube_to_params() makes of a uniform cube: half-size bins at both ends.
+    exact = np.round(1 + 7 * (np.arange(7000) + 0.5) / 7000)
+    names = ["channel_count", "channel_width_hz"]
+    data = np.column_stack([exact, exact])
+    space = [{"name": "channel_count", "kind": "integer", "min": 1, "max": 8}, {"name": "channel_width_hz"}]
+    for labels in (None, ["$n$", "$w$"]):
+        frame = NestedSamples(data=data, columns=names, labels=labels, logL=np.arange(7000.0), logL_birth=-1.0)
+        spread = spread_integers(frame, space)
+        values = spread["channel_count"].to_numpy(dtype=float).ravel()
+        assert values.min() >= 1 and values.max() <= 8, (values.min(), values.max())
+        assert (np.abs(values - exact) <= 0.5).all()
+        counts = np.histogram(values, bins=28, range=(1, 8))[0]
+        assert counts.min() > 150 and counts.max() < 350, counts  # flat, 250 a bin
+        assert (spread["channel_width_hz"].to_numpy().ravel() == exact).all()
+        assert (frame["channel_count"].to_numpy().ravel() == exact).all(), "changed its input"
+        assert list(spread.columns) == list(frame.columns)
+
+
 def main() -> None:
+    check_spread_integers()
     with tempfile.TemporaryDirectory() as tmp:
         repo_root = Path(tmp)
         nested_dir = repo_root / "results" / "nested-sampling"

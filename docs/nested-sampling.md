@@ -827,7 +827,9 @@ decoding one raster per evaluation; per-run images - the shared synthesized
 ground-truth image and a per-evaluation card gallery (reconstruction,
 objective, and searched parameters) - live on their own
 `<run>-images.html` page, linked from the run page and written alongside it. Corner plots are weighted by the raw log-likelihood (the
-failure score), not by nested-sampling posterior mass. Runs are ordered newest-first by the UTC timestamp in the
+failure score), not by nested-sampling posterior mass, so darker means worse for
+an error metric. Integer parameters are spread over their rounding interval in
+the plots only, so they do not show as stripes. Runs are ordered newest-first by the UTC timestamp in the
 run directory name.
 
 ### Read the report from another machine
