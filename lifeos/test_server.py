@@ -76,6 +76,19 @@ class Server(unittest.TestCase):
             with self.subTest(bad=bad), self.assertRaises(server.Refused):
                 server.csd3_report({"name": bad})
 
+    def test_a_report_is_not_built_twice(self):
+        cases = (({"jobs": [{"name": "report-a"}]}, "", "building"), ({}, "python3 generate_report.py --run x/a", "building"),
+                 ({"built": ["a.html"]}, "", "copying"))  # fmt: skip
+        for cache, here, state in cases:
+            with (self.subTest(state=state, here=here), mock.patch.dict(server.csd3_cache, cache),
+                  mock.patch.object(server, "reports_building_here", return_value=here),
+                  mock.patch.object(server, "submit_report") as submit):  # fmt: skip
+                with self.assertRaisesRegex(server.Refused, f"already {state}"):
+                    server.csd3_report({"name": "a"})
+                submit.assert_not_called()
+                server.csd3_report({"name": "b"})
+                submit.assert_called_once_with("b")
+
 
 if __name__ == "__main__":
     unittest.main()

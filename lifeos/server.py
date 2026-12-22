@@ -403,6 +403,7 @@ def check_csd3() -> None:
                          for line in q.stdout.splitlines() if line.count("|") == 6]  # fmt: skip
             if s["rds"]:
                 write(CSD3_RUNS, {"at": time.time(), "runs": [trim(r) for r in json.loads(csd3_ri("runs --json", 60))]})
+                s["built"] = csd3_sh("ls reports/nested-sampling-report 2>/dev/null || true", 20).split()
                 copy_reports()
     except (Refused, ValueError) as e:
         s["error"] = str(e)
@@ -425,13 +426,27 @@ def csd3(fresh: bool = False) -> dict:
         with csd3_lock:
             pass
     listed = csd3_cache.get("runs")
+    here = reports_building_here()
     return {**csd3_cache, "copying": 0 < copy_state["began"] < time.time() - 5,  # the usual few-second look shows nothing
             "copy_error": copy_state["error"],
             "report": (CSD3_REPORT / "index.html").is_file(),
-            "runs": listed and [{**r, "report": (CSD3_REPORT / f"{r['name']}.html").is_file()} for r in listed]}  # fmt: skip
+            "runs": listed and [{**r, "report": (CSD3_REPORT / f"{r['name']}.html").is_file(),
+                                 "building": report_state(r["name"], here)} for r in listed]}  # fmt: skip
+
+
+def reports_building_here() -> str:
+    """The command lines of report builds on this server: a CSD3 run's can be built here too."""
+    return subprocess.run(["pgrep", "-af", "generate_report.py"], capture_output=True, text=True).stdout
+
+
+def report_state(name: str, here: str) -> str:
+    if name in here or any(j["name"] == f"report-{name}" for j in csd3_cache.get("jobs", [])):
+        return "building"
+    return "copying" if f"{name}.html" in csd3_cache.get("built", []) else ""
 
 
 copy_lock = threading.Lock()
+build_lock = threading.Lock()
 copy_state: dict = {"at": 0.0, "began": 0.0, "error": ""}
 
 
@@ -465,12 +480,25 @@ def csd3_report(body: dict) -> dict:
     name = str(body.get("name", ""))
     if not NAME.match(name):
         raise Refused(f"no run {name}")
+    with build_lock:
+        if (CSD3_REPORT / f"{name}.html").is_file():
+            raise Refused("this run already has a report")
+        if state := report_state(name, reports_building_here()):
+            raise Refused(f"this report is already {state}")
+        return submit_report(name)
+
+
+def submit_report(name: str) -> dict:
     run = f"results/nested-sampling/{name}"
     account = re.sub(r"-GPU$", "-CPU", settings()["account"])
     # The generator holds ~11x a summary.json in memory (62 GB for 5.5 GB), and reads this run's and any the
     # index has not covered yet; icelake gives 3370 MiB a core
     facts = "reports/nested-sampling-report/.index-facts.json"
-    out = csd3_sh(f"test -f {run}/summary.json || {{ echo no summary for {name} >&2; exit 1; }}; newer=$(test -f {facts} && echo -newer {facts}); "
+    out = csd3_sh(f"test -f {run}/summary.json || {{ echo no summary for {name} >&2; exit 1; }}; "
+                  # the page's list of jobs can be 20 s old
+                  f"queued=$(squeue --me -h -n report-{name} -o %i) || exit 1; "
+                  "test -z \"$queued\" || { echo this report is already building: job $queued >&2; exit 1; }; "
+                  f"newer=$(test -f {facts} && echo -newer {facts}); "
                   f"size=$({{ stat -c %s {run}/summary.json; find results/nested-sampling -mindepth 2 -maxdepth 2 "
                   "-name summary.json $newer -printf '%s\\n'; } | sort -n | tail -1) && "
                   "cores=$((size * 14 / (3370 << 20) + 2)) && "
