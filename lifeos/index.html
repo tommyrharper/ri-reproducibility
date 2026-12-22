@@ -58,7 +58,7 @@ const VIEWS = [['runs', 'Runs'], ['new', 'New run'], ['params', 'Parameters'], [
 
 let data = null, params = null, csd3 = null, detail = null, compared = null, logs = {};
 const ui = { filter: 'all', q: '', shown: 40 };
-const draft = { where: 'local', imager: 'wsclean', then: '', flags: {}, synchronous: null, plot: false, report: false, dims: {}, slurm: {} };
+const draft = { where: 'local', imager: 'wsclean', then: '', flags: {}, synchronous: null, tune: null, plot: false, report: false, dims: {}, slurm: {} };
 const pick = { runs: [], filter: 'all', q: '', shown: 20, asking: false, waiting: false };
 const login = { password: '', code: '' };
 
@@ -234,12 +234,14 @@ const FIELDS = [
   ['nlive', 'Live points', 'NS_NLIVE'], ['num-repeats', 'Repeats', 'NS_NUM_REPEATS'], ['max-ndead', 'Max dead (-1: none)', 'NS_MAX_NDEAD'],
   ['seed', 'Seed', null, 'random'], ['metric', 'Metric', 'NS_METRIC'], ['mpi-procs', 'MPI ranks', null, 'from the host'],
   ['niter', 'WSClean niter', 'NS_WSCLEAN_NITER', null, 'wsclean'], ['mgain', 'WSClean mgain', 'NS_WSCLEAN_MGAIN', null, 'wsclean'],
+  ['tune-budget', 'WSClean tuning budget', 'NS_WSCLEAN_TUNE_BUDGET', null, 'wsclean'],
   ['omp-threads', 'R2D2 threads per rank', null, 'from the host', 'r2d2'],
   ['retries', 'Retries', 'NS_RETRIES'], ['stall-timeout', 'Stall timeout (s)', 'NS_STALL_TIMEOUT'],
 ];
 // 'both' starts one search per imager, side by side
 const imagers = b => b.imager === 'both' ? ['wsclean', 'r2d2'] : [b.imager];
 const shown = f => !f[4] || draft.imager === 'both' || [draft.imager, draft.then].includes(f[4]);
+const wsclean = () => shown([, , , , 'wsclean']);
 const SLURM = [['account', 'Account'], ['partition', 'Partition', 'icelake'], ['time', 'Time limit', '12:00:00'], ['nodes', 'Nodes', '1']];
 
 function seg(value, choices, set) {
@@ -256,7 +258,7 @@ function body() {
   const on = p => draft.dims[p.name] ?? (p.enabled !== false);
   const both = draft.imager === 'both', local = draft.where === 'local' && !both;
   return {
-    where: draft.where, imager: draft.imager, then: both ? '' : draft.then, flags: used, synchronous: draft.synchronous,
+    where: draft.where, imager: draft.imager, then: both ? '' : draft.then, flags: used, synchronous: draft.synchronous, tune: wsclean() ? draft.tune : null,
     plot: local && draft.plot, report: local && draft.report,
     enable: space.filter(p => p.enabled === false && on(p)).map(p => p.name),
     disable: space.filter(p => p.enabled !== false && !on(p)).map(p => p.name),
@@ -269,6 +271,7 @@ function command(b) {
   if (b.then) args.push('--then', b.then);
   for (const [k, v] of Object.entries(b.flags)) if (String(v).trim()) args.push(`--${k}=${String(v).trim()}`);
   if (b.synchronous != null) args.push(b.synchronous ? '--synchronous' : '--no-synchronous');
+  if (b.tune != null) args.push(b.tune ? '--tune' : '--no-tune');
   b.enable.forEach(p => args.push('--enable-param', p)); b.disable.forEach(p => args.push('--disable-param', p));
   for (const [k, v] of Object.entries(b.slurm)) if (v && String(v).trim()) args.push(`--${k}=${String(v).trim()}`);
   if (b.plot) args.push('--plot'); if (b.report) args.push('--report');
@@ -293,6 +296,7 @@ function newView() {
     h('div', { className: 'card' }, h('div', { className: 'fields' }, FIELDS.filter(shown).map(field))),
     rowList(
       h('li', {}, toggle('Synchronous rounds', draft.synchronous === true, v => { draft.synchronous = v ? true : null; })),
+      wsclean() && h('li', {}, toggle('Tune WSClean at every evaluation', draft.tune ?? !!d.NS_WSCLEAN_TUNE, v => { draft.tune = v; })),
       draft.where === 'local' && draft.imager !== 'both' && h('li', {}, toggle('Plot R2D2 against WSClean after', draft.plot, v => { draft.plot = v; })),
       draft.where === 'local' && draft.imager !== 'both' && h('li', {}, toggle('Rebuild the report after', draft.report, v => { draft.report = v; }))),
     draft.imager === 'both' && hintLine('Two searches at once, sharing this host\'s cores and memory, so neither one\'s timings stand alone.'),

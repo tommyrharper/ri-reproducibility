@@ -40,6 +40,11 @@ write_run_config() {
     if [ "${algorithm}" = wsclean ]; then
       printf 'NS_WSCLEAN_MGAIN=%q\n' "${NS_WSCLEAN_MGAIN}"
       printf 'NS_WSCLEAN_NITER=%q\n' "${NS_WSCLEAN_NITER}"
+      # Only when on, so untuned runs keep the run.env their benchmark rows match.
+      if [ "${NS_WSCLEAN_TUNE:-0}" != 0 ]; then
+        printf 'NS_WSCLEAN_TUNE=%q\n' "${NS_WSCLEAN_TUNE}"
+        printf 'NS_WSCLEAN_TUNE_BUDGET=%q\n' "${NS_WSCLEAN_TUNE_BUDGET}"
+      fi
       printf 'NS_WSCLEAN_LOG_TIME=%q\n' "${NS_WSCLEAN_LOG_TIME:-1}"
       if [ -n "${WSCLEAN_TARGET_CPU:-}" ]; then
         printf 'WSCLEAN_TARGET_CPU=%q\n' "${WSCLEAN_TARGET_CPU}"
@@ -262,6 +267,18 @@ if [ "${BASH_SOURCE[0]}" = "$0" ] && [ "${1:-}" = "--self-check" ]; then
     write_run_config "${_dir}" wsclean
   grep -qx 'WSCLEAN_TARGET_CPU=native' "${_dir}/run.env" || {
     echo "FAIL: native WSClean target not recorded in run.env"; exit 1
+  }
+  # resume reads a run.env without NS_WSCLEAN_TUNE as an untuned run.
+  grep -q NS_WSCLEAN_TUNE "${_dir}/run.env" && {
+    echo "FAIL: an untuned run recorded NS_WSCLEAN_TUNE"; exit 1
+  }
+  NS_NLIVE=8 NS_NUM_REPEATS=2 NS_MAX_NDEAD=12 NS_SEED=41 NS_RETRIES=0 \
+    NS_METRIC=total_rms_jy NS_MPI_PROCS=8 NS_STALL_TIMEOUT=0 NS_SYNCHRONOUS=0 \
+    NS_KEEP_MEASUREMENT_SETS=0 NS_WSCLEAN_MGAIN=0.9 NS_WSCLEAN_NITER=250 \
+    NS_IMAGE_DIM=96 NS_WSCLEAN_TUNE=1 NS_WSCLEAN_TUNE_BUDGET=9 \
+    write_run_config "${_dir}" wsclean
+  grep -qx 'NS_WSCLEAN_TUNE_BUDGET=9' "${_dir}/run.env" || {
+    echo "FAIL: the tuning budget is not recorded in run.env"; exit 1
   }
 
   _parent="${_dir}/runs"

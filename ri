@@ -44,6 +44,8 @@ SEARCH_ENV = (
     ("nodes", "NS_NODES"),
     ("mgain", "NS_WSCLEAN_MGAIN"),
     ("niter", "NS_WSCLEAN_NITER"),
+    ("tune", "NS_WSCLEAN_TUNE"),
+    ("tune_budget", "NS_WSCLEAN_TUNE_BUDGET"),
     ("synchronous", "NS_SYNCHRONOUS"),
     ("keep_measurement_sets", "NS_KEEP_MEASUREMENT_SETS"),
     ("retries", "NS_RETRIES"),
@@ -536,6 +538,15 @@ def build_parser():
                              "the default total_rms_jy objective by 1e-7 (median) but "
                              "not peak_flux_abs_error_jy or sigma_res "
                              "[NS_WSCLEAN_MGAIN], see docs/nested-sampling-clean-loop.md")
+    search.add_argument("--tune", action=argparse.BooleanOptionalAction,
+                        help="tune WSClean's settings at every evaluation and score "
+                             "the best, so the search finds where WSClean fails at "
+                             "its best rather than at one fixed recipe. Use with "
+                             "--metric common_beam_rms_jy [NS_WSCLEAN_TUNE], see "
+                             "docs/wsclean-tuning.md")
+    search.add_argument("--tune-budget", type=int,
+                        help="most WSClean runs --tune spends on one evaluation "
+                             "[NS_WSCLEAN_TUNE_BUDGET]")
     search.add_argument("--synchronous", action=argparse.BooleanOptionalAction,
                         help="make every rank wait for the slowest one each sampling "
                              "round. Off by default: it costs ~30%% of the wall clock "

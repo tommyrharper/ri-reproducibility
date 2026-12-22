@@ -95,6 +95,13 @@ check(
 )
 
 check(
+    "search --tune/--no-tune become 1/0, with a budget",
+    ({"NS_WSCLEAN_TUNE": "1", "NS_WSCLEAN_TUNE_BUDGET": "12"}, {"NS_WSCLEAN_TUNE": "0"}),
+    (plan("search", "wsclean", "--tune", "--tune-budget", "12")[0],
+     plan("search", "wsclean", "--no-tune")[0]),
+)
+
+check(
     "search --synchronous/--no-synchronous become 1/0",
     ({"NS_SYNCHRONOUS": "1"}, {"NS_SYNCHRONOUS": "0"}),
     (plan("search", "wsclean", "--synchronous")[0],

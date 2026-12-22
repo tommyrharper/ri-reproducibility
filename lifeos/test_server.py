@@ -42,8 +42,8 @@ class Server(unittest.TestCase):
 
     def test_search_args(self):
         args = server.search_args({"imager": "r2d2", "then": "wsclean", "flags": {"nlive": "50", "max-ndead": "-1", "seed": ""},
-                                   "synchronous": False, "enable": ["source_offset_fraction"], "disable": ["declination_deg"]})  # fmt: skip
-        self.assertEqual(args, ["--then", "wsclean", "--nlive=50", "--max-ndead=-1", "--no-synchronous",
+                                   "synchronous": False, "tune": True, "enable": ["source_offset_fraction"], "disable": ["declination_deg"]})  # fmt: skip
+        self.assertEqual(args, ["--then", "wsclean", "--nlive=50", "--max-ndead=-1", "--no-synchronous", "--tune",
                                 "--enable-param", "source_offset_fraction", "--disable-param", "declination_deg"])  # fmt: skip
         for bad in ({"imager": "casa"}, {"imager": "r2d2", "flags": {"output-dir": "/etc"}},
                     {"imager": "r2d2", "flags": {"nlive": "5; rm -rf ~"}}, {"imager": "r2d2", "enable": ["../x"]}):  # fmt: skip

@@ -38,6 +38,7 @@ METRIC_NAMES = (
     "log_snr",
     "off_source_rms_jy",
     "total_rms_jy",
+    "common_beam_rms_jy",
     "peak_jy_per_beam",
     "relative_l2_error",
     "peak_flux_abs_error_jy",
@@ -189,6 +190,8 @@ DEFAULT_WSCLEAN_MGAIN = float(os.environ.get("NS_WSCLEAN_MGAIN") or 0.8)
 
 # Shared image geometry; detailed rationale: docs/nested-sampling.md.
 DEFAULT_SUPER_RESOLUTION = 1.5
+# The resolution common_beam_rms_jy compares at: the array's nominal beam.
+COMMON_BEAM_FWHM_PIXELS = 2 * DEFAULT_SUPER_RESOLUTION
 
 # `source_offset_fraction` geometry: docs/parameter-space-proposal.md.
 VLA_A_MAX_BASELINE_M = 36_000.0
@@ -769,6 +772,29 @@ def source_pixel(
     return max(0, min(x_size - 1, sx)), max(0, min(y_size - 1, sy))
 
 
+def common_beam_rms(
+    model: np.ndarray, sources: list[tuple[float, float, float]], fwhm_pixels: float
+) -> float:
+    """RMS between a model image and the true sky, both at one fixed resolution.
+
+    `sources` are (x, y, flux) at exact sub-pixel positions. The beam is
+    peak-normalised, so a point source of flux F peaks at F on both sides.
+    Unlike total_rms_jy this does not reward a narrower restoring beam, so it
+    compares imagers, and one imager's settings, on equal terms
+    (docs/wsclean-tuning.md).
+    """
+    sigma = fwhm_pixels / 2.3548200450309493
+    reach = int(math.ceil(6 * sigma))
+    kernel = np.exp(-np.arange(-reach, reach + 1) ** 2 / (2 * sigma * sigma))
+    smooth = np.nan_to_num(model)
+    for axis in (0, 1):
+        smooth = np.apply_along_axis(np.convolve, axis, smooth, kernel, "same")
+    yy, xx = np.ogrid[:model.shape[0], :model.shape[1]]
+    for x, y, flux in sources:
+        smooth = smooth - flux * np.exp(-((xx - x) ** 2 + (yy - y) ** 2) / (2 * sigma * sigma))
+    return rms(smooth)
+
+
 @lru_cache(maxsize=64)
 def off_source_mask(shape: tuple[int, int], pixels: tuple[tuple[int, int], ...]) -> np.ndarray:
     """Pixels more than 5 px from every source, cached: one mask serves a run.
@@ -795,7 +821,9 @@ def compute_image_metrics(
     source_m_arcsec: float = 0.0,
     pixel_size_arcsec: float | None = None,
     extra_sources: list[tuple[float, float, float]] | tuple = (),
+    model_path: Path | None = None,
 ) -> dict[str, float]:
+    """`model_path` is the deconvolved model when `image_path` is not it (WSClean)."""
     image, header = load_fits_2d(image_path)
 
     y_size, x_size = image.shape
@@ -820,6 +848,18 @@ def compute_image_metrics(
     for l_arcsec, m_arcsec, flux_jy in [(source_l_arcsec, source_m_arcsec, source_flux_jy), *extra_sources]:
         pixel = source_pixel(header, cx, cy, l_arcsec, m_arcsec, x_size, y_size)
         truth[pixel] = truth.get(pixel, 0.0) + flux_jy
+
+    # Same grid as source_pixel(), unrounded.
+    centre_x = float(header.get("CRPIX1", x_size / 2.0 + 1.0)) - 1.0
+    centre_y = float(header.get("CRPIX2", y_size / 2.0 + 1.0)) - 1.0
+    common_beam = common_beam_rms(
+        image if model_path is None else load_fits_2d(model_path)[0],
+        [(centre_x + l_arcsec / (float(header["CDELT1"]) * 3600.0),
+          centre_y + m_arcsec / (float(header["CDELT2"]) * 3600.0), flux_jy)
+         for l_arcsec, m_arcsec, flux_jy
+         in [(source_l_arcsec, source_m_arcsec, source_flux_jy), *extra_sources]],
+        COMMON_BEAM_FWHM_PIXELS,
+    )
 
     off_rms = rms(image[off_source_mask(image.shape, tuple(truth))])
     peak = float(np.nanmax(np.abs(image)))
@@ -850,6 +890,7 @@ def compute_image_metrics(
         "log_snr": float(log_snr),
         "off_source_rms_jy": off_rms,
         "total_rms_jy": total_rms,
+        "common_beam_rms_jy": common_beam,
         "peak_jy_per_beam": peak,
         "relative_l2_error": relative_l2_error,
         "peak_flux_abs_error_jy": peak_flux_error,
@@ -4652,6 +4693,14 @@ def self_check_source_offset() -> None:
         assert perfect["total_rms_jy"] == 0.0 and perfect["peak_flux_abs_error_jy"] == 0.0, perfect
         missed = compute_image_metrics(path, 1.0, 0.0, 0, pixel_size_arcsec=1.0, extra_sources=three)
         assert missed["peak_flux_abs_error_jy"] == 1 / 2, missed
+        assert missed["common_beam_rms_jy"] > perfect["common_beam_rms_jy"], (missed, perfect)
+
+    # A spike on its source is a perfect model at any resolution; half a pixel
+    # off is not, and total_rms_jy's rounding cannot see that.
+    spike = np.zeros((32, 32))
+    spike[20, 9] = 2.0
+    assert common_beam_rms(spike, [(9.0, 20.0, 2.0)], 3.0) < 1e-7
+    assert common_beam_rms(spike, [(9.5, 20.0, 2.0)], 3.0) > 1e-3
 
     # A cube with everything at 0.5 fixes the offset fraction at its box's
     # midpoint; band_start's own resolution can move start_frequency_hz, so

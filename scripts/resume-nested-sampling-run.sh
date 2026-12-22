@@ -188,6 +188,11 @@ set -a
 . "${RUN_DIR}/run.env"
 set +a
 export OUTPUT_DIR="${RUN_DIR}"
+# Tuning is recorded only when on, so a run without it resumes untuned
+# whatever defaults.toml says now.
+if ! grep -q '^NS_WSCLEAN_TUNE=' "${RUN_DIR}/run.env"; then
+  export NS_WSCLEAN_TUNE=0
+fi
 # A run.env from before round 141 has no R2D2_RUNTIME and was torch; without
 # this it would resume under the newer onnx default.
 if [ "${NS_ALGORITHM}" = r2d2 ] && ! grep -q '^R2D2_RUNTIME=' "${RUN_DIR}/run.env"; then
