@@ -24,6 +24,7 @@ RESULTS = REPO / "results" / "nested-sampling"
 REPORT = REPO / "reports" / "nested-sampling-report"
 DEFAULTS = REPO / "defaults.toml"
 MASTER = STATE / "csd3.sock"  # the ssh master Connect opens
+MAX_BODY = 1 << 20
 NAME = re.compile(r"^[A-Za-z0-9][\w.-]*$")
 # ./ri search's flags this page sets, all of the form --flag=value
 FLAGS = {"nlive", "num-repeats", "max-ndead", "seed", "metric", "mpi-procs", "niter", "mgain", "retries",
@@ -539,7 +540,10 @@ class Handler(BaseHTTPRequestHandler):
         if not make:
             return self.json(404, {"error": "not found"})
         try:
-            body = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
+            length = int(self.headers.get("Content-Length") or 0)
+            if not 0 <= length <= MAX_BODY:  # a negative length would read until the caller hangs up
+                return self.json(413, {"error": "too large"})
+            body = json.loads(self.rfile.read(length) or b"{}")
         except ValueError:
             return self.json(400, {"error": "not JSON"})
         self.answer(lambda: make(body))
