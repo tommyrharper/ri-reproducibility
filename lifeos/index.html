@@ -36,6 +36,7 @@ const section = (...kids) => h('section', { className: 'stack' }, ...kids);
 const actions = (...kids) => h('div', { className: 'actions' }, ...kids);
 const quietLine = textContent => h('p', { className: 'quiet', textContent });
 const hintLine = textContent => h('p', { className: 'hint', textContent });
+const subText = textContent => h('span', { className: 'sub', textContent });
 const rowList = (...kids) => h('ul', { className: 'rows card' }, ...kids);
 const ago = t => {
   const s = Math.max(0, Date.now() / 1000 - t);
@@ -121,7 +122,7 @@ function runRow(r, href) {
   const sub = [r.algorithm, `${num(r.evaluations)} evaluations`, s.NS_NLIVE && `nlive ${s.NS_NLIVE}`, s.NS_METRIC, when(r.started)].filter(Boolean).join(' · ');
   return h('li', {}, h('a', { className: 'row', href },
     h('span', { className: `dot ${TONE[r.status] || ''}` }),
-    h('span', { className: 'text' }, h('span', { className: 'title', textContent: r.name }), h('span', { className: 'sub', textContent: sub })),
+    h('span', { className: 'text' }, h('span', { className: 'title', textContent: r.name }), subText(sub)),
     h('span', { className: `tag ${TONE[r.status] || ''}`, textContent: r.status })));
 }
 
@@ -327,8 +328,8 @@ function paramsView() {
       .then(d => { if (d) { params = d; render(); } });
   };
   const range = p => {
-    if (p.kind === 'band_start') return h('span', { className: 'sub', textContent: 'Starts inside the receiver bands below.' });
-    if (p.kind === 'image_pixels') return h('span', { className: 'sub', textContent: `Anywhere in the image (fraction ${p.fraction}).` });
+    if (p.kind === 'band_start') return subText('Starts inside the receiver bands below.');
+    if (p.kind === 'image_pixels') return subText(`Anywhere in the image (fraction ${p.fraction}).`);
     const box = key => h('input', { type: 'number', step: 'any', value: p[key], 'aria-label': `${p.name} ${key}`,
       onchange: e => e.target.value !== '' && save(p.name, { min: key === 'min' ? Number(e.target.value) : p.min, max: key === 'max' ? Number(e.target.value) : p.max }, p) });
     return h('span', { className: 'range' }, box('min'), 'to', box('max'));
@@ -343,7 +344,7 @@ function paramsView() {
     section(h('h2', { textContent: 'Receiver bands' }),
       rowList(params.bands.map(band => h('li', {}, h('div', { className: 'row' },
         h('span', { className: 'text' }, h('span', { className: 'title', textContent: band.name }),
-          h('span', { className: 'sub', textContent: `${hz(band.min)} to ${hz(band.max)}` })),
+          subText(`${hz(band.min)} to ${hz(band.max)}`)),
         h('span', { className: 'switch' }, h('input', { type: 'checkbox', role: 'switch', 'aria-label': `Band ${band.name}`, checked: band.enabled !== false,
           onchange: e => save(band.name, { band: true, enabled: e.target.checked }, band) }))))))),
   ];
@@ -381,14 +382,14 @@ function csd3View() {
       c.jobs.length ? rowList(c.jobs.map(j => h('li', {}, h('div', { className: 'row' },
         h('span', { className: `dot ${j.state === 'RUNNING' ? 'live' : j.state === 'PENDING' ? 'warn' : ''}` }),
         h('span', { className: 'text' }, h('span', { className: 'title', textContent: j.name }),
-          h('span', { className: 'sub', textContent: `job ${j.id} · ${j.state.toLowerCase()} · ${j.elapsed} of ${j.limit} · ${j.nodes} node${j.nodes === '1' ? '' : 's'} · ${j.reason}` })),
+          subText(`job ${j.id} · ${j.state.toLowerCase()} · ${j.elapsed} of ${j.limit} · ${j.nodes} node${j.nodes === '1' ? '' : 's'} · ${j.reason}`)),
         j.state !== 'CANCELLING' && h('button', { className: 'small danger', textContent: 'Cancel', onclick: () => cancelJob(j) })))))
         : h('p', { className: 'empty', textContent: c.slurm ? 'No jobs queued or running.' : 'Slurm is not answering.' })),
     c.runs && section(h('h2', { textContent: 'Runs on CSD3' }),
       c.runs.length ? rowList(c.runs.slice(0, 60).map(r => h('li', {}, h('div', { className: 'row' },
         h('span', { className: `dot ${TONE[r.status] || ''}` }),
         h('span', { className: 'text' }, h('span', { className: 'title', textContent: r.name }),
-          h('span', { className: 'sub', textContent: [r.algorithm, `${num(r.evaluations)} evaluations`, r.settings.NS_NLIVE && `nlive ${r.settings.NS_NLIVE}`, r.settings.NS_NODES && `${r.settings.NS_NODES} nodes`, when(r.started)].filter(Boolean).join(' · ') })),
+          subText([r.algorithm, `${num(r.evaluations)} evaluations`, r.settings.NS_NLIVE && `nlive ${r.settings.NS_NLIVE}`, r.settings.NS_NODES && `${r.settings.NS_NODES} nodes`, when(r.started)].filter(Boolean).join(' · '))),
         (r.status === 'resumable' || r.status === 'incomplete') ? h('button', { className: 'small', textContent: 'Resume', onclick: () => resumeRun(r.name, 'csd3') })
           : h('span', { className: `tag ${TONE[r.status] || ''}`, textContent: r.status })))))
         : h('p', { className: 'empty', textContent: 'No runs yet.' })),
