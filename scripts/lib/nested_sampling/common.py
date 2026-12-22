@@ -461,6 +461,7 @@ PARAMETER_TEX_LABELS = {
     "source_l_pixels": r"l\,[\mathrm{px}]",
     "source_m_pixels": r"m\,[\mathrm{px}]",
     "source_count": r"N_{\mathrm{src}}",
+    "flux_ratio": r"S_{\mathrm{max}}/S_{\mathrm{min}}",
     "declination_deg": r"\delta\,[\mathrm{deg}]",
     "integration_seconds": r"\tau_{\mathrm{int}}\,[\mathrm{s}]",
     "wsclean_niter": r"N_{\mathrm{iter}}",
@@ -527,6 +528,8 @@ def cube_to_params(cube: np.ndarray, track: bool = False) -> dict[str, Any]:
         value = lower + float(cube[i]) * (upper - lower)
         if spec.get("kind") == "integer":
             value = int(round(value))
+        elif spec.get("kind") == "log":
+            value = lower * (upper / lower) ** float(cube[i])
         raw[spec["name"]] = value
     fill_disabled_parameters(raw)
     # Band start goes last: fitting the window to its band can narrow or drop channels.
@@ -556,15 +559,30 @@ EXTRA_SOURCE_SEED = 20260922
 EXTRA_SOURCE_REACH = 0.8
 
 
-def extra_source_offsets_arcsec(params: dict[str, Any]) -> list[tuple[float, float]]:
-    """(l, m) of every source after the first, which the position dimensions place."""
+def extra_sources(params: dict[str, Any]) -> list[tuple[float, float, float]]:
+    """(l arcsec, m arcsec, flux Jy) of every source after the first, which the
+    position dimensions place and is the strongest."""
     count = int(params["source_count"]) - 1
     if count <= 0:
         return []
     reach = image_dim() / 2.0 * EXTRA_SOURCE_REACH
     pixels = np.random.default_rng(EXTRA_SOURCE_SEED).uniform(-reach, reach, (count, 2))
     pixel_arcsec = nominal_pixel_size_arcsec(params["start_frequency_hz"])
-    return [(float(l) * pixel_arcsec, float(m) * pixel_arcsec) for l, m in pixels]
+    # Parameter sets recorded before this dimension have no flux_ratio.
+    ratio = float(params.get("flux_ratio", 1.0))
+    return [
+        (float(l) * pixel_arcsec, float(m) * pixel_arcsec, params["source_flux_jy"] * ratio ** -flux_exponent(i))
+        for i, (l, m) in enumerate(pixels)
+    ]
+
+
+def flux_exponent(index: int) -> float:
+    """1 for the first extra source, the weakest, then 1/2, 1/4, 3/4, 1/8, ...:
+    a van der Corput sequence, so another source never moves the others' fluxes."""
+    if index == 0:
+        return 1.0
+    bits = f"{index:b}"
+    return int(bits[::-1], 2) / 2 ** len(bits)
 
 
 def params_key(params: dict[str, Any]) -> str:
@@ -776,7 +794,7 @@ def compute_image_metrics(
     source_l_arcsec: float = 0.0,
     source_m_arcsec: float = 0.0,
     pixel_size_arcsec: float | None = None,
-    extra_sources_arcsec: list[tuple[float, float]] | tuple = (),
+    extra_sources: list[tuple[float, float, float]] | tuple = (),
 ) -> dict[str, float]:
     image, header = load_fits_2d(image_path)
 
@@ -799,9 +817,9 @@ def compute_image_metrics(
     cy = max(0, min(y_size - 1, cy))
     # Truth flux per pixel; two sources can land on one.
     truth: dict[tuple[int, int], float] = {}
-    for l_arcsec, m_arcsec in [(source_l_arcsec, source_m_arcsec), *extra_sources_arcsec]:
+    for l_arcsec, m_arcsec, flux_jy in [(source_l_arcsec, source_m_arcsec, source_flux_jy), *extra_sources]:
         pixel = source_pixel(header, cx, cy, l_arcsec, m_arcsec, x_size, y_size)
-        truth[pixel] = truth.get(pixel, 0.0) + source_flux_jy
+        truth[pixel] = truth.get(pixel, 0.0) + flux_jy
 
     off_rms = rms(image[off_source_mask(image.shape, tuple(truth))])
     peak = float(np.nanmax(np.abs(image)))
@@ -4074,12 +4092,12 @@ def simulate_measurement_set(
         # `=` because argparse reads a separate "-7.4e-06" as an option, not a value.
         f"--source-l-arcsec={params['source_l_arcsec']}",
         f"--source-m-arcsec={params['source_m_arcsec']}",
-        # Positional, not repr: nargs=2 takes no `=`, and argparse reads only
+        # Positional, not repr: nargs=3 takes no `=`, and argparse reads only
         # exponent-free negatives as values.
         *(
             arg
-            for l_arcsec, m_arcsec in extra_source_offsets_arcsec(params)
-            for arg in ("--extra-source-arcsec", *(np.format_float_positional(v, trim="-") for v in (l_arcsec, m_arcsec)))
+            for source in extra_sources(params)
+            for arg in ("--extra-source", *(np.format_float_positional(v, trim="-") for v in source))
         ),
         f"--declination-deg={params['declination_deg']}",
         "--integration-seconds",
@@ -4127,7 +4145,10 @@ def cube_like_from_theta(theta: np.ndarray) -> np.ndarray:
             continue
         lower = float(spec["min"])
         upper = float(spec["max"])
-        cube_like[i] = (float(theta[i]) - lower) / (upper - lower)
+        if spec.get("kind") == "log":
+            cube_like[i] = math.log(float(theta[i]) / lower) / math.log(upper / lower)
+        else:
+            cube_like[i] = (float(theta[i]) - lower) / (upper - lower)
         cube_like[i] = min(1.0, max(0.0, cube_like[i]))
     return cube_like
 
@@ -4462,6 +4483,7 @@ def self_check_parameter_space() -> None:
     for spec in specs:
         assert spec["name"] in PARAMETER_TEX_LABELS, spec
         assert float(spec["min"]) < float(spec["max"]), spec
+        assert spec.get("kind") != "log" or float(spec["min"]) > 0.0, spec
     # TOML keeps int and float apart and cube_to_params rounds this one. Checked by
     # shape, not value: defaults.toml ranges get retuned.
     channel_count = next(spec for spec in specs if spec["name"] == "channel_count")
@@ -4611,23 +4633,25 @@ def self_check_source_offset() -> None:
             else:
                 raise AssertionError("a header-less image with no pixel_size_arcsec must raise")
 
-    # Extra sources: none at one source, a prefix of the next count's layout,
-    # and each one scored where it was placed.
-    at = {"start_frequency_hz": 1.4e9}
-    assert extra_source_offsets_arcsec({**at, "source_count": 1}) == []
-    three = extra_source_offsets_arcsec({**at, "source_count": 4})
-    assert extra_source_offsets_arcsec({**at, "source_count": 3}) == three[:2], three
+    # Extra sources: none at one source, a prefix of the next count's sky, and
+    # each one scored where it was placed and at its own flux.
+    at = {"start_frequency_hz": 1.4e9, "source_flux_jy": 1.0, "flux_ratio": 16.0}
+    assert extra_sources({**at, "source_count": 1}) == []
+    three = extra_sources({**at, "source_count": 4})
+    assert extra_sources({**at, "source_count": 3}) == three[:2], three
+    assert [flux for _, _, flux in extra_sources({**at, "source_count": 5})] == [1 / 16, 1 / 4, 1 / 2, 1 / 8]
+    assert {flux for _, _, flux in extra_sources({**at, "source_count": 5, "flux_ratio": 1.0})} == {1.0}
     header = {"CDELT1": -1.0 / 3600.0, "CDELT2": 1.0 / 3600.0}
     image = np.zeros((128, 128))
-    for l_as, m_as in [(0.0, 0.0), *three[:2]]:
-        image[source_pixel(header, 64, 64, l_as, m_as, 128, 128)[::-1]] += 1.0
+    for l_as, m_as, flux in [(0.0, 0.0, 1.0), *three[:2]]:
+        image[source_pixel(header, 64, 64, l_as, m_as, 128, 128)[::-1]] += flux
     with tempfile.TemporaryDirectory() as tmp:
         path = Path(tmp) / "multi.fits"
         fits.PrimaryHDU(image).writeto(path)
-        perfect = compute_image_metrics(path, 1.0, 0.0, 0, pixel_size_arcsec=1.0, extra_sources_arcsec=three[:2])
+        perfect = compute_image_metrics(path, 1.0, 0.0, 0, pixel_size_arcsec=1.0, extra_sources=three[:2])
         assert perfect["total_rms_jy"] == 0.0 and perfect["peak_flux_abs_error_jy"] == 0.0, perfect
-        missed = compute_image_metrics(path, 1.0, 0.0, 0, pixel_size_arcsec=1.0, extra_sources_arcsec=three)
-        assert missed["peak_flux_abs_error_jy"] == 1.0, missed
+        missed = compute_image_metrics(path, 1.0, 0.0, 0, pixel_size_arcsec=1.0, extra_sources=three)
+        assert missed["peak_flux_abs_error_jy"] == 1 / 2, missed
 
     # A cube with everything at 0.5 fixes the offset fraction at its box's
     # midpoint; band_start's own resolution can move start_frequency_hz, so

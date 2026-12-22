@@ -221,9 +221,9 @@ fraction = 1
 default = 0.0
 enabled = true
 
-# Point sources in the truth sky, all `source_flux_jy`. The first is the one
-# the position dimensions above place; the rest sit at fixed pixels drawn from
-# a constant seed (extra_source_offsets_arcsec() in common.py), so a count of
+# Point sources in the truth sky; `flux_ratio` below sets their fluxes. The first
+# is the one the position dimensions above place; the rest sit at fixed pixels drawn from
+# a constant seed (extra_sources() in common.py), so a count of
 # N is the sky of N - 1 plus one more source.
 [[parameter_space]]
 name = "source_count"
@@ -231,6 +231,17 @@ min = 1
 max = 5
 kind = "integer"
 default = 1
+
+# Strongest source over weakest. The first source stays at 1 Jy, the second is
+# 1 / this, and any more are log-spaced between them (extra_sources() in
+# common.py). Drawn log-uniformly; no effect on a one-source sky.
+[[parameter_space]]
+name = "flux_ratio"
+min = 1.0
+max = 10000.0
+kind = "log"
+default = 1.0
+enabled = true
 
 # Declination of the phase centre. +34 is the VLA's latitude and this
 # `default`: overhead transit, the roundest PSF the array gets. Low declination

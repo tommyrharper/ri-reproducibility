@@ -11,7 +11,7 @@ of plumbing. WSClean's cell size following the sampled frequency instead of a
 hard-coded `-scale` - the confound that had to be fixed before any of this was
 worth measuring - is implemented; see "Cell size" in `docs/nested-sampling.md`.
 
-Nothing here is implemented beyond section 1; it is a plan, not a changelog -
+Beyond section 1 and the sections marked implemented, this is a plan, not a changelog -
 section 1's own writeup below is kept as the design rationale, not updated
 into a changelog entry. Every dimension `[[parameter_space]]` takes `enabled`
 (default true) for pinning it back out without deleting it - see "Toggling
@@ -128,17 +128,15 @@ published to the live cache and reused after that. Extending `prebuild_skeletons
 to a declination list multiplies the prebuild shape count by that list's length,
 so cost it before choosing one.
 
-## 6. A second source, with a flux ratio
+## 6. A second source, with a flux ratio - implemented
 
 One source at the phase centre never exercises deconvolution proper: there are
 no sidelobes of one source sitting on another. The classic dynamic-range
 failure is a bright source whose sidelobes bury a faint one.
 
-Proposal: `log10_flux_ratio` (0 to 4) plus a separation, with the second source
-placed by the same offset machinery as 1. Needs a multi-source
-`point_source_forest.py` (Meow supports it directly) and a `compute_image_metrics()`
-truth image with two pixels set. Moderate plumbing, high value - this is where
-`log10_dynamic_range` becomes about deconvolution rather than just SNR.
+`source_count` adds the sources, at fixed pixels, and `flux_ratio` (1 to 1e4,
+log-uniform) sets strongest over weakest. This is where `log10_dynamic_range`
+becomes about deconvolution rather than just SNR. Separation is not sampled.
 
 ## 7. Source extent
 
