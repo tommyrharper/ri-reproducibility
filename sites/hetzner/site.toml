@@ -10,3 +10,7 @@ NS_IMAGES_FROM_DOCKER = 1
 # Not on PATH here. To make it again:
 # nix build nixpkgs#apptainer --out-link ~/.cache/ri/apptainer-nix
 APPTAINER = "{HOME}/.cache/ri/apptainer-nix/bin/apptainer"
+
+# Measured here: R2D2's throughput is flat from 8 ranks to 15, while memory
+# goes from 28GB to 53GB (docs/nested-sampling-throughput.md).
+NS_R2D2_MAX_RANKS = 8
