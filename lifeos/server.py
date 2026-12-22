@@ -25,6 +25,8 @@ RESULTS = REPO / "results" / "nested-sampling"
 REPORT = REPO / "reports" / "nested-sampling-report"
 CSD3_REPORT = STATE / "csd3-report"  # a copy of CSD3's, readable while CSD3 is not
 CSD3_RUNS = STATE / "csd3-runs.json"  # the last list read, likewise
+CSD3_CHAINS = STATE / "csd3-chains"  # of the CSD3 runs compared here
+COMPARISONS = REPO / "reports" / "likelihood-comparisons"  # where ./ri plot likelihood writes
 DEFAULTS = REPO / "defaults.toml"
 MASTER = STATE / "csd3.sock"  # the ssh master Connect opens
 MAX_BODY = 1 << 20
@@ -574,6 +576,73 @@ def csd3_disconnect(body: dict) -> dict:
     return csd3(True)
 
 
+# --- comparisons: ./ri plot likelihood on two runs of either machine -----------
+
+compare_lock = threading.Lock()
+compare_state: dict = {"runs": [], "running": False, "error": "", "made": ""}
+
+
+def comparisons() -> dict:
+    made = []
+    for side in COMPARISONS.glob("*-vs-*-side-by-side.png"):
+        name = side.name.removesuffix("-side-by-side.png")
+        if (COMPARISONS / f"{name}.png").is_file():
+            made.append({"name": name, "runs": name.split("-vs-", 1), "at": side.stat().st_mtime})
+    return {"comparisons": sorted(made, key=lambda c: -c["at"]), "job": dict(compare_state)}
+
+
+def compare(body: dict) -> dict:
+    names = body.get("runs")
+    if not isinstance(names, list) or len(names) != 2 or names[0] == names[1]:
+        raise Refused("pick two different runs")
+    remote = []
+    for name in names:
+        if not isinstance(name, str) or not NAME.match(name):
+            raise Refused(f"no run {name}")
+        if (RESULTS / name).is_dir():
+            continue
+        if name not in {r["name"] for r in read(CSD3_RUNS, {}).get("runs") or []}:
+            raise Refused(f"no run {name}")
+        remote.append(name)
+    path = master() if remote else None
+    if not path and (missing := [n for n in remote if not (CSD3_CHAINS / n / "chains").is_dir()]):
+        raise Refused(f"not connected to CSD3, and {missing[0]}'s samples are not copied here yet: connect on the CSD3 tab")
+    if not compare_lock.acquire(blocking=False):
+        raise Refused("another comparison is still being drawn")
+    compare_state.update(runs=names, running=True, error="", made="")
+    threading.Thread(target=draw_comparison, args=(names, remote, path), daemon=True).start()
+    return comparisons()
+
+
+def draw_comparison(names: list[str], remote: list[str], path: str | None) -> None:
+    try:
+        for name in remote if path else []:
+            copy_chains(name, path)
+        done = ri("plot", "likelihood", *(str((CSD3_CHAINS if n in remote else RESULTS) / n) for n in names), timeout=1800)
+        wrote = re.search(r"wrote .*/(.+)-side-by-side\.png", done.stdout)
+        if done.returncode or not wrote:
+            raise Refused((done.stderr.strip() or "no plot was written").splitlines()[-1][-500:])
+        compare_state["made"] = wrote.group(1)
+    except (Refused, OSError, subprocess.TimeoutExpired) as e:
+        compare_state["error"] = str(e)
+    finally:
+        compare_state["running"] = False
+        compare_lock.release()
+
+
+def copy_chains(name: str, path: str) -> None:
+    """Only what the plot reads: a run's summary can be gigabytes, its samples are megabytes."""
+    source = settings()["repo"].removeprefix("~/")
+    (CSD3_CHAINS / name).mkdir(parents=True, exist_ok=True)
+    keep = ("/parameter-space.json", "/chains/", "/chains/*_dead-birth.txt", "/chains/*_phys_live-birth.txt", "/chains/*.paramnames")
+    done = subprocess.run(["rsync", "-rtzm", "--timeout=120", "-e", f"ssh -o BatchMode=yes -o ControlMaster=no -o ControlPath={path}",
+                           *(f"--include={k}" for k in keep), "--exclude=*",
+                           f"csd3:{source}/results/nested-sampling/{name}/", f"{CSD3_CHAINS / name}/"],
+                          capture_output=True, text=True, timeout=1800)  # fmt: skip
+    if done.returncode:
+        raise Refused(f"could not copy {name} from CSD3: {done.stderr.strip()[-300:]}")
+
+
 # --- HTTP ----------------------------------------------------------------------
 
 POSTS = {
@@ -582,6 +651,7 @@ POSTS = {
     "/api/stop": stop,
     "/api/report": lambda body: start("report", stamp(), ["report"]),
     "/api/params": edit_param,
+    "/api/compare": compare,
     "/api/csd3/connect": csd3_connect,
     "/api/csd3/disconnect": csd3_disconnect,
     "/api/csd3/report": csd3_report,
@@ -637,9 +707,11 @@ class Handler(BaseHTTPRequestHandler):
             return self.answer(lambda: {"log": logs(q.get("container", ""))})
         if url.path == "/api/params":
             return self.answer(params)
+        if url.path == "/api/comparisons":
+            return self.answer(comparisons)
         if url.path == "/api/csd3":
             return self.answer(lambda: csd3("fresh" in q))
-        for prefix, root in (("/report/", REPORT), ("/csd3-report/", CSD3_REPORT)):
+        for prefix, root in (("/report/", REPORT), ("/csd3-report/", CSD3_REPORT), ("/comparisons/", COMPARISONS)):
             if url.path.startswith(prefix):
                 path = (root / url.path.removeprefix(prefix)).resolve()
                 if path.is_dir():

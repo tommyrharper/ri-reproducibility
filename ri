@@ -294,7 +294,7 @@ def do_plot_fits(args):
 
 
 def do_plot_likelihood(args):
-    return {}, [uv("scripts/plot-merged-likelihood-compare.py", *(["--last"] if args.last else []))]
+    return {}, [uv("scripts/plot-merged-likelihood-compare.py", *args.runs, *(["--last"] if args.last else []))]
 
 
 def do_plot_gui(args):
@@ -857,13 +857,18 @@ def build_parser():
     plot_fits.set_defaults(handler=do_plot_fits)
 
     plot_likelihood = plot_subs.add_parser(
-        "likelihood", parents=[dry_run], help="R2D2 vs WSClean failure-score figures into reports/",
-        description="Plot the newest comparable merged R2D2 and WSClean runs against "
-                    "each other, into reports/ where latex/notes.tex includes them from. "
+        "likelihood", parents=[dry_run], help="two runs' failure-score figures into reports/",
+        description="Plot two named runs, or the newest comparable merged R2D2 and "
+                    "WSClean runs, against each other. The merged pair goes into "
+                    "reports/ where latex/notes.tex includes them from. "
                     "Every pair is also kept under its own name in "
                     "reports/likelihood-comparisons/, which './ri report' collects into "
                     "a page linked from the top of the index.",
     )
+    plot_likelihood.add_argument(
+        "runs", nargs="*", metavar="RUN",
+        help="two run directories to compare, whatever their settings; writes only "
+             "reports/likelihood-comparisons/")
     plot_likelihood.add_argument(
         "--last", action="store_true",
         help="the last two directly comparable runs instead of the merged ones "

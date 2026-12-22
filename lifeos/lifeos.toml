@@ -3,7 +3,7 @@
 contract = 1
 id   = "ri-reproducibility"
 name = "RI Reproducibility"
-description = "Runs of the ri-reproducibility nested-sampling searches over R2D2 and WSClean: browse finished runs, edit the parameter space, start and watch searches on this server or submit them to CSD3."
+description = "Runs of the ri-reproducibility nested-sampling searches over R2D2 and WSClean: browse finished runs, compare any two, edit the parameter space, start and watch searches on this server or submit them to CSD3."
 repo = "https://github.com/tommyrharper/ri-reproducibility"
 
 [run]

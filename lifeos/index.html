@@ -15,6 +15,14 @@ pre.out { margin: 0; padding: .8rem 1rem; overflow-x: auto; font-size: .78rem; l
 .row .tag { margin-left: auto; }
 .range { display: flex; align-items: center; gap: .4rem; }
 .range input { width: 7.5rem; }
+.versus { width: 100%; border-collapse: collapse; table-layout: fixed; }
+.versus :is(th, td) { padding: .5rem .9rem; text-align: left; vertical-align: top; overflow-wrap: anywhere; font-weight: inherit; }
+.versus tr + tr > * { border-top: 1px solid var(--line); }
+.versus tr > :first-child { width: 26%; color: var(--muted); }
+.versus .differs { color: var(--warn); }
+@media (max-width: 600px) { .versus { font-size: .85rem; } .versus :is(th, td) { padding: .5rem .6rem; } .versus tr > :first-child { width: 29%; } }
+.plot { display: block; overflow: hidden; background: #fff; }
+.plot img { display: block; width: 100%; height: auto; }
 .cmd { overflow-wrap: anywhere; white-space: pre-wrap; }
 </style>
 </head>
@@ -46,11 +54,12 @@ const ago = t => {
 const when = iso => iso ? ago(Date.parse(iso) / 1000) : '';
 const num = n => Number(n).toLocaleString();
 const TONE = { running: 'live', starting: 'live', complete: 'ok', resumable: 'warn', incomplete: 'bad', stopped: 'bad' };
-const VIEWS = [['runs', 'Runs'], ['new', 'New run'], ['params', 'Parameters'], ['csd3', 'CSD3']];
+const VIEWS = [['runs', 'Runs'], ['new', 'New run'], ['params', 'Parameters'], ['csd3', 'CSD3'], ['compare', 'Compare']];
 
-let data = null, params = null, csd3 = null, detail = null, logs = {};
+let data = null, params = null, csd3 = null, detail = null, compared = null, logs = {};
 const ui = { filter: 'all', q: '', shown: 40 };
 const draft = { where: 'local', imager: 'wsclean', then: '', flags: {}, synchronous: null, plot: false, report: false, dims: {}, slurm: {} };
+const pick = { runs: [], filter: 'all', q: '', shown: 20, asking: false, waiting: false };
 const login = { password: '', code: '' };
 
 function fail(message) { $('error').textContent = message || ''; $('error').hidden = !message; }
@@ -84,6 +93,13 @@ async function load(what) {
     if (what === 'runs') data = await get('api/runs');
     if (what === 'params') params = await get('api/params');
     if (what === 'csd3') csd3 = await get('api/csd3');
+    if (what === 'comparisons') {
+      const early = pick.asking, d = await get('api/comparisons');
+      if (early || pick.asking) return;  // read before the server knew of the comparison asked for
+      if (JSON.stringify(d) === JSON.stringify(compared)) return;  // a redraw would blink the plots
+      compared = d;
+      if (pick.waiting && !d.job.running) { pick.waiting = false; if (d.job.made && route().view === 'compare') location.hash = `compare=${d.job.made}`; }
+    }
     if (what === 'run') { const name = route().arg; const d = await get(`api/run?name=${encodeURIComponent(name)}`); if (route().arg === name) detail = d; }
     render();
   } catch (e) { fail(`Could not load: ${e.message}`); }
@@ -164,7 +180,7 @@ function runsView() {
   ];
 }
 let soon;
-function renderSoon() { clearTimeout(soon); soon = setTimeout(() => { render(true); const box = document.querySelector('input[type=search]'); if (box) { box.focus(); box.setSelectionRange(box.value.length, box.value.length); } }, 120); }
+function renderSoon() { clearTimeout(soon); soon = setTimeout(render, 120); }
 
 async function rebuildReport() {
   const l = { kind: 'report', name: 'now', where: 'local', state: 'starting', at: Date.now() / 1000, args: ['report'] };
@@ -191,6 +207,7 @@ function runView(name) {
     actions(
       detail.report && h('a', { className: 'button', href: `report/${encodeURIComponent(name)}.html`, target: '_blank', textContent: 'Report' }),
       detail.report && h('a', { className: 'button', href: `report/${encodeURIComponent(name)}-images.html`, target: '_blank', textContent: 'Images' }),
+      r.evaluations > 0 && h('button', { textContent: 'Compare', onclick: () => compareWith(name) }),
       resumable && h('button', { className: 'primary', textContent: 'Resume', onclick: () => resumeRun(name) })),
     facts([['Imager', r.algorithm], ['Started', r.started && new Date(r.started).toLocaleString()], ['Evaluations', r.evaluations != null && num(r.evaluations)],
       ['Live points', s.NS_NLIVE], ['Max dead', s.NS_MAX_NDEAD], ['Seed', s.NS_SEED], ['Metric', s.NS_METRIC], ['Ranks', s.NS_MPI_PROCS],
@@ -409,6 +426,7 @@ function csd3Run(r, c) {
     live && !r.report && r.status === 'complete' && h('button', { className: 'small', disabled: !!(r.building || c.copying || !c.slurm),
       textContent: r.building === 'copying' ? 'Copying report…' : r.building ? 'Building report…' : 'Build report', onclick: () => buildCsd3Report(r) }),
     live && (r.status === 'resumable' || r.status === 'incomplete') && h('button', { className: 'small', textContent: 'Resume', onclick: () => resumeRun(r.name, 'csd3') }),
+    r.evaluations > 0 && h('button', { className: 'small', textContent: 'Compare', onclick: () => compareWith(r.name) }),
   ].filter(Boolean);
   return h('li', {}, h('div', { className: 'row' },
     h('span', { className: `dot ${TONE[r.status] || ''}` }),
@@ -441,16 +459,130 @@ async function saveRepo(e) {
   if (d) load('csd3');
 }
 
+// --- comparisons ---------------------------------------------------------------------
+
+const IMAGER = { wsclean: 'WSClean', r2d2: 'R2D2' };
+const everyRun = () => [...(csd3?.runs || []).map(r => ({ ...r, site: 'CSD3' })), ...(data?.runs || []).map(r => ({ ...r, site: 'This server' }))]
+  .sort((a, b) => b.started.localeCompare(a.started));
+const findRun = name => everyRun().find(r => r.name === name) || { name, algorithm: name.split('-')[0], settings: {}, space: [] };
+const imagerOf = r => IMAGER[r.algorithm] || r.algorithm;
+const spaceOf = r => (r.space || []).map(p => p.min == null ? p.name : `${p.name} ${fixed(p.min)} to ${fixed(p.max)}`);
+// what has to match for a difference between the two to be the imagers'
+const MATTERS = [['Metric', r => r.settings.NS_METRIC], ['Live points', r => r.settings.NS_NLIVE], ['Repeats', r => r.settings.NS_NUM_REPEATS],
+  ['Max dead', r => r.settings.NS_MAX_NDEAD], ['Parameters', r => spaceOf(r).join('\n')]];
+const differences = (a, b) => MATTERS.filter(([, of]) => of(a) !== of(b)).map(([label]) => label);
+const runFacts = r => [r.site, imagerOf(r), r.evaluations && `${num(r.evaluations)} evaluations`, r.settings.NS_NLIVE && `nlive ${r.settings.NS_NLIVE}`, when(r.started)].filter(Boolean).join(' · ');
+const PICKS = [['all', 'All', () => true], ['csd3', 'CSD3', r => r.site === 'CSD3'], ['local', 'This server', r => r.site !== 'CSD3'], ...FILTERS.slice(-2)];
+
+function compareWith(name) { pick.runs = [name]; pick.q = ''; pick.filter = 'all'; pick.shown = 20; location.hash = 'compare=new'; }
+async function drawComparison(runs) {
+  const was = compared;
+  pick.asking = true;
+  location.hash = 'compare';
+  const d = await act('api/compare', { runs }, () => { compared = { comparisons: was?.comparisons || [], job: { runs, running: true, error: '', made: '' } }; },
+    () => { compared = was; }, { offline: false });
+  pick.asking = false;
+  if (d) { compared = d; pick.waiting = true; render(); }
+}
+const drawing = job => job.running && h('div', { className: 'card' }, h('div', { className: 'row' }, h('span', { className: 'dot live' }),
+  titled('Drawing the comparison…', h('span', { className: 'sub cmd', textContent: `${job.runs.join(' and ')}. Up to two minutes for big runs.` }))));
+
+function compareView(arg) {
+  if (arg === 'new') return newComparison();
+  if (!compared) return quietLine('Reading the comparisons…');
+  return arg ? comparisonView(arg) : [
+    h('div', { className: 'head' }, h('h2', { textContent: 'Comparisons' }),
+      actions(h('button', { className: 'small primary', textContent: 'New comparison', onclick: () => { pick.runs = []; location.hash = 'compare=new'; } }))),
+    drawing(compared.job),
+    compared.job.error && h('p', { className: 'note', textContent: `Could not compare ${compared.job.runs.join(' and ')}: ${compared.job.error}` }),
+    compared.comparisons.length ? rowList(compared.comparisons.map(c => {
+      const [a, b] = c.runs.map(findRun), nlive = [...new Set([a, b].map(r => r.settings.NS_NLIVE).filter(Boolean))].join(' and ');
+      return h('li', {}, h('a', { className: 'row', href: `#compare=${encodeURIComponent(c.name)}` },
+        titled(`${imagerOf(a)} and ${imagerOf(b)}${nlive && `, nlive ${nlive}`}`,
+          h('span', { className: 'sub cmd', textContent: `${a.name} and ${b.name} · drawn ${ago(c.at)}` }))));
+    })) : h('p', { className: 'empty', textContent: 'No comparisons yet.' }),
+  ];
+}
+
+function newComparison() {
+  const back = h('a', { className: 'back', href: '#compare', textContent: 'Comparisons' });
+  const [first, second] = pick.runs.map(findRun);
+  const made = second && compared?.comparisons.find(c => pick.runs.every(n => c.runs.includes(n)));
+  const differ = second ? differences(first, second) : [];
+  const chosen = [
+    back, h('h2', { textContent: 'New comparison' }),
+    first && rowList([first, second].filter(Boolean).map(r => h('li', {}, h('div', { className: 'row' },
+      titled(r.name, subText(runFacts(r))),
+      h('button', { className: 'small', textContent: 'Remove', ariaLabel: `Remove ${r.name}`, onclick: () => { pick.runs = pick.runs.filter(n => n !== r.name); render(); } }))))),
+  ];
+  if (second) return [...chosen,
+    differ.length > 0 && h('p', { className: 'hint warn', textContent: `Not like for like. These differ: ${differ.join(', ').toLowerCase()}.` }),
+    compared?.job.running && quietLine('Another comparison is being drawn: this one can start after it.'),
+    actions(made ? h('a', { className: 'button primary', href: `#compare=${encodeURIComponent(made.name)}`, textContent: 'Open comparison' })
+      : h('button', { className: 'primary', textContent: 'Compare', disabled: !!compared?.job.running, onclick: () => drawComparison(pick.runs) }))];
+  if (!data && !csd3?.runs) return [...chosen, quietLine('Reading the runs…')];
+  const all = everyRun().filter(r => r.evaluations > 0 && !pick.runs.includes(r.name));
+  const q = pick.q.trim().toLowerCase(), test = PICKS.find(f => f[0] === pick.filter)[2];
+  const alike = r => !!first && r.algorithm !== first.algorithm && !differences(first, r).length;
+  const list = all.filter(r => test(r) && r.name.toLowerCase().includes(q)).sort((a, b) => alike(b) - alike(a));
+  return [...chosen, section(
+    hintLine(first ? 'Pick the run to compare it with. Runs of the other imager with the same settings come first.' : 'Pick the first run.'),
+    h('div', { className: 'chips' }, PICKS.map(([key, label, f]) =>
+      h('button', { className: 'chip', ariaPressed: String(pick.filter === key), onclick: () => { pick.filter = key; pick.shown = 20; render(); } },
+        label, h('b', { textContent: all.filter(f).length })))),
+    h('label', { className: 'clearable' },
+      h('input', { type: 'search', placeholder: 'Find a run', value: pick.q, oninput: e => { pick.q = e.target.value; pick.shown = 20; renderSoon(); } }),
+      h('button', { type: 'button', className: 'clear plain', ariaLabel: 'Clear', textContent: '×', onclick: () => { pick.q = ''; render(); } })),
+    (!csd3 || csd3.checking) && quietLine('Asking CSD3 for its runs…'),
+    list.length ? rowList(list.slice(0, pick.shown).map(r => h('li', {}, h('a', { className: 'row', href: '#compare=new',
+      onclick: e => { e.preventDefault(); pick.runs.push(r.name); pick.q = ''; render(); scrollTo(0, 0); } },
+      titled(r.name, subText(runFacts(r))), alike(r) && h('span', { className: 'tag ok', textContent: 'same settings' })))))
+      : h('p', { className: 'empty', textContent: 'No runs match.' }),
+    list.length > pick.shown && h('button', { textContent: `Show more (${list.length - pick.shown})`, onclick: () => { pick.shown += 80; render(); } }))];
+}
+
+function comparisonView(name) {
+  const back = h('a', { className: 'back', href: '#compare', textContent: 'Comparisons' });
+  const c = compared.comparisons.find(x => x.name === name);
+  if (!c) return [back, h('p', { className: 'empty', textContent: 'No such comparison.' })];
+  const [a, b] = c.runs.map(findRun), busy = compared.job.running;
+  const plot = (suffix, alt) => {
+    const src = `comparisons/${encodeURIComponent(name)}${suffix}.png?v=${c.at}`;
+    return h('a', { className: 'card plot', href: src, target: '_blank' }, h('img', { src, alt }));
+  };
+  const link = r => r.site === 'This server' ? h('a', { href: `#run=${encodeURIComponent(r.name)}`, textContent: r.name })
+    : r.report ? h('a', { href: `csd3-report/${encodeURIComponent(r.name)}.html`, target: '_blank', textContent: r.name }) : r.name;
+  const line = (label, of) => (of(a) || of(b)) && h('tr', {}, h('th', { scope: 'row', textContent: label }),
+    [a, b].map(r => h('td', { className: MATTERS.some(m => m[0] === label) && of(a) !== of(b) ? 'differs' : '', textContent: of(r) || 'unknown' })));
+  // the ranges both share say nothing about how they differ
+  const extra = (r, other) => spaceOf(r).filter(p => !spaceOf(other).includes(p));
+  const only = (r, other) => extra(r, other).join('\n') || extra(other, r).map(p => `no ${p.split(' ')[0]}`).join('\n') || 'same ranges';
+  return [back,
+    h('div', { className: 'head' }, h('h2', { textContent: `${imagerOf(a)} and ${imagerOf(b)}` }),
+      actions(h('button', { className: 'small', textContent: busy ? 'Drawing…' : 'Draw again', disabled: busy, onclick: () => drawComparison(c.runs) }))),
+    h('div', { className: 'card' }, h('table', { className: 'versus' }, h('tbody', {},
+      h('tr', {}, h('th', { scope: 'row', textContent: 'Run' }), h('td', {}, link(a)), h('td', {}, link(b))),
+      line('Where', r => r.site), line('Started', r => r.started && new Date(r.started).toLocaleString()), line('Evaluations', r => r.evaluations && num(r.evaluations)),
+      MATTERS.slice(0, -1).map(m => line(...m)),
+      a.space.length > 0 && b.space.length > 0 && line('Parameters', r => only(r, r === a ? b : a))))),
+    section(h('h2', { textContent: 'Overlaid' }), hintLine('Drawn both ways round, as the one on top hides the other. Open a plot for full size.'), plot('', `Likelihoods of ${a.name} and ${b.name}, overlaid`)),
+    section(h('h2', { textContent: 'Side by side' }), plot('-side-by-side', `Likelihoods of ${a.name} and ${b.name}, side by side`)),
+  ];
+}
+
 // --- the page ----------------------------------------------------------------------
 
-function render(force) {
+function render() {
   const active = document.activeElement;
+  const at = active?.type === 'search' && $('app').contains(active) ? active.selectionStart : null;
   // a redraw would take the text box being typed in away: the next one catches up
-  if (!force && active?.tagName === 'INPUT' && !['checkbox', 'search'].includes(active.type) && $('app').contains(active)) return;
+  if (active?.tagName === 'INPUT' && !['checkbox', 'search'].includes(active.type) && $('app').contains(active)) return;
   const { view, arg } = route();
   $('nav').replaceChildren(...VIEWS.map(([v, label]) => h('a', { href: `#${v}`, textContent: label, ariaCurrent: v === view || (view === 'run' && v === 'runs') ? 'page' : null })));
-  const content = view === 'run' ? runView(arg) : view === 'new' ? newView() : view === 'params' ? paramsView() : view === 'csd3' ? csd3View() : runsView();
+  const content = view === 'run' ? runView(arg) : view === 'new' ? newView() : view === 'params' ? paramsView() : view === 'csd3' ? csd3View() : view === 'compare' ? compareView(arg) : runsView();
   $('app').replaceChildren(...[content].flat().filter(Boolean));
+  const box = at != null && document.querySelector('input[type=search]');
+  if (box) { box.focus(); box.setSelectionRange(at, at); }
 }
 function arrive() {
   const { view } = route();
@@ -459,6 +591,7 @@ function arrive() {
   if (view === 'run') { detail = null; render(); load('run'); }
   if (view === 'new' || view === 'params') { load('params'); if (!csd3) load('csd3'); }
   if (view === 'csd3') load('csd3');
+  if (view === 'compare') { load('comparisons'); if (!data) load('runs'); if (!csd3?.runs) load('csd3'); }
 }
 addEventListener('hashchange', arrive);
 arrive();
@@ -470,6 +603,11 @@ setInterval(() => {
   if (view === 'run' && detail && detail.run.status !== 'complete') load('run');
   if ((view === 'csd3' || (view === 'new' && draft.where === 'csd3')) && !csd3?.connecting) load('csd3');
 }, 15000);
+setInterval(() => {
+  if (document.hidden || route().view !== 'compare') return;
+  if (compared?.job.running) load('comparisons');
+  if (csd3?.checking) load('csd3');
+}, 3000);
 </script>
 </body>
 </html>

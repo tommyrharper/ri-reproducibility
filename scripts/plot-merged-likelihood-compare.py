@@ -1,21 +1,28 @@
 #!/usr/bin/env python3
-"""Compare latest comparable R2D2 and WSClean likelihoods."""
+"""Compare two runs' likelihoods: the latest comparable R2D2 and WSClean pair, or any two named."""
 
 from __future__ import annotations
 
 import argparse
 import io
 import json
+import os
 import re
 import sys
 from collections import defaultdict
+from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT / "scripts" / "lib" / "nested_sampling"))
 
+# One panel per process instead: BLAS threads only spin on arrays this small.
+for _var in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS"):
+    os.environ.setdefault(_var, "1")
+
 from anesthetic_io import (  # noqa: E402
     NESTED_SAMPLING_DIR,
+    find_chain_root,
     load_nested_samples,
     weight_by_likelihood,
 )
@@ -36,6 +43,7 @@ PLOT_KW = {"kind": "kde", "ncompress": False}
 # One colour per imager wherever it is drawn, so the two overlay panels differ
 # only in which posterior is on top.
 COLORS = {"WSClean": "C0", "R2D2": "C1"}
+IMAGERS = {"wsclean": "WSClean", "r2d2": "R2D2"}
 # How a run was executed, not what it searched: two runs differing only in
 # seed, rank count or synchronicity are still directly comparable, so the
 # effort part of the key is these three and not the whole polychord block.
@@ -71,6 +79,13 @@ def compare_key(summary: dict, effort: bool = False) -> str:
         },
         sort_keys=True,
     )
+
+
+def parameter_space(run_dir: Path) -> list[dict]:
+    space = read_summary_head(run_dir / "summary.json").get("parameter_space") if (run_dir / "summary.json").is_file() else None
+    if space is None and (path := run_dir / "parameter-space.json").is_file():
+        space = json.loads(path.read_text())
+    return [spec for spec in space or [] if "name" in spec]
 
 
 def has_chains(path: Path) -> bool:
@@ -125,9 +140,31 @@ def latest_comparable_pair(merged_only: bool = True) -> tuple[Path, dict, Path, 
     return r2d2[0], r2d2[1], wsclean[0], wsclean[1]
 
 
-def gallery_paths(wsclean_dir: Path, r2d2_dir: Path) -> tuple[Path, Path]:
+def imager(run_dir: Path) -> str:
+    """From the summary, or the chain files' name: a merged run has no chains, a copy from another machine no summary."""
+    summary = run_dir / "summary.json"
+    name = read_summary_head(summary).get("algorithm") if summary.is_file() else None
+    name = name or find_chain_root(run_dir).name.split("_")[0]
+    return IMAGERS.get(name, name)
+
+
+def named_pair(first: Path, second: Path) -> list[tuple[str, Path]]:
+    """Each run with its label, WSClean first: the imager, or the run's name when both used the same one."""
+    for path in (first, second):
+        if not path.is_dir():
+            raise SystemExit(f"No run at {path}")
+    if first.name == second.name:
+        raise SystemExit("Name two different runs")
+    pair = sorted(((imager(path), path) for path in (first, second)),
+                  key=lambda item: (list(COLORS).index(item[0]) if item[0] in COLORS else len(COLORS), item[1].name))
+    if pair[0][0] == pair[1][0]:
+        pair = [(path.name, path) for _, path in pair]
+    return pair
+
+
+def gallery_paths(first: Path, second: Path) -> tuple[Path, Path]:
     """This pair's own names, so plotting a later pair does not overwrite it."""
-    stem = re.sub(r"[^A-Za-z0-9._-]", "_", f"{wsclean_dir.name}-vs-{r2d2_dir.name}")
+    stem = re.sub(r"[^A-Za-z0-9._-]", "_", f"{first.name}-vs-{second.name}")
     return GALLERY_DIR / f"{stem}.png", GALLERY_DIR / f"{stem}-side-by-side.png"
 
 
@@ -142,112 +179,111 @@ def pyplot():
     return plt
 
 
-def legend_order(labels):
+def legend_order(labels, colors=COLORS):
     """Labels in a fixed order, so the two overlay panels' legends match.
 
     Unrecognised labels go last, in their original order."""
-    known = [name for name in COLORS if name in labels]
-    return known + [name for name in labels if name not in COLORS]
+    known = [name for name in colors if name in labels]
+    return known + [name for name in labels if name not in colors]
 
 
-def overlay(under, over, params):
+def overlay(under, over, params, colors):
     """Both posteriors in one corner plot, `over` drawn on top of `under`.
 
     The top one hides the other where they overlap, hence a panel per order."""
-    axes = under.plot_2d(params, label=under.label, color=COLORS[under.label], **PLOT_KW)
-    over.plot_2d(axes, label=over.label, color=COLORS[over.label], **PLOT_KW)
-    fig = axes.iloc[0, 0].figure
+    axes = under.plot_2d(params, label=under.label, color=colors[under.label], **PLOT_KW)
+    over.plot_2d(axes, label=over.label, color=colors[over.label], **PLOT_KW)
     handles, labels = axes.iloc[-1, 0].get_legend_handles_labels()
+    fig = axes.iloc[0, 0].figure
     if handles:
         by_label = dict(zip(labels, handles))
-        ordered = legend_order(by_label)
-        fig.legend([by_label[name] for name in ordered], ordered, loc="upper right")
-    fig.suptitle(f"{over.label} over {under.label}", y=1.02)
-    fig.tight_layout()
-    return fig
+        ordered = legend_order(by_label, colors)
+        # In the empty upper triangle, clear of the title.
+        fig.legend([by_label[name] for name in ordered], ordered, loc="upper right", bbox_to_anchor=(0.99, 0.96))
+    return panel(fig, len(params), f"{over.label} over {under.label}")
 
 
 def corner(samples, params, color, title):
     axes = samples.plot_2d(params, label=title, color=color, **PLOT_KW)
-    fig = axes.iloc[0, 0].figure
-    fig.suptitle(title, y=1.02)
-    fig.tight_layout()
-    return fig
+    return panel(axes.iloc[0, 0].figure, len(params), title)
 
 
-def fig_to_array(fig):
+def panel(fig, n_params: int, title: str):
+    """The figure as an image, an inch a parameter so the axis labels do not collide."""
     plt = pyplot()
+    fig.set_size_inches(*[max(6, n_params)] * 2)
+    fig.suptitle(title)
+    fig.tight_layout()
     buf = io.BytesIO()
-    fig.savefig(buf, format="png", dpi=150, bbox_inches="tight")
+    fig.savefig(buf, format="png", dpi=150)
     plt.close(fig)
     buf.seek(0)
     return plt.imread(buf)
 
 
+def side_by_side(images, targets: list[Path]) -> None:
+    pyplot()
+    from matplotlib.image import imsave
+    import numpy as np
+
+    joined = np.hstack(images)
+    for path in targets:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        imsave(path, joined)
+        print(f"wrote {path}")
+
+
 def parse_args(argv=None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "runs", nargs="*", type=Path, metavar="RUN",
+        help="two run directories to compare, whatever their settings. They may "
+             "share an imager; only parameters both searched are drawn.",
+    )
     parser.add_argument(
         "--last", action="store_true",
         help="the last two directly comparable runs, merged or not, instead of "
              "the merged ones only. Their sampler effort must match too, and "
              "the figures latex/notes.tex includes by name are left alone.",
     )
-    return parser.parse_args(argv)
-
-
-def save(fig, path: Path) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fig.savefig(path, dpi=150, bbox_inches="tight")
-    print(f"wrote {path}")
+    args = parser.parse_args(argv)
+    if len(args.runs) not in (0, 2) or (args.runs and args.last):
+        parser.error("name two runs, or none")
+    return args
 
 
 def main(argv=None) -> None:
-    plt = pyplot()
     args = parse_args(argv)
-    r2d2_dir, r2d2_summary, wsclean_dir, wsclean_summary = latest_comparable_pair(
-        merged_only=not args.last
-    )
-    gallery_overlay, gallery_side = gallery_paths(wsclean_dir, r2d2_dir)
-    # --last plots runs the paper does not cite, so it writes only its own
-    # copies and leaves the fixed names notes.tex includes as they were.
-    overlay_targets = [gallery_overlay] + ([] if args.last else [OUT_OVERLAY])
-    side_targets = [gallery_side] + ([] if args.last else [OUT_SIDE])
-    params = [spec["name"] for spec in (r2d2_summary.get("parameter_space") or []) if "name" in spec] or list(FALLBACK_PARAMS)
-    print(f"R2D2:    {r2d2_dir.name}")
-    print(f"WSClean: {wsclean_dir.name}")
-    print(f"metric:  {r2d2_summary.get('metric')}  vla: {r2d2_summary.get('vla_config')}")
+    if args.runs:
+        pair = named_pair(*args.runs)
+    else:
+        r2d2_dir, summary, wsclean_dir, _ = latest_comparable_pair(merged_only=not args.last)
+        pair = [("WSClean", wsclean_dir), ("R2D2", r2d2_dir)]
+        print(f"metric: {summary.get('metric')}  vla: {summary.get('vla_config')}")
+    colors = {label: color for (label, _), color in zip(pair, COLORS.values())}
+    # Only the merged pair is the one latex/notes.tex includes, by the fixed names.
+    fixed = not args.runs and not args.last
+    gallery_overlay, gallery_side = gallery_paths(pair[0][1], pair[1][1])
+    overlay_targets = [gallery_overlay] + ([OUT_OVERLAY] if fixed else [])
+    side_targets = [gallery_side] + ([OUT_SIDE] if fixed else [])
 
-    r2d2 = weight_by_likelihood(load_nested_samples(r2d2_dir))
-    wsclean = weight_by_likelihood(load_nested_samples(wsclean_dir))
-    r2d2.label = "R2D2"
-    wsclean.label = "WSClean"
-    params = [name for name in params if name in r2d2.columns and name in wsclean.columns]
+    samples = []
+    for label, path in pair:
+        print(f"{label}: {path.name}")
+        samples.append(weight_by_likelihood(load_nested_samples(path)))
+        samples[-1].label = label
+    first, second = samples
+    searched = [spec["name"] for spec in parameter_space(pair[0][1])] or FALLBACK_PARAMS
+    params = [name for name in searched if name in first.columns and name in second.columns]
     if len(params) < 2:
         raise SystemExit("Need at least two shared searched parameters to plot")
 
-    # Both draw orders, because the one on top hides the other where they
-    # overlap: WSClean over R2D2 on the left, R2D2 over WSClean on the right.
-    img_over_r2d2 = fig_to_array(overlay(r2d2, wsclean, params))
-    img_over_wsclean = fig_to_array(overlay(wsclean, r2d2, params))
-    both, axs = plt.subplots(1, 2, figsize=(14, 7))
-    for ax, img in zip(axs, (img_over_r2d2, img_over_wsclean)):
-        ax.imshow(img)
-        ax.axis("off")
-    both.tight_layout(w_pad=0.4)
-    for target in overlay_targets:
-        save(both, target)
-    plt.close(both)
-
-    img_w = fig_to_array(corner(wsclean, params, COLORS["WSClean"], "WSClean"))
-    img_r = fig_to_array(corner(r2d2, params, COLORS["R2D2"], "R2D2"))
-    pair, axs = plt.subplots(1, 2, figsize=(14, 7))
-    for ax, img in zip(axs, (img_w, img_r)):
-        ax.imshow(img)
-        ax.axis("off")
-    pair.tight_layout(w_pad=0.4)
-    for target in side_targets:
-        save(pair, target)
-    plt.close(pair)
+    with ProcessPoolExecutor(4) as pool:
+        # Both draw orders, because the one on top hides the other where they overlap.
+        overlays = [pool.submit(overlay, second, first, params, colors), pool.submit(overlay, first, second, params, colors)]
+        corners = [pool.submit(corner, run, params, colors[run.label], run.label) for run in samples]
+        side_by_side([job.result() for job in overlays], overlay_targets)
+        side_by_side([job.result() for job in corners], side_targets)
 
 
 def _self_check_head_and_pairing():
@@ -295,6 +331,12 @@ def _self_check_head_and_pairing():
             "wsclean-vlaa-20260101T000000Z-vs-r2d2-vlaa-20260102T000000Z.png"
         ), overlay
         assert side.name.endswith("-side-by-side.png"), side
+
+        for path in root.iterdir():
+            (path / "chains" / f"{path.name.split('-')[0]}_vlaa_dead-birth.txt").touch()
+        assert named_pair(r2d2_dir, wsclean_dir) == [("WSClean", wsclean_dir), ("R2D2", r2d2_dir)]
+        later = root / "r2d2-vlaa-20260103T000000Z"
+        assert named_pair(later, r2d2_dir) == [(r2d2_dir.name, r2d2_dir), (later.name, later)]
 
 
 if __name__ == "__main__":

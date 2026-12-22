@@ -24,6 +24,8 @@ because it needs the host:
 - CSD3's reports are copied with rsync into the module's state whenever the CSD3
   tab reads the runs, and served from there under `csd3-report/`, so they open
   with CSD3 down. Build report submits a short job for a finished run without one.
+- Compare runs `./ri plot likelihood` on any two runs, here or on CSD3. A CSD3
+  run's samples (not its summary) are copied into the module's state first.
 
 Deploy: merge to `main`, pull `~/ri-reproducibility`, then
 `docker compose -f lifeos/docker-compose.yaml up -d --build` once and

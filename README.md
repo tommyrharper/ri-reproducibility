@@ -84,6 +84,7 @@ commit costs on this machine can be compared with what the last one did:
 ./ri plot gui           # interactive corner plots (needs a display)
 ./ri plot likelihood    # R2D2 vs WSClean, overlaid both ways and side by side
 ./ri plot likelihood --last   # ...for the last two directly comparable runs
+./ri plot likelihood RUN RUN  # ...for any two run directories
 ```
 
 `./ri plot likelihood` (`scripts/plot-merged-likelihood-compare.py`) writes

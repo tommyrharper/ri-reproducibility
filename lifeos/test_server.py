@@ -1,6 +1,7 @@
 """python3 lifeos/test_server.py: the defaults.toml editor and the search flags, which need no Docker."""
 
 import socket
+import subprocess
 import tempfile
 import threading
 import tomllib
@@ -97,6 +98,46 @@ class Server(unittest.TestCase):
                 submit.assert_not_called()
                 server.csd3_report({"name": "b"})
                 submit.assert_called_once_with("b")
+
+    def test_compare(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        (root / "a").mkdir()
+        made = root / "gallery"
+        made.mkdir()
+        server.write(root / "runs.json", {"runs": [{"name": "far"}]})
+
+        def plot(*args, timeout):
+            self.assertEqual(args, ("plot", "likelihood", str(root / "a"), str(root / "chains" / "far")))
+            for suffix in ("", "-side-by-side"):
+                (made / f"far-vs-a{suffix}.png").touch()
+            return subprocess.CompletedProcess(args, 0, f"wrote {made}/far-vs-a.png\nwrote {made}/far-vs-a-side-by-side.png\n", "")
+
+        with (mock.patch.multiple(server, RESULTS=root, CSD3_RUNS=root / "runs.json", CSD3_CHAINS=root / "chains", COMPARISONS=made),
+              mock.patch.object(server, "master", return_value=None) as master, mock.patch.object(server, "ri", side_effect=plot) as ri,
+              mock.patch.object(server, "copy_chains") as copy):  # fmt: skip
+            for bad in (None, ["a"], ["a", "a"], ["a", "../a"], ["a", "gone"], ["a", 1]):
+                with self.subTest(bad=bad), self.assertRaises(server.Refused):
+                    server.compare({"runs": bad})
+            with self.assertRaisesRegex(server.Refused, "not connected"):
+                server.compare({"runs": ["a", "far"]})
+            master.return_value = "sock"
+            with server.compare_lock, self.assertRaisesRegex(server.Refused, "still being drawn"):
+                server.compare({"runs": ["a", "far"]})
+            ri.assert_not_called()
+            server.compare({"runs": ["a", "far"]})
+            with server.compare_lock:  # drawn
+                pass
+            copy.assert_called_once_with("far", "sock")
+            now = server.comparisons()
+            self.assertEqual((now["job"]["made"], now["job"]["error"], now["job"]["running"]), ("far-vs-a", "", False))
+            self.assertEqual([(c["name"], c["runs"]) for c in now["comparisons"]], [("far-vs-a", ["far", "a"])])
+            ri.side_effect = lambda *a, timeout: subprocess.CompletedProcess(a, 1, "", "Traceback\nno chains")
+            server.compare({"runs": ["a", "far"]})
+            with server.compare_lock:
+                pass
+            self.assertEqual(server.comparisons()["job"]["error"], "no chains")
 
 
 if __name__ == "__main__":
