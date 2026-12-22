@@ -185,6 +185,7 @@ def start(kind: str, name: str, args: list[str]) -> dict:
            "--privileged",  # Apptainer mounts its images; Docker here is rootless, so this is still only the owner
            "--log-opt", "max-size=20m", "--log-opt", "max-file=1",  # a progress bar redraws for days
            "-w", str(REPO), "-e", f"HOME={HOME}", "-e", f"DOCKER_HOST=unix://{SOCKET}",
+           "-e", "OMPI_ALLOW_RUN_AS_ROOT=1", "-e", "OMPI_ALLOW_RUN_AS_ROOT_CONFIRM=1",  # root here is the owner
            "-e", f"RI_SITE={os.environ.get('RI_SITE', '')}",  # a container's hostname matches no site
            # the rank budget the owner's own shells keep, so searches started here and there share it
            "-e", "NS_RANK_BUDGET_DIR=/tmp/ri-ns-rank-budget-1000",
