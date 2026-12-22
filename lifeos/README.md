@@ -19,6 +19,9 @@ because it needs the host:
   TOTP code, which lasts until the container restarts. Remote commands run in
   the checkout on RDS (settable on the page), with timeouts, since RDS and Slurm
   can hang a call for good.
+- CSD3's reports are copied with rsync into the module's state whenever the CSD3
+  tab reads the runs, and served from there under `csd3-report/`, so they open
+  with CSD3 down. Build report submits a short job for a finished run without one.
 
 Deploy: merge to `main`, pull `~/ri-reproducibility`, then
 `docker compose -f lifeos/docker-compose.yaml up -d --build` once and
