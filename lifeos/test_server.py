@@ -1,5 +1,7 @@
 """python3 lifeos/test_server.py: the defaults.toml editor and the search flags, which need no Docker."""
 
+import socket
+import threading
 import tomllib
 import unittest
 from pathlib import Path
@@ -33,6 +35,17 @@ class Server(unittest.TestCase):
                     {"imager": "r2d2", "flags": {"nlive": "5; rm -rf ~"}}, {"imager": "r2d2", "enable": ["../x"]}):  # fmt: skip
             with self.subTest(bad=bad), self.assertRaises(server.Refused):
                 server.search_args(bad)
+
+    def test_body_size_is_limited(self):
+        httpd = server.ThreadingHTTPServer(("127.0.0.1", 0), server.Handler)
+        self.addCleanup(httpd.server_close)
+        self.addCleanup(httpd.shutdown)
+        threading.Thread(target=httpd.serve_forever, daemon=True).start()
+        path = next(iter(server.POSTS))
+        for length in (-1, server.MAX_BODY + 1):
+            with self.subTest(length=length), socket.create_connection(httpd.server_address, timeout=3) as s:
+                s.sendall(f"POST {path} HTTP/1.1\r\nHost: x\r\nContent-Length: {length}\r\n\r\n".encode())
+                self.assertIn(b" 413 ", s.recv(100))
 
 
 if __name__ == "__main__":
