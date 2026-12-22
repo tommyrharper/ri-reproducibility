@@ -39,6 +39,8 @@ RUN_ID_TS_RE = re.compile(r"(\d{8}T\d{6}Z)$")
 # Pages ship every row but reveal one page at a time (see PAGINATE_SCRIPT).
 EVALS_PER_PAGE = 100
 IMAGES_PER_PAGE = 20
+# A page with every row of a 3M-evaluation run is over 1 GB, which no browser opens.
+MAX_EVAL_ROWS = 50_000
 # Widest strip that still leaves each bar a visible few pixels in a card.
 MAX_STRIP_BARS = 120
 
@@ -1535,8 +1537,13 @@ def render_run_evaluations_page(summary_path):
         f' &middot; <a href="{html.escape(run_images_page_name(run_name))}">Evaluation images</a>'
         ' &middot; <a href="index.html">All runs</a></p>'
     )
+    capped = (
+        f'<p class="purpose">Showing the {MAX_EVAL_ROWS:,} highest objectives of {len(evaluations):,} evaluations.</p>'
+        if len(evaluations) > MAX_EVAL_ROWS
+        else ""
+    )
     body = (
-        render_eval_table(evaluations, param_names, metric_keys)
+        capped + render_eval_table(evaluations[:MAX_EVAL_ROWS], param_names, metric_keys)
         if evaluations
         else '<p class="empty">No evaluations for this run.</p>'
     )
@@ -2681,7 +2688,7 @@ def write_run_page(item, body, images_body, evaluations_body):
     write_html_doc(
         os.path.join(os.path.dirname(item[1]), run_evaluations_page_name(run_name)),
         title=f"nested-sampling evaluations: {run_name}",
-        subtitle="Every evaluation's parameters and metrics, best objective first.",
+        subtitle="Each evaluation's parameters and metrics, best objective first.",
         body=evaluations_body,
         live=live,
     )
@@ -3700,7 +3707,7 @@ def _self_check_unpruned_gallery():
 
 
 def _self_check_pagination():
-    global render_fits_image, synthesize_truth_array, image_dir
+    global render_fits_image, synthesize_truth_array, image_dir, MAX_EVAL_ROWS
 
     import shutil
     import tempfile
@@ -3738,6 +3745,14 @@ def _self_check_pagination():
         assert blobs == 1, blobs  # count is one page plus five rows
         # Every row is still on the page: page one, the blob, and the header.
         assert table_page.count("<tr>") == count + 1, table_page.count("<tr>")
+        assert "highest objectives" not in table_page, table_page
+
+        full, MAX_EVAL_ROWS = MAX_EVAL_ROWS, 3
+        try:
+            capped = render_run_evaluations_page(summary_path)
+        finally:
+            MAX_EVAL_ROWS = full
+        assert capped.count("<tr>") == 4 and f"Showing the 3 highest objectives of {count}" in capped, capped
 
         out_path = os.path.join(tmp_dir, "page.html")
         write_html_doc(out_path, "t", "s", table_page)
