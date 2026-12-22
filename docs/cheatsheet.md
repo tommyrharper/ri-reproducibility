@@ -45,6 +45,7 @@ the complete interface.
 ./ri plot fits                    # render FITS images to PNG in results/
 ./ri plot likelihood              # R2D2 vs WSClean failure-score figures
 ./ri plot likelihood --last       # ...for the last two directly comparable runs
+./ri plot likelihood RUN RUN      # ...for any two run directories
 ```
 
 Every pair is kept in `reports/likelihood-comparisons/`; `./ri report` collects

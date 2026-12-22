@@ -491,6 +491,12 @@ check(
 )
 
 check(
+    "plot likelihood passes on the two runs it is given",
+    [["uv", "run", "scripts/plot-merged-likelihood-compare.py", "results/a", "results/b"]],
+    plan("plot", "likelihood", "results/a", "results/b")[1],
+)
+
+check(
     "plot gui --live asks for the run in progress",
     [["uv", "run", "scripts/anesthetic-gui.py", "--live"]],
     plan("plot", "gui", "--live")[1],
