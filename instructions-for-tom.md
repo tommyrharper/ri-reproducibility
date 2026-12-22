@@ -144,8 +144,7 @@ Then for wsclean:
 
  And then:
  ```
-./ri search wsclean --account WBARKER-SL3-CPU --nodes 4 --nlive 500 \
- --num-repeats 25 --max-ndead -1 --seed 1001 --time 02:00:00
+./ri search wsclean --account WBARKER-SL3-CPU --nodes 4 --nlive 500 --num-repeats 25 --max-ndead -1 --seed 1001 --time 02:00:00
  ```
 
 Then generate the plots:
