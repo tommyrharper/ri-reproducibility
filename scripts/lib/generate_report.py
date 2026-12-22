@@ -119,7 +119,7 @@ def figure_to_png_bytes(fig, **savefig_kw):
 
 
 # Bump to retire PNGs on disk when drawing changes; keys describe inputs only.
-IMAGE_RENDER_VERSION = "2"
+IMAGE_RENDER_VERSION = "3"
 
 
 def png_name(key):
