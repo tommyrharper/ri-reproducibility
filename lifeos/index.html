@@ -32,6 +32,9 @@ function h(tag, props, ...kids) {
   el.append(...kids.flat().filter(k => k != null && k !== false));
   return el;
 }
+const section = (...kids) => h('section', { className: 'stack' }, ...kids);
+const actions = (...kids) => h('div', { className: 'actions' }, ...kids);
+const rowList = (...kids) => h('ul', { className: 'rows card' }, ...kids);
 const ago = t => {
   const s = Math.max(0, Date.now() / 1000 - t);
   return s < 60 ? 'just now' : s < 3600 ? `${Math.floor(s / 60)}m ago` : s < 86400 ? `${Math.floor(s / 3600)}h ago` : `${Math.floor(s / 86400)}d ago`;
@@ -94,7 +97,7 @@ function launchRow(l) {
       h('span', { className: 'text stack' },
         h('span', {}, h('span', { className: 'title', textContent: `${l.kind} ${l.name}` }),
           h('span', { className: 'sub cmd', textContent: `${where} · ${ago(l.at)}${l.status ? ` · ${l.status}` : ''} · ./ri ${(l.args || []).join(' ')}` })),
-        l.container && h('div', { className: 'actions' },
+        l.container && actions(
           h('button', { className: 'small', textContent: shown != null ? 'Hide log' : 'Log', onclick: () => toggleLog(l) }),
           l.state === 'running' && h('button', { className: 'small danger', textContent: 'Stop', onclick: () => stopLaunch(l) })))),
     shown != null && h('pre', { className: 'out', textContent: shown || 'Nothing yet.' }));
@@ -135,13 +138,13 @@ function runsView() {
   const list = data.runs.filter(r => test(r) && (!q || r.name.toLowerCase().includes(q)));
   const launches = data.launches || [];
   return [
-    launches.length > 0 && h('section', { className: 'stack' },
+    launches.length > 0 && section(
       h('h2', { textContent: 'Started from here' }),
-      h('ul', { className: 'rows card' }, launches.slice(0, 8).map(launchRow))),
-    h('section', { className: 'stack' },
+      rowList(launches.slice(0, 8).map(launchRow))),
+    section(
       h('div', { className: 'head' },
         h('h2', { textContent: 'Runs on this server' }),
-        h('div', { className: 'actions' },
+        actions(
           h('a', { className: 'button small', href: 'report/', target: '_blank', textContent: 'Report' }),
           h('button', { className: 'small', textContent: 'Rebuild report', onclick: rebuildReport }))),
       data.error && h('p', { className: 'note', textContent: data.error }),
@@ -151,7 +154,7 @@ function runsView() {
       h('label', { className: 'clearable' },
         h('input', { type: 'search', placeholder: 'Find a run', value: ui.q, oninput: e => { ui.q = e.target.value; ui.shown = 40; renderSoon(); } }),
         h('button', { type: 'button', className: 'clear plain', ariaLabel: 'Clear', textContent: '×', onclick: () => { ui.q = ''; render(); } })),
-      list.length ? h('ul', { className: 'rows card' }, list.slice(0, ui.shown).map(r => runRow(r, `#run=${encodeURIComponent(r.name)}`)))
+      list.length ? rowList(list.slice(0, ui.shown).map(r => runRow(r, `#run=${encodeURIComponent(r.name)}`)))
         : h('p', { className: 'empty', textContent: 'No runs match.' }),
       list.length > ui.shown && h('button', { textContent: `Show more (${list.length - ui.shown})`, onclick: () => { ui.shown += 80; render(); } })),
   ];
@@ -181,20 +184,20 @@ function runView(name) {
   return [
     back,
     h('div', { className: 'head' }, h('h3', { textContent: name }), h('span', { className: `tag ${TONE[r.status] || ''}`, textContent: r.status || '' })),
-    h('div', { className: 'actions' },
+    actions(
       detail.report && h('a', { className: 'button', href: `report/${encodeURIComponent(name)}.html`, target: '_blank', textContent: 'Report' }),
       detail.report && h('a', { className: 'button', href: `report/${encodeURIComponent(name)}-images.html`, target: '_blank', textContent: 'Images' }),
       resumable && h('button', { className: 'primary', textContent: 'Resume', onclick: () => resumeRun(name) })),
     facts([['Imager', r.algorithm], ['Started', r.started && new Date(r.started).toLocaleString()], ['Evaluations', r.evaluations != null && num(r.evaluations)],
       ['Live points', s.NS_NLIVE], ['Max dead', s.NS_MAX_NDEAD], ['Seed', s.NS_SEED], ['Metric', s.NS_METRIC], ['Ranks', s.NS_MPI_PROCS],
       ['Wall time', sum.total_wall_seconds && `${(sum.total_wall_seconds / 60).toFixed(1)} min`]]),
-    (r.space || []).length > 0 && h('section', { className: 'stack' }, h('h2', { textContent: 'Parameter space' }),
+    (r.space || []).length > 0 && section(h('h2', { textContent: 'Parameter space' }),
       facts(r.space.map(p => [p.name, p.min == null ? 'fixed' : `${fixed(p.min)} to ${fixed(p.max)}`]))),
-    worst && h('section', { className: 'stack' }, h('h2', { textContent: 'Worst evaluation' }),
+    worst && section(h('h2', { textContent: 'Worst evaluation' }),
       facts([['Objective', fixed(worst.objective)], ['Error', worst.error], ['Evaluation', worst.eval_id],
         ...Object.entries(worst.params || {}).filter(([, v]) => typeof v === 'number').map(([k, v]) => [k, fixed(v)])])),
-    detail.health && h('section', { className: 'stack' }, h('h2', { textContent: 'Health' }), h('pre', { className: 'out card', textContent: detail.health.trimEnd() })),
-    detail.log && h('section', { className: 'stack' }, h('h2', { textContent: 'run.log' }), h('pre', { className: 'out card', textContent: detail.log.split('\n').map(l => l.split('\r').pop()).join('\n').trimEnd() })),
+    detail.health && section(h('h2', { textContent: 'Health' }), h('pre', { className: 'out card', textContent: detail.health.trimEnd() })),
+    detail.log && section(h('h2', { textContent: 'run.log' }), h('pre', { className: 'out card', textContent: detail.log.split('\n').map(l => l.split('\r').pop()).join('\n').trimEnd() })),
   ];
 }
 async function resumeRun(name, where = 'local') {
@@ -267,14 +270,14 @@ function newView() {
       h('div', { className: 'head' }, h('span', { textContent: 'Imager' }), seg(draft.imager, [['wsclean', 'WSClean'], ['r2d2', 'R2D2'], ['both', 'Both']], v => { draft.imager = v; })),
       draft.imager !== 'both' && h('div', { className: 'head' }, h('span', { textContent: 'Then' }), seg(draft.then, [['', 'Nothing'], ['wsclean', 'WSClean'], ['r2d2', 'R2D2']], v => { draft.then = v; }))),
     h('div', { className: 'card' }, h('div', { className: 'fields' }, FIELDS.filter(shown).map(field))),
-    h('ul', { className: 'rows card' },
+    rowList(
       h('li', {}, toggle('Synchronous rounds', draft.synchronous === true, v => { draft.synchronous = v ? true : null; })),
       draft.where === 'local' && draft.imager !== 'both' && h('li', {}, toggle('Plot R2D2 against WSClean after', draft.plot, v => { draft.plot = v; })),
       draft.where === 'local' && draft.imager !== 'both' && h('li', {}, toggle('Rebuild the report after', draft.report, v => { draft.report = v; }))),
     draft.imager === 'both' && h('p', { className: 'hint', textContent: 'Two searches at once, sharing this host\'s cores and memory, so neither one\'s timings stand alone.' }),
     h('h2', { textContent: 'Dimensions searched' }),
     h('p', { className: 'hint', textContent: 'For this run only. Ranges and the defaults are on Parameters.' }),
-    h('ul', { className: 'rows card' }, params.space.map(p => h('li', {},
+    rowList(params.space.map(p => h('li', {},
       toggle(p.name, draft.dims[p.name] ?? (p.enabled !== false), v => { draft.dims[p.name] = v; })))),
     draft.where === 'csd3' && [
       h('h2', { textContent: 'Slurm' }),
@@ -286,7 +289,7 @@ function newView() {
       blocked && h('p', { className: 'note', textContent: !csd3 || csd3.checking ? 'Checking CSD3…' : !csd3.connected ? 'Not connected to CSD3: connect on the CSD3 tab first.' : 'RDS is not answering, and the checkout lives there: searches go once it is back.' }),
     ],
     h('code', { className: 'block cmd', id: 'cmd', textContent: preview(b) }),
-    h('div', { className: 'actions' }, h('button', { className: 'primary', type: 'submit', disabled: blocked, textContent: draft.where === 'csd3' ? 'Submit to CSD3' : 'Start search' })));
+    actions(h('button', { className: 'primary', type: 'submit', disabled: blocked, textContent: draft.where === 'csd3' ? 'Submit to CSD3' : 'Start search' })));
 }
 async function startRun(e) {
   e.preventDefault();
@@ -330,13 +333,13 @@ function paramsView() {
   };
   return [
     h('p', { className: 'hint', textContent: 'The defaults every new search starts from: this edits defaults.toml in ~/ri-reproducibility. Every run keeps its own copy.' }),
-    h('section', { className: 'stack' }, h('h2', { textContent: 'Parameter space' }),
-      h('ul', { className: 'rows card' }, params.space.map(p => h('li', {}, h('div', { className: 'row' },
+    section(h('h2', { textContent: 'Parameter space' }),
+      rowList(params.space.map(p => h('li', {}, h('div', { className: 'row' },
         h('span', { className: 'text' }, h('span', { className: 'title', textContent: p.name }), range(p)),
         h('span', { className: 'switch' }, h('input', { type: 'checkbox', role: 'switch', 'aria-label': `Search ${p.name}`, checked: p.enabled !== false,
           onchange: e => save(p.name, { enabled: e.target.checked }, p) }))))))),
-    h('section', { className: 'stack' }, h('h2', { textContent: 'Receiver bands' }),
-      h('ul', { className: 'rows card' }, params.bands.map(band => h('li', {}, h('div', { className: 'row' },
+    section(h('h2', { textContent: 'Receiver bands' }),
+      rowList(params.bands.map(band => h('li', {}, h('div', { className: 'row' },
         h('span', { className: 'text' }, h('span', { className: 'title', textContent: band.name }),
           h('span', { className: 'sub', textContent: `${hz(band.min)} to ${hz(band.max)}` })),
         h('span', { className: 'switch' }, h('input', { type: 'checkbox', role: 'switch', 'aria-label': `Band ${band.name}`, checked: band.enabled !== false,
@@ -361,26 +364,26 @@ function csd3View() {
     h('div', { className: 'fields' },
       h('label', {}, 'Password', h('input', { type: 'password', autocomplete: 'current-password', value: login.password, oninput: e => { login.password = e.target.value; } })),
       h('label', {}, 'Verification code', h('input', { inputMode: 'numeric', autocomplete: 'one-time-code', value: login.code, oninput: e => { login.code = e.target.value; } }))),
-    h('div', { className: 'actions' }, h('button', { className: 'primary', type: 'submit', textContent: c.connecting ? 'Connecting…' : 'Connect', disabled: !!c.connecting })));
+    actions(h('button', { className: 'primary', type: 'submit', textContent: c.connecting ? 'Connecting…' : 'Connect', disabled: !!c.connecting })));
   const sub = c.submitting || c.submitted;
   return [
     h('div', { className: 'head' }, h('h2', { textContent: 'Connection' }),
-      h('div', { className: 'actions' }, h('button', { className: 'small', textContent: 'Check again', onclick: () => { csd3 = { ...csd3, checking: true }; render(); get('api/csd3?fresh').then(d => { csd3 = d; render(); }).catch(e => fail(e.message)); } }))),
+      actions(h('button', { className: 'small', textContent: 'Check again', onclick: () => { csd3 = { ...csd3, checking: true }; render(); get('api/csd3?fresh').then(d => { csd3 = d; render(); }).catch(e => fail(e.message)); } }))),
     status,
     c.error && h('p', { className: 'note', textContent: c.error }),
     c.connected && c.rds === false && h('p', { className: 'hint', textContent: 'RDS holds the checkout and its results, so runs and new searches wait for it. Slurm jobs and Cancel still work while Slurm answers.' }),
     connect,
-    sub && h('section', { className: 'stack' }, h('h2', { textContent: c.submitting ? 'Submitting…' : 'Submitted' }),
+    sub && section(h('h2', { textContent: c.submitting ? 'Submitting…' : 'Submitted' }),
       h('div', { className: 'card' }, h('pre', { className: 'out', textContent: sub.text }))),
-    c.connected && h('section', { className: 'stack' }, h('h2', { textContent: 'Slurm jobs' }),
-      c.jobs.length ? h('ul', { className: 'rows card' }, c.jobs.map(j => h('li', {}, h('div', { className: 'row' },
+    c.connected && section(h('h2', { textContent: 'Slurm jobs' }),
+      c.jobs.length ? rowList(c.jobs.map(j => h('li', {}, h('div', { className: 'row' },
         h('span', { className: `dot ${j.state === 'RUNNING' ? 'live' : j.state === 'PENDING' ? 'warn' : ''}` }),
         h('span', { className: 'text' }, h('span', { className: 'title', textContent: j.name }),
           h('span', { className: 'sub', textContent: `job ${j.id} · ${j.state.toLowerCase()} · ${j.elapsed} of ${j.limit} · ${j.nodes} node${j.nodes === '1' ? '' : 's'} · ${j.reason}` })),
         j.state !== 'CANCELLING' && h('button', { className: 'small danger', textContent: 'Cancel', onclick: () => cancelJob(j) })))))
         : h('p', { className: 'empty', textContent: c.slurm ? 'No jobs queued or running.' : 'Slurm is not answering.' })),
-    c.runs && h('section', { className: 'stack' }, h('h2', { textContent: 'Runs on CSD3' }),
-      c.runs.length ? h('ul', { className: 'rows card' }, c.runs.slice(0, 60).map(r => h('li', {}, h('div', { className: 'row' },
+    c.runs && section(h('h2', { textContent: 'Runs on CSD3' }),
+      c.runs.length ? rowList(c.runs.slice(0, 60).map(r => h('li', {}, h('div', { className: 'row' },
         h('span', { className: `dot ${TONE[r.status] || ''}` }),
         h('span', { className: 'text' }, h('span', { className: 'title', textContent: r.name }),
           h('span', { className: 'sub', textContent: [r.algorithm, `${num(r.evaluations)} evaluations`, r.settings.NS_NLIVE && `nlive ${r.settings.NS_NLIVE}`, r.settings.NS_NODES && `${r.settings.NS_NODES} nodes`, when(r.started)].filter(Boolean).join(' · ') })),
@@ -390,7 +393,7 @@ function csd3View() {
     h('details', { className: 'more' }, h('summary', { textContent: 'Checkout on CSD3' }),
       h('form', { className: 'pad', onsubmit: saveRepo },
         h('label', { className: 'fields' }, h('input', { name: 'repo', value: c.settings?.repo || '', spellcheck: false, autocomplete: 'off' })),
-        h('div', { className: 'actions' }, h('button', { type: 'submit', className: 'small', textContent: 'Save' })))),
+        actions(h('button', { type: 'submit', className: 'small', textContent: 'Save' })))),
   ];
 }
 async function connectCsd3(e) {
