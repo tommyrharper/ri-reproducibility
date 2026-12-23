@@ -34,10 +34,9 @@ site_submit() {
 
 site_enter_job() { ns_enter_job_env "$@"; }
 
-# Inside a job the cgroup limit is what the OOM killer enforces, and
-# MemAvailable on a shared node says nothing about it. Slurm spells the limit
-# per node (--mem) or per core (the partition default, and what a whole-node
-# --exclusive job gets); `--mem 0`, the whole node, defers to MemAvailable.
+# Inside a job the OOM killer enforces the cgroup limit, not MemAvailable. Slurm spells it per
+# node (--mem) or per core (the partition default, and a whole-node --exclusive job); `--mem
+# 0`, the whole node, defers to MemAvailable.
 site_memory_mb() {
   if [ -n "${SLURM_MEM_PER_NODE:-}" ] && [ "${SLURM_MEM_PER_NODE}" != 0 ]; then
     printf '%s\n' "${SLURM_MEM_PER_NODE}"
@@ -69,10 +68,9 @@ site_run_queued() {
     | awk -v me="${SLURM_JOB_ID:-}" '$1 != me' | grep -q .
 }
 
-# A multi-node search's ranks are one srun step started with
-# --kill-on-bad-exit: left alive, srun sees its rank die and ends the step on
-# every node within seconds, but an srun killed with its ranks never does, and
-# the other nodes' ranks outlive it (round 322).
+# A multi-node search's ranks are one srun step started with --kill-on-bad-exit: left alive,
+# srun sees its rank die and ends the step on every node; killed with its ranks, it leaves the
+# other nodes' running (round 322).
 site_keeps_process() { [ "$(ps -o comm= -p "$1" 2>/dev/null)" = srun ]; }
 
 site_node_hosts() {
@@ -96,10 +94,9 @@ site_on_nodes() {
   )
 }
 
-# Across nodes the ranks are a Slurm step, wired up by PMIx: the image's Open
-# MPI cannot start ranks on another node itself (round 287). Each rank is its
-# own container, so Open MPI's single-copy (CMA) cannot cross between them,
-# and the image's PMIx locks its shared store in a way the host's Slurm PMIx
+# Across nodes the ranks are a Slurm step, wired up by PMIx: the image's Open MPI cannot start
+# ranks on another node (round 287). Each rank is its own container, so Open MPI's single-copy
+# (CMA) cannot cross between them, and the image's PMIx locks its shared store in a way Slurm's
 # refuses; both are switched to what works.
 site_rank_launcher() {
   # shellcheck disable=SC2034  # read by the caller

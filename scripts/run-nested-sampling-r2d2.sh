@@ -10,51 +10,43 @@ source "${REPO_ROOT}/scripts/lib/defaults.sh"
 # shellcheck source=scripts/lib/progress-bar.sh
 source "${REPO_ROOT}/scripts/lib/progress-bar.sh"
 
-# R2D2_DEVICE=cuda runs the U-Net on a GPU: the CUDA build of the R2D2 image,
-# `--nv` on its pool, and where the site submits jobs, one that asks for a
-# GPU. Everything else about the run is the same.
+# R2D2_DEVICE=cuda runs the U-Net on a GPU: the CUDA image, `--nv` on its pool, and a GPU in
+# the submitted job.
 case "${R2D2_DEVICE:=cpu}" in
   cpu) ;;
   cuda) R2D2_SIF="${R2D2_CUDA_SIF}" ;;
   *) echo "FATAL: R2D2_DEVICE must be cpu or cuda, got '${R2D2_DEVICE}'" >&2; exit 1 ;;
 esac
 export R2D2_DEVICE
-# NS_NODES=N (`./ri search r2d2 --nodes N`) spreads one search over N whole
-# nodes: one node is DRAM-bandwidth bound (docs/csd3-speed.md, round 205), so
-# more nodes is the way past it. Each node runs its own pools, scratch and
-# --mpi-procs ranks (per node); the site starts the ranks (round 287). CPU only.
+# NS_NODES=N (`--nodes N`) spreads one search over N whole nodes, since one is DRAM-bandwidth
+# bound (docs/csd3-speed.md, round 205). Each node runs its own pools, scratch and --mpi-procs
+# ranks; the site starts the ranks (round 287). CPU only.
 NS_NODES="${NS_NODES:-1}"
 if [ "${NS_NODES}" -gt 1 ] && [ "${R2D2_DEVICE}" != cpu ]; then
   echo "FATAL: --nodes ${NS_NODES} is CPU only; a GPU search runs on one node" >&2
   exit 1
 fi
 export NS_NODES
-# A CPU forward runs through ONNX Runtime unless R2D2_RUNTIME=torch: 33-44%
-# more evals/s, log(Z) within 0.25 sigma of torch's at convergence
-# (docs/csd3-speed.md, rounds 140-145). A GPU forward runs through TensorRT,
-# all workers' engines in one server (R2D2_TRT_SHARED=1): the converged 22 Sep
-# search took 785 s against eager torch's 1,165 (90.8 against 64.2 evals/s),
-# log(Z) 0.06 sigma apart (round 215). Set before rank-budget.sh, which budgets
-# onnx ranks larger.
+# CPU: ONNX Runtime, 33-44% more evals/s than torch, log(Z) within 0.25 sigma
+# (docs/csd3-speed.md, rounds 140-145). GPU: TensorRT, all workers' engines in one server: 90.8
+# against 64.2 evals/s, log(Z) 0.06 sigma apart (round 215). Set before rank-budget.sh, which
+# budgets onnx ranks larger.
 : "${R2D2_RUNTIME:=$([ "${R2D2_DEVICE}" = cpu ] && echo onnx || echo trt)}"
 export R2D2_RUNTIME
 if [ "${R2D2_DEVICE}:${R2D2_RUNTIME}" = cuda:trt ]; then
   export R2D2_TRT_SHARED="${R2D2_TRT_SHARED:-1}"
 fi
-# The shared server gathers up to 8 workers' forwards of one net into one
-# launch on 4 lanes, and with its workers off the card a rank per CPU (33 x 1)
-# fits: the production search converged 8% sooner than 19 x 2 unbatched, in
-# all five pairs, log(Z) 0.007 sigma apart (csd3-speed.md, rounds 319 and 326).
+# Batches of up to 8 forwards on 4 lanes, and a rank per CPU (33 x 1) now its workers are off
+# the card: converged 8% sooner than 19 x 2 unbatched, log(Z) 0.007 sigma apart (csd3-speed.md,
+# rounds 319 and 326).
 if [ "${R2D2_DEVICE}:${R2D2_RUNTIME}:${R2D2_TRT_SHARED:-0}" = cuda:trt:1 ]; then
   export R2D2_TRT_BATCH="${R2D2_TRT_BATCH:-8}" R2D2_TRT_LANES="${R2D2_TRT_LANES:-4}"
 fi
 ns_require_sifs "${MEQTREES_SIF}" "${R2D2_SIF}" "${POLYCHORD_SIF}"
 
-# Inside a Slurm job this is the allocation, not the node. OMP_NUM_THREADS and
-# OMP_THREAD_LIMIT are dropped because GNU nproc honours them, and CSD3's login
-# environment exports OMP_NUM_THREADS=1, which sbatch carries into the job: a
-# bare nproc there reads 1 on a 76-core node and the run gets one rank.
-# Rank count comes first because the FIFO setup needs it.
+# Inside a Slurm job this is the allocation, not the node. GNU nproc honours OMP_NUM_THREADS,
+# which CSD3's login environment exports as 1 and sbatch carries into the job. Rank count comes
+# first because the FIFO setup needs it.
 HOST_CPUS="$(env -u OMP_NUM_THREADS -u OMP_THREAD_LIMIT nproc)"
 # Rank count drives memory use; rank-budget.sh clamps it to available memory.
 # shellcheck source=scripts/lib/rank-budget.sh
@@ -62,10 +54,9 @@ HOST_CPUS="$(env -u OMP_NUM_THREADS -u OMP_THREAD_LIMIT nproc)"
 # shellcheck source=scripts/lib/run-config.sh
 . "${REPO_ROOT}/scripts/lib/run-config.sh"
 ns_refuse_missing_checkpoints "${CHECKPOINTS_DIR}" "${R2D2_CKPT_NAME}"
-# Claim the default only after guards, so refused runs leave no empty result;
-# named directories may exist, but not while a job is still in them.
-# NS_NODE_ROLE=pools is this script started again on another node of a
-# multi-node search, by its launcher, to run that node's pools only.
+# Claim the default only after guards, so refused runs leave no empty result; named directories
+# may exist, but not while a job is still in them. NS_NODE_ROLE=pools is this script started by
+# the launcher on another node of a multi-node search, for that node's pools only.
 if [ "${NS_NODE_ROLE:-}" = pools ]; then
   :
 elif [ -n "${OUTPUT_DIR:-}" ]; then
@@ -78,15 +69,12 @@ else
   OUTPUT_DIR="$(ns_claim_run_dir "${REPO_ROOT}/results/nested-sampling" r2d2-vlaa-)"
 fi
 [ "${NS_NODE_ROLE:-}" = pools ] || ns_warn_file_quota "${OUTPUT_DIR}" "${NS_NLIVE}" "${NS_NUM_REPEATS}" "${NS_MAX_NDEAD}"
-# Where the site has a scheduler the search leaves here: the claimed directory
-# and the run's settings go to a job that runs this script again inside its
-# allocation, where the cores and memory below are the job's. Anywhere else
-# it carries on (site_launch, scripts/lib/site.sh).
+# With a scheduler the search leaves here: a job runs this script again inside its allocation,
+# where the cores and memory below are the job's (site_launch, scripts/lib/site.sh).
 export OUTPUT_DIR
 site_launch "${OUTPUT_DIR}" r2d2 "${NS_R2D2_MB}" scripts/run-nested-sampling-r2d2.sh
-# Each launcher phase's end, then each rank phase's slowest and first rank
-# (polychord_r2d2.py), so `./ri bench` can split the time before the first
-# evaluation, which grew from ~10 s on one node to ~20 s on eight (round 341).
+# Each launcher phase's end, then each rank phase's slowest and first rank (polychord_r2d2.py),
+# so `./ri bench` can split the time before the first evaluation.
 NS_PRE_RUN_TSV="${OUTPUT_DIR}/pre-run.tsv"
 ns_mark() {
   [ "${NS_NODE_ROLE:-}" = pools ] && return 0
@@ -95,11 +83,9 @@ ns_mark() {
   printf '%.3f\t%s\t%.3f\n' "${now}" "$1" "${now}" >>"${NS_PRE_RUN_TSV}" 2>/dev/null || true
 }
 ns_mark job
-# Every exec reads the image through squashfuse, and a cold node pages it in
-# off Lustre one fault at a time: a cold `import torch` took 46 s against 23 s
-# after this read, 64MB pieces 16 at a time (~1.8GB/s against one reader's
-# ~0.45GB/s), which costs ~3 s cold and ~1 s warm and overlaps the setup
-# below (csd3-speed.md, rounds 216 and 218).
+# A cold node pages the image in off Lustre one fault at a time: `import torch` took 46 s, 23 s
+# after this read. 64MB pieces, 16 at a time: ~3 s cold, ~1 s warm, overlapping the setup below
+# (csd3-speed.md, rounds 216 and 218).
 (sif_bytes="$(stat -c %s "${R2D2_SIF}")" && seq 0 $(((sif_bytes - 1) >> 26)) \
   | xargs -P 16 -I{} dd if="${R2D2_SIF}" of=/dev/null bs=64M skip={} count=1 status=none) &
 # On a node without a GPU every worker would fail its first request, and a
@@ -122,26 +108,22 @@ sys.exit(0 if cu.cuInit(0) == 0 and cu.cuDeviceGetCount(ctypes.byref(n)) == 0 an
     exit 1
   fi
   NS_R2D2_MAX_RANKS="${NS_R2D2_CUDA_MAX_RANKS}"
-  # A batching server's workers hold nothing on the card and its batches keep
-  # it fed past the ~19 single-image lanes that saturate it (round 325), so
-  # the CPUs are the cap, plus the root's rank as on a CPU (round 186).
+  # A batching server's workers hold nothing on the card and its batches keep it fed (round
+  # 325), so the CPUs are the cap, plus the root's rank as on a CPU (round 186).
   ns_gpu_batching=0
   if [ "${R2D2_RUNTIME}:${R2D2_TRT_SHARED:-0}" = trt:1 ] && [ "${R2D2_TRT_BATCH:-1}" -gt 1 ]; then
     ns_gpu_batching=1
     NS_R2D2_MAX_RANKS="${HOST_CPUS}"
   fi
-  # A TensorRT worker's 25 engines hold ~5.1GB on the card against eager's
-  # ~3.1GB of weights, so an 80GB A100 fits 12, not 19 (csd3-speed.md, round 170).
-  # R2D2_TRT_SHARED=1 holds them once, in one forward server, and its workers
-  # stay off the card, so eager's sizing is an over-estimate (round 208).
+  # A TensorRT worker's 25 engines hold ~5.1GB against eager's ~3.1GB, so an 80GB A100 fits 12,
+  # not 19 (csd3-speed.md, round 170). R2D2_TRT_SHARED=1 holds them once, in one server, so
+  # eager's sizing is an over-estimate (round 208).
   if [ "${R2D2_RUNTIME}" = trt ] && [ "${R2D2_TRT_SHARED:-0}" != 1 ]; then
     NS_R2D2_CUDA_MB_PER_RANK="${NS_R2D2_CUDA_TRT_MB_PER_RANK}"
   fi
-  # Each worker holds all 25 checkpoints on the GPU. Past what the card holds,
-  # workers die with CUDA OOM and their evaluations score as failures - a
-  # silent fake worst case - so an explicit rank count over it is refused.
-  # A shared server's workers hold nothing on the card, so only the CPUs
-  # bound an explicit rank count there.
+  # Past what the card holds, workers die with CUDA OOM and their evaluations score as failures
+  # - a silent fake worst case - so a larger explicit rank count is refused. A shared server's
+  # workers hold nothing on the card, so only the CPUs bound it there.
   gpu_mb="$(nvidia-smi --query-gpu=memory.total --format=csv,noheader,nounits 2>/dev/null | head -1)"
   if [ -n "${gpu_mb}" ] && { [ "${R2D2_RUNTIME}" != trt ] || [ "${R2D2_TRT_SHARED:-0}" != 1 ]; }; then
     gpu_ranks="$((gpu_mb * 95 / 100 / NS_R2D2_CUDA_MB_PER_RANK))"
@@ -165,10 +147,9 @@ if [ -z "${NS_MPI_PROCS:-}" ]; then
   if [ "${NS_MPI_PROCS}" -gt "${NS_R2D2_MAX_RANKS}" ]; then
     NS_MPI_PROCS="${NS_R2D2_MAX_RANKS}"
   fi
-  # PolyChord's root rank only hands out points: it never evaluates, so a
-  # rank per CPU leaves one CPU without an R2D2 worker. One more rank fills it:
-  # 38 -> 39 ranks on 38 icelake CPUs won 5 of 5 pairs, +3.7% evals/s, with
-  # the same time per evaluation (csd3-speed.md, round 186).
+  # PolyChord's root rank never evaluates, so a rank per CPU leaves one CPU idle. One more
+  # fills it: 38 -> 39 ranks on 38 CPUs won 5 of 5 pairs, +3.7% evals/s (csd3-speed.md, round
+  # 186).
   if { [ "${R2D2_DEVICE}" = cpu ] || [ "${ns_gpu_batching:-0}" = 1 ]; } \
     && [ "${NS_MPI_PROCS}" = "${HOST_CPUS}" ]; then
     NS_MPI_PROCS="$((HOST_CPUS + 1))"
@@ -188,12 +169,10 @@ fi
 # A multi-node search needs the nodes it asked for; the ranks above are per node.
 if [ "${NS_NODES}" -gt 1 ] && [ "${NS_NODE_ROLE:-}" != pools ]; then
   ns_node_hosts="$(site_node_hosts "${NS_NODES}")" || exit 1
-  # A worker slices inside the contour it was handed, which has risen by the
-  # time it returns, so each dead point compresses less: a converged PolyChord
-  # run costs about as many evaluations as one with ~0.4 x workers more live
-  # points, whatever nlive is (round 307: fits round 293's toy within 2% and
-  # R2D2's 112-worker search within 1%). A bigger --nlive dilutes the share but
-  # adds more evaluations than it saves, so it buys precision, never speed.
+  # A worker slices inside a contour that has risen by the time it returns, so each dead point
+  # compresses less: a converged run costs about as many evaluations as one with ~0.4 x workers
+  # more live points, whatever nlive is (round 307). A bigger --nlive adds more evaluations
+  # than it saves: it buys precision, never speed.
   ns_workers=$((NS_NODES * NS_MPI_PROCS - 1))
   if [ "$((ns_workers * 4))" -gt "${NS_NLIVE}" ]; then
     echo "WARNING: ${ns_workers} workers against --nlive ${NS_NLIVE}: PolyChord will need ~$((ns_workers * 40 / NS_NLIVE))% more evaluations to converge than with few workers; a larger --nlive does not remove that cost (it adds evaluations), so raise it only for precision (docs/cluster.md)" >&2
@@ -211,11 +190,9 @@ if [ -z "${R2D2_OMP_THREADS:-}" ]; then
   fi
 fi
 R2D2_INTEROP_THREADS="${R2D2_INTEROP_THREADS:-0}"
-# Ceiling for r2d2_thread_count() in common.py, which splits it over the
-# evaluations in flight. Async only: any count but 1 moves R2D2's output by
-# ~1e-7, so a synchronous run would stop repeating itself from its seed.
-# At most 16: a lone request is fastest there and slower at 38, and capping
-# the tail at 16 shortened it from 42-91s to 30-47s (csd3-speed.md, round 20).
+# Ceiling for r2d2_thread_count() in common.py. Async only: any count but 1 moves R2D2's output
+# by ~1e-7, so a synchronous run would stop repeating itself from its seed. At most 16: a lone
+# request is fastest there and slower at 38 (csd3-speed.md, round 20).
 if [ "${NS_SYNCHRONOUS}" = 0 ]; then
   R2D2_MAX_THREADS="${R2D2_MAX_THREADS:-$(( HOST_CPUS < 16 ? HOST_CPUS : 16 ))}"
 else
@@ -239,12 +216,11 @@ if [ "${NS_NODES}" = 1 ]; then
     mkfifo "${R2D2_FIFO_DIR}/${rank}.in" "${R2D2_FIFO_DIR}/${rank}.out"
   done
 else
-  # A FIFO on Lustre is a pipe on each node by itself (round 287), so every
-  # node gets a directory of its own ranks' FIFOs, named after the host: the
-  # ranks are dealt out in blocks of NS_MPI_PROCS in nodelist order, and each
-  # rank's wrapper below points it at its host's directory. The launcher makes
-  # them all before anything starts; a node's pools serve only its own. The
-  # scratch tmpfs has one name on every node, so one bind fits all ranks.
+  # A FIFO on Lustre is a separate pipe on each node (round 287), so each node gets a directory
+  # of its own ranks' FIFOs, named after the host. Ranks are dealt out in blocks of
+  # NS_MPI_PROCS in nodelist order, and each rank's wrapper below points it at its host's
+  # directory. All are made before anything starts. The scratch tmpfs has one name on every
+  # node, so one bind fits all ranks.
   if [ "${NS_NODE_ROLE:-}" != pools ]; then
     rm -rf "${SIMULATE_FIFO_DIR}" "${R2D2_FIFO_DIR}"
     node=0
@@ -263,10 +239,9 @@ else
   SIMULATE_FIFO_DIR="${SIMULATE_FIFO_DIR}/${ns_host}"
   R2D2_FIFO_DIR="${R2D2_FIFO_DIR}/${ns_host}"
   [ -d "${R2D2_FIFO_DIR}" ] || { echo "FATAL: ${ns_host} is not one of this search's nodes (${ns_node_hosts:-})" >&2; exit 1; }
-  # Named, not per-launch like start-sidecars.sh's, so a kill -9 (no trap)
-  # leaves it for the next launch in this job: its .held/ collided with
-  # ./ri resume's identical eval names, ENOTEMPTY (round 297). No other
-  # search can own it - ns_refuse_live_run guards OUTPUT_DIR.
+  # Named, not per-launch like start-sidecars.sh's, so the next launch in this job finds what a
+  # kill -9 left: its .held/ collided with ./ri resume's identical eval names, ENOTEMPTY (round
+  # 297). ns_refuse_live_run guards OUTPUT_DIR, so no other search owns it.
   NS_SCRATCH_DIR="/dev/shm/ri-ns-scratch-$(site_job_id)-${OUTPUT_DIR##*/}"
   rm -rf "${NS_SCRATCH_DIR}"
   mkdir -p "${NS_SCRATCH_DIR}"
@@ -293,19 +268,15 @@ fi
 
 ns_mark fifos
 . "${REPO_ROOT}/scripts/lib/start-sidecars.sh"
-# Each evaluation uses MeqTrees for simulate and MS-to-`.mat`, and R2D2 for
-# imaging. One worker per rank in each pool, started here so their ~0.5-0.9s
-# warm-up overlaps PolyChord startup and its first live-point request.
+# MeqTrees simulates and writes the `.mat`, R2D2 images. One worker per rank in each pool,
+# started here so their ~0.5-0.9s warm-up overlaps PolyChord's startup.
 #
-# The simulate workers are each kept alive by their own loop: a worker that
-# dies - or exits when its rank's end of the FIFO closes - is started again
-# and reopens the same pair; the rank reconnects (common.py). The pid
-# file is how a rank kills a wedged worker (FifoWorker.kill); a mid-run
-# "exited 137" in workers-meqtrees.log is that (round 214).
-# The tree overlays the SIF.
+# Each simulate worker's loop starts it again when it dies or its rank closes the FIFO; the
+# rank reconnects (common.py). The pid file is how a rank kills a wedged one (FifoWorker.kill):
+# a mid-run "exited 137" in workers-meqtrees.log is that (round 214). The tree overlays the
+# SIF.
 #
-# The single quotes are deliberate: $1, ${fifo} and ${base} are for the
-# container's own sh, which gets its arguments below, not for this one.
+# Single quotes: $1, ${fifo} and ${base} are for the container's own sh.
 # shellcheck disable=SC2016
 sidecar_launch "${MEQTREES_SIF}" \
   --bind "${REPO_ROOT}/scripts/lib/nested_sampling:/opt/ri-nested-sampling" \
@@ -321,43 +292,34 @@ sidecar_launch "${MEQTREES_SIF}" \
   done
   wait
 ' sh "${SIMULATE_FIFO_DIR}"
-# The R2D2 pool warms torch once and forks a worker per rank, starting any
-# that dies again (serve_pool in r2d2_serve.py, read live off the bind mount).
-# Keep `/checkpoints` stable: summaries record this path and merge uses it.
+# The R2D2 pool warms torch once and forks a worker per rank, replacing any that dies
+# (serve_pool in r2d2_serve.py, read live off the bind mount). Keep `/checkpoints` stable:
+# summaries record this path and merge uses it.
 #
-# The thread caps are on the pool rather than per rank: torch and finufft read
-# them at import time and every rank gets the same value anyway.
+# Thread caps are on the pool because torch and finufft read them at import.
 #
-# OMP_WAIT_POLICY=PASSIVE because the parallel regions here are tiny - a 128x128
-# NUFFT - and libgomp's default is to spin for the rest of its timeslice after
-# each one. With one worker per rank that spinning is a second thread per rank
-# burning a core it never uses: 8 workers imaging at 2 threads each measured
-# 27.7 requests/s spinning against 50.4 passive, and the sampler's wall clock
-# fell 17-22% (10 of 10 interleaved A/B pairs). Do not translate this into a
-# lower R2D2_OMP_THREADS - passive 2 threads matches 1 thread here and the
-# checkpointed UNet passes, which this parameter space cannot run, want them.
+# OMP_WAIT_POLICY=PASSIVE: the parallel regions are tiny, and libgomp otherwise spins after
+# each one, burning a core per rank. 8 workers at 2 threads did 50.4 requests/s against 27.7,
+# and the search ran 17-22% faster. It is no reason to lower R2D2_OMP_THREADS: the checkpointed
+# UNet passes want them.
 R2D2_POOL_FLAGS=()
 if [ "${R2D2_DEVICE}" = cuda ]; then
   R2D2_POOL_FLAGS=(--nv)
-  # NS_CUDA_MPS=0 leaves the workers time-slicing the card, for an A/B.
-  # R2D2_TRT_SHARED=1 never starts MPS: its one server is the only process on
-  # the card, and through an MPS daemon it ran 32% slower (steady 61.9 against
-  # 90.9 evals/s, 3 of 3 interleaved pairs; docs/csd3-speed.md, round 211).
+  # NS_CUDA_MPS=0 leaves the workers time-slicing the card, for an A/B. R2D2_TRT_SHARED=1 never
+  # starts MPS: its server is the only process on the card and ran 32% slower through it
+  # (docs/csd3-speed.md, round 211).
   if [ "${NS_CUDA_MPS}" != 0 ] && [ "${R2D2_TRT_SHARED:-0}" != 1 ]; then
     sidecar_cuda_mps_flags
     R2D2_POOL_FLAGS+=(${CUDA_MPS_FLAGS[@]+"${CUDA_MPS_FLAGS[@]}"})
   fi
 fi
-# R2D2_RUNTIME=onnx runs the CPU U-Net through ONNX Runtime, ~34% faster a
-# forward but not bit-identical (patch_onnx_network in r2d2_serve.py,
-# docs/csd3-speed.md rounds 140-141); the CPU default since round 145. r2d2.sif has no onnxruntime, so it is
-# pip-installed once into the work-dir cache - compute nodes reach PyPI - and
-# its exported checkpoints are cached beside it. numpy is dropped from the
-# install so the image's own is the one imported. A failed install (no PyPI)
-# runs the pool on torch rather than ending the search.
-# r2d2_pip_install DIR MODULE PKG...: pip-install PKG... once into DIR/py,
-# which must then hold MODULE; numpy is dropped so the image's own is imported,
-# and TensorRT's Windows builder resources (2GB) with it.
+# r2d2.sif has no onnxruntime (patch_onnx_network in r2d2_serve.py), so it is pip-installed
+# once into the work-dir cache, with the exported checkpoints beside it. A failed install (no
+# PyPI) runs the pool on torch rather than ending the search.
+#
+# r2d2_pip_install DIR MODULE PKG...: pip-install PKG... once into DIR/py, which must then hold
+# MODULE. Drops numpy, so the image's own is imported, and TensorRT's Windows builder resources
+# (2GB).
 r2d2_pip_install() {
   local dir="$1" module="$2"
   shift 2
@@ -382,11 +344,9 @@ case "${R2D2_DEVICE}:${R2D2_RUNTIME}" in
       echo "WARNING: could not pip-install onnxruntime; this run's U-Net runs on torch (R2D2_RUNTIME=torch)" >&2
       R2D2_RUNTIME=torch
     fi
-    # R2D2_RUNTIME=trt (GPU only) builds each exported checkpoint into a
-    # TensorRT fp32 engine: ~+84% forwards through an A100 at 12 workers
-    # against eager's best (patch_trt_network, csd3-speed.md rounds 168-171).
-    # tensorrt-cu13 matches the CUDA 13 torch in r2d2-cuda.sif; its builds are
-    # cached beside it, per GPU model and image size.
+    # R2D2_RUNTIME=trt (GPU only) builds each exported checkpoint into a TensorRT fp32 engine
+    # (patch_trt_network, csd3-speed.md rounds 168-171), cached per GPU model and image size.
+    # tensorrt-cu13 matches the CUDA 13 torch in r2d2-cuda.sif.
     R2D2_TRT_DIR="${_ri_cache}/r2d2-trt"
     if [ "${R2D2_RUNTIME}" = trt ] && ! r2d2_pip_install "${R2D2_TRT_DIR}" tensorrt --no-deps \
       tensorrt-cu13==11.4.0.106 tensorrt-cu13-bindings==11.4.0.106 tensorrt-cu13-libs==11.4.0.106; then
@@ -411,10 +371,9 @@ if [ "${R2D2_DEVICE}:${R2D2_RUNTIME}" = cuda:torch ] && [ "${NS_MPI_PROCS}" -gt 
   echo "FATAL: ${NS_MPI_PROCS} eager-torch workers do not fit one GPU (NS_R2D2_CUDA_MAX_RANKS=${NS_R2D2_CUDA_MAX_RANKS}); set --mpi-procs ${NS_R2D2_CUDA_MAX_RANKS}" >&2
   exit 1
 fi
-# R2D2_OMP_THREADS and R2D2_MAX_THREADS are set above, not exported: without
-# them the pool builds no shared weights (patch_onnx_network), so a request on
-# more than one thread ran torch, not ONNX Runtime - 19 x 2 at 25 against
-# 40-43 steady evals/s (docs/csd3-speed.md, round 273).
+# R2D2_OMP_THREADS and R2D2_MAX_THREADS are set above, not exported: without them here the pool
+# builds no shared weights and multi-thread requests run on torch, not ONNX Runtime: 25 against
+# 40-43 evals/s (docs/csd3-speed.md, round 273).
 sidecar_launch "${R2D2_SIF}" \
   ${R2D2_POOL_FLAGS[@]+"${R2D2_POOL_FLAGS[@]}"} \
   --env R2D2_DEVICE="${R2D2_DEVICE}" \
@@ -490,22 +449,16 @@ RUN_COMMAND=(
   # Opt-in: every N seconds each rank's Python stacks to <run>/stacks/ (round 324).
   NS_STACK_DUMP_S="${NS_STACK_DUMP_S:-}"
   NS_KEEP_MEASUREMENT_SETS="${NS_KEEP_MEASUREMENT_SETS}"
-  # numpy's OpenBLAS in this image spawns one busy-waiting worker thread per
-  # host CPU, in every rank. Nothing here has a BLAS call big enough to want
-  # them (the largest is a norm over a 128x128 image), so on a 20-CPU host the
-  # 8 default ranks spent ~10 cores spinning and starved the real work.
+  # This image's OpenBLAS spawns a busy-waiting thread per host CPU in every rank, and no BLAS
+  # call here is big enough to want them: 8 ranks spent ~10 of 20 cores spinning.
   OMP_NUM_THREADS=1
   OPENBLAS_NUM_THREADS=1
-  # Open MPI's default point-to-point selection opens the cm PML, which opens
-  # the MTL framework, which has libfabric scan every provider it can find -
-  # ~0.19s of MPI_Init on this host, on every rank at the same moment, for a job
-  # that never leaves one node. ob1 over shared memory is what it settles on
-  # anyway; naming it skips the search. Measured: slowest rank's `from mpi4py
-  # import MPI` 0.25s -> 0.05s at 8 ranks.
+  # Open MPI's default selection has libfabric scan every provider, on every rank, for a job
+  # that never leaves one node. Naming ob1, where it settles anyway, skips that: the slowest
+  # rank's MPI import 0.25s -> 0.05s at 8 ranks.
   OMPI_MCA_pml=ob1
-  # mpirun forks every rank itself on this one node. Inside a Slurm job Open
-  # MPI would otherwise read the job's task count (one, for a job that asks
-  # for cores rather than tasks) as the slot count and refuse -np.
+  # mpirun forks every rank itself. Inside a Slurm job Open MPI would read the job's task count
+  # (one) as the slot count and refuse -np.
   OMPI_MCA_ras=^slurm
   OMPI_MCA_plm=^slurm
   R2D2_OMP_THREADS="${R2D2_OMP_THREADS}"
@@ -587,9 +540,8 @@ ns_mark searched
 uv run scripts/bench.py record "${OUTPUT_DIR}" || true
 ns_mark recorded
 
-# Pools first: their loops start a worker again the moment the ranks let go
-# of the FIFOs, and that worker writes its pid file into the directory being
-# removed. The EXIT trap would kill them too, but only after this rm.
+# Pools first: once the ranks let go of the FIFOs their loops start workers again, which write
+# pid files into the directory being removed.
 _sidecar_remove
 if [ "${NS_NODES}" -gt 1 ]; then
   kill "${ns_pools_srun}" 2>/dev/null || true

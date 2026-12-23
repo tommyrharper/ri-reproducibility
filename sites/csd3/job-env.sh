@@ -2,43 +2,35 @@
 # shellcheck shell=bash  # sourced by slurm.sh for ns_write_job_settings, run by every job
 # The entry point of every Slurm job a run submits (sites/csd3/slurm.sh).
 #
-# CSD3 asks that jobs do no I/O on /home, and the interactive tooling on the
-# account lives there (a nix-portable store, uv's own Python, the login
-# shell's dotfiles). So a job is submitted with `--export=NIL` - not NONE,
-# which rebuilds the environment by running the login shell, i.e. ~/.bashrc,
-# on the compute node - and starts here with nothing but SLURM_*. This builds
-# the job's environment out of the module system, the base OS and hpc-work,
-# sources the run settings the login node saved beside the run, refuses to
-# start if any tool or path it would use resolves into /home or a Nix store,
-# and execs the run script.
+# CSD3 asks that jobs do no I/O on /home, where this account's interactive tooling lives. So a
+# job is submitted with `--export=NIL` - not NONE, which runs ~/.bashrc on the compute node -
+# and starts with nothing but SLURM_*. This builds its environment from the module system, the
+# base OS and hpc-work, sources the run settings saved beside the run, refuses to start if any
+# tool or path resolves into /home or a Nix store, and execs the run script.
 #
 #   job-env.sh <settings file> <command...>   what sbatch runs
 #   job-env.sh --check                         the same environment, checked, on a login node
 #   job-env.sh --self-check                    the check itself, against a fake /home
 #
-# Where things go (RI_WORK_DIR defaults to the directory holding the
-# checkout, i.e. hpc-work):
+# RI_WORK_DIR defaults to the directory holding the checkout, i.e. hpc-work:
 #
 #   $RI_WORK_DIR/.local/bin                uv, installed there once (docs/cluster.md)
 #   $RI_WORK_DIR/.local/share/uv/python    uv's Pythons, which .venv points into
 #   $RI_WORK_DIR/.cache                    XDG_CACHE_HOME, uv's cache, apptainer's cache
 #   $RI_WORK_DIR/.ri-job/home              HOME, and the container home (APPTAINER_HOME)
 #
-# APPTAINER_HOME matters as much as HOME: apptainer mounts the passwd home
-# (/home/<user>) into every container whatever $HOME says, unless told a home
-# of its own (measured on CSD3 with HOME alone, and with APPTAINER_HOME).
+# APPTAINER_HOME matters as much as HOME: without it apptainer mounts the passwd home
+# (/home/<user>) into every container, whatever $HOME says.
 
-# Run settings a job carries over from the login node: the search's own knobs
-# (NS_*, R2D2_*, ..., and RI_SITE), where its run and images are, and nothing else - not
-# PATH, HOME or anything else describing the login node's environment.
+# Run settings a job carries over from the login node: the search's own knobs and where its run
+# and images are, nothing else - not PATH, not HOME.
 RI_JOB_SETTINGS_PATTERN='^(NS|R2D2|RI|WSCLEAN|MEQTREES|POLYCHORD)_[A-Za-z0-9_]*$|^(OUTPUT_DIR|SIF_DIR|CHECKPOINTS_DIR|MS_PATH)$'
 
 # ns_write_job_settings <file>
 #
-# The caller's run settings as `export NAME=value` lines. A setting naming an
-# existing directory, or a file in one, is written as its physical path: the
-# job's REPO_ROOT is the checkout's physical path, ns_refuse_unmounted_run
-# compares the two as spelled, and ~/rds/hpc-work is spelled through /home.
+# The caller's run settings as `export NAME=value` lines. Existing paths are written
+# physically: the job's REPO_ROOT is physical, ns_refuse_unmounted_run compares the two as
+# spelled, and ~/rds/hpc-work is spelled through /home.
 ns_write_job_settings() {
   local file="$1" name value phys
   : >"${file}" || return
@@ -240,9 +232,8 @@ if [ "${BASH_SOURCE[0]}" = "$0" ]; then
       ;;
     --self-check)
       set -e
-      # This builds the environment a CSD3 job runs in - the module system,
-      # /home, Nix stores, GNU tools - so there is nothing here for a mac to
-      # check, and BSD's own readlink and symlinked /var only make it lie.
+      # The environment here is a CSD3 job's, so a mac has nothing to check, and BSD's readlink
+      # and symlinked /var make it lie.
       if [ "$(uname -s)" != Linux ]; then
         echo "job-env self-check skipped: $(uname -s), and this is a Linux cluster environment"
         exit 0

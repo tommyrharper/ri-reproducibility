@@ -195,15 +195,11 @@ SEARCH_PID=""
 [ -e "${RESUME_OUT}/summary.json" ] \
   && fail "the killed search wrote a summary.json, so there would be nothing to resume"
 
-# One of its records is zeroed out first, which is what a rank killed in the
-# middle of writing a record leaves behind (and what a full disk leaves).
-# That one file used to end a search for good: json.loads raised at startup in
-# the resume and in every restart, all before scoring anything, so nothing
-# retried. The resume below has to skip it and finish anyway.
-# Since round 264 a run appends its records to evaluations/records.jsonl
-# rather than writing eval-*.json, so there the damage is one record's line
-# garbled and a torn last line, a killed rank's half-finished append
-# (NS_RECORD_APPEND=0 still writes flat files: those are zeroed instead).
+# First damage a record the way a rank killed mid-write, or a full disk, does: json.loads once
+# raised on it at startup in every resume and restart, ending the search for good. The resume
+# below has to skip it and finish. The damage is one garbled line and a torn last line in
+# evaluations/records.jsonl; with NS_RECORD_APPEND=0 (flat eval-*.json files) one is zeroed
+# instead.
 pack="${RESUME_OUT}/evaluations/records.jsonl"
 corrupt_record="$(find "${RESUME_OUT}/evaluations" -maxdepth 1 -name 'eval-*.json' | sort | head -1)"
 if [ -n "${corrupt_record}" ]; then
@@ -255,11 +251,9 @@ else
     || fail "the resumed run's pack does not end in a whole line"
 fi
 
-# Continued, not restarted. The count the resume script prints is the scored
-# evaluations - the same records `completed_evals` counts -
-# read after the kill, so it can only be >= what was counted before it. A
-# resume that ignored the previous attempt would print 0 and re-image
-# everything.
+# Continued, not restarted. The resume script prints the scored evaluations - the records
+# `completed_evals` counts - read after the kill, so it is >= the count before it. A resume
+# that ignored the previous attempt would print 0.
 adopted="$(grep -o '[0-9]\+ evaluations already done' "${RESUME_OUT}.log" | head -1 | cut -d' ' -f1)"
 if [ -z "${adopted}" ] || [ "${adopted}" -lt "${resume_before}" ]; then
   fail "./ri resume started from '${adopted:-nothing}' rather than the ${resume_before} evaluations already on disk; see ${RESUME_OUT}.log"
@@ -305,12 +299,9 @@ worker_before="$(completed_evals "${WORKER_OUT}")"
 [ "${worker_before}" -ge "${KILL_AFTER_EVALS}" ] \
   || fail "only ${worker_before} evaluations after 120s; see ${WORKER_OUT}.log"
 
-# The workers are host processes here, one wsclean-zygote per rank under the
-# run's own pool (start-sidecars.sh), each pid in the FIFO directory - so no
-# other search on this host can be caught in it. Every rank's worker at once:
-# which of the three is idle at this instant is a race, and a rank killed
-# mid-request already had a covered path (its reply never comes). The pool's
-# loop starts a replacement the moment one dies.
+# One wsclean-zygote per rank under the run's own pool (start-sidecars.sh), pids in the FIFO
+# directory, so no other search on this host can be caught. All at once: which is idle at this
+# instant is a race, and only a rank killed mid-request already had a covered path.
 worker_pids="$(cat "${WORKER_OUT}"/.wsclean-workers/*.pid 2>/dev/null | tr '\n' ' ')"
 [ -n "${worker_pids}" ] || fail "no wsclean workers recorded for ${WORKER_OUT}"
 echo "self-heal: killing every wsclean worker (${worker_pids}) at ${worker_before} evaluations"
@@ -333,13 +324,10 @@ worker_after="$(completed_evals "${WORKER_OUT}")"
 
 echo "self-heal: workers killed at ${worker_before} evaluations, retried in place and finished at ${worker_after}"
 
-# Scenario five: the whole pool the workers live in is killed while the run is
-# using it. Unlike scenario four this cannot be absorbed inside the evaluation -
-# there is nowhere to start a replacement worker - so the run does die and does
-# spend a restart. What is being checked is that the restart lands somewhere:
-# before `sidecar_restore`, every attempt after the removal wrote into FIFOs
-# nothing read and scored nothing, so the run stopped for good at exit 1 with
-# no summary.json.
+# Scenario five: the whole pool is killed while the run is using it. There is nowhere to start
+# a replacement worker, so the run dies and spends a restart. Checked: that the restart lands.
+# Before `sidecar_restore`, every later attempt wrote into FIFOs nothing read, so the run ended
+# at exit 1 with no summary.json.
 echo "self-heal: starting a fifth wsclean search in ${SIDECAR_OUT}"
 "${REPO_ROOT}/ri" search wsclean \
   --nlive 20 --num-repeats 2 --mpi-procs 3 --retries 1 \
@@ -355,10 +343,9 @@ sidecar_before="$(completed_evals "${SIDECAR_OUT}")"
 [ "${sidecar_before}" -ge "${KILL_AFTER_EVALS}" ] \
   || fail "only ${sidecar_before} evaluations after 120s; see ${SIDECAR_OUT}.log"
 
-# This run's own pool again, found by its FIFO directory, so no other search
-# on this host is touched. The pool is one process group (start-sidecars.sh):
-# the container's shell, the per-rank loops and every worker go together,
-# which is what the OOM killer taking the pool, or a node reboot, looks like.
+# This run's own pool, found by its FIFO directory. It is one process group
+# (start-sidecars.sh), so shell, loops and workers go together, as when the OOM killer or a
+# reboot takes the pool.
 sidecar_pgid="$(ps -o pgid= -p "$(pgrep -f -- "${SIDECAR_OUT}/.wsclean-workers\$" | head -1)" | tr -d ' ')"
 [ -n "${sidecar_pgid}" ] || fail "no wsclean pool running for ${SIDECAR_OUT}"
 echo "self-heal: killing the wsclean pool (process group ${sidecar_pgid}) at ${sidecar_before} evaluations"

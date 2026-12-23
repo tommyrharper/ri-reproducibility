@@ -13,10 +13,8 @@ source "${REPO_ROOT}/scripts/lib/progress-bar.sh"
 ns_require_sifs "${MEQTREES_SIF}" "${WSCLEAN_SIF}" "${POLYCHORD_SIF}"
 ns_warn_stale_wsclean_sif "${WSCLEAN_SIF}"
 
-# Inside a Slurm job this is the allocation, not the node. OMP_NUM_THREADS and
-# OMP_THREAD_LIMIT are dropped because GNU nproc honours them, and CSD3's login
-# environment exports OMP_NUM_THREADS=1, which sbatch carries into the job: a
-# bare nproc there reads 1 on a 76-core node and the run gets one rank.
+# Inside a Slurm job this is the allocation, not the node. GNU nproc honours OMP_NUM_THREADS,
+# which CSD3's login environment exports as 1 and sbatch carries into the job.
 HOST_CPUS="$(env -u OMP_NUM_THREADS -u OMP_THREAD_LIMIT nproc)"
 # shellcheck source=scripts/lib/rank-budget.sh
 . "${REPO_ROOT}/scripts/lib/rank-budget.sh"
@@ -31,10 +29,8 @@ else
   OUTPUT_DIR="$(ns_claim_run_dir "${REPO_ROOT}/results/nested-sampling" wsclean-vlaa-)"
 fi
 ns_warn_file_quota "${OUTPUT_DIR}" "${NS_NLIVE}" "${NS_NUM_REPEATS}" "${NS_MAX_NDEAD}"
-# Where the site has a scheduler the search leaves here: the claimed directory
-# and the run's settings go to a job that runs this script again inside its
-# allocation, where the cores and memory below are the job's. Anywhere else
-# it carries on (site_launch, scripts/lib/site.sh).
+# With a scheduler the search leaves here: a job runs this script again inside its allocation,
+# where the cores and memory below are the job's (site_launch, scripts/lib/site.sh).
 export OUTPUT_DIR
 site_launch "${OUTPUT_DIR}" wsclean "${NS_WSCLEAN_MB_PER_RANK}" scripts/run-nested-sampling.sh
 ns_use_patched_wsclean_sif "${HOST_CPUS}"
@@ -62,12 +58,10 @@ for ((rank = 0; rank < NS_MPI_PROCS; rank++)); do
 done
 
 . "${REPO_ROOT}/scripts/lib/start-sidecars.sh"
-# One simulate worker per rank, each kept alive by its own loop: a worker
-# that dies - or exits when its rank's end of the FIFO closes - is started
-# again and reopens the same pair, and the rank reconnects (common.py). The
-# pid file is how a rank kills a worker that has wedged (FifoWorker.kill).
-# The working tree is bound over the baked copy so the run executes the code
-# in this checkout; there is no `docker build` here to keep them in step.
+# One simulate worker per rank; its loop starts it again when it dies or its rank closes the
+# FIFO, and the rank reconnects (common.py). The pid file is how a rank kills a wedged one
+# (FifoWorker.kill). The working tree is bound over the baked copy, so the run executes this
+# checkout.
 #
 # Single quotes defer $1, ${fifo} and ${base} to the container's own sh.
 # shellcheck disable=SC2016
@@ -84,15 +78,11 @@ sidecar_launch "${MEQTREES_SIF}" \
   done
   wait
 ' sh "${SIMULATE_FIFO_DIR}"
-# The WSClean fork server, one per rank over a FIFO pair like the simulate
-# workers: a rank inside polychord.sif cannot start another SIF, so the zygote
-# the Docker branch spawned per rank is a host-started pool here.
-# The malloc tunables keep freed blocks in the heap, so each gridding pass
-# reuses pages the last one faulted in instead of mmapping fresh ones: ~6.5ms
-# less kernel time per evaluation at 38 ranks (docs/csd3-speed.md, round 28).
-# The thresholds are 2^62, not 1GB: WSClean sizes each pass's buffers from the
-# machine's RAM (47-110GB virtual on a CSD3 node), so at 1GB they were still
-# mmapped per pass and faulted in again (round 41).
+# The WSClean fork server, one per rank over a FIFO pair: a rank inside polychord.sif cannot
+# start another SIF. The malloc tunables keep freed blocks in the heap, so each gridding pass
+# reuses pages: ~6.5ms less kernel time per evaluation at 38 ranks (docs/csd3-speed.md, round
+# 28). 2^62, not 1GB: WSClean sizes its buffers from the machine's RAM (47-110GB virtual on a
+# CSD3 node), so at 1GB they were still mmapped per pass (round 41).
 # shellcheck disable=SC2016
 sidecar_launch "${WSCLEAN_SIF}" -- sh -c '
   for fifo in "$1"/*.in; do
@@ -131,9 +121,8 @@ RUN_COMMAND=(
   OMP_NUM_THREADS=1
   OPENBLAS_NUM_THREADS=1
   OMPI_MCA_pml=ob1
-  # mpirun forks every rank itself on this one node. Inside a Slurm job Open
-  # MPI would otherwise read the job's task count (one, for a job that asks
-  # for cores rather than tasks) as the slot count and refuse -np.
+  # mpirun forks every rank itself. Inside a Slurm job Open MPI would read the job's task count
+  # (one) as the slot count and refuse -np.
   OMPI_MCA_ras=^slurm
   OMPI_MCA_plm=^slurm
   "${APPTAINER}" exec --pwd "${REPO_ROOT}"
@@ -172,9 +161,8 @@ run_with_retries "${NS_RETRIES}" "${OUTPUT_DIR}" "${NS_MAX_NDEAD}" "${NS_NLIVE}"
 # Best effort: never fail a finished run over it.
 uv run scripts/bench.py record "${OUTPUT_DIR}" || true
 
-# Pools first: their loops start a worker again the moment the ranks let go
-# of the FIFOs, and that worker writes its pid file into the directory being
-# removed. The EXIT trap would kill them too, but only after this rm.
+# Pools first: once the ranks let go of the FIFOs their loops start workers again, which write
+# pid files into the directory being removed.
 _sidecar_remove
 rm -rf "${SIMULATE_FIFO_DIR}" "${WSCLEAN_FIFO_DIR}"
 echo "OK: nested-sampling output in ${OUTPUT_DIR}"

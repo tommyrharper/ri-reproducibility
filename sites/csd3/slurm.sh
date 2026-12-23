@@ -1,22 +1,16 @@
 # shellcheck shell=bash  # sourced, so no shebang
 # On a login node a run submits itself as a Slurm job.
 #
-# The run scripts reach this through site_launch (hooks.sh) after claiming
-# their run directory and before sizing anything: inside an allocation (sintr,
-# a batch script) they carry on in place; on a login node they hand the same
-# command to sbatch and leave. The job runs the script again with the
-# run's settings (NS_*, R2D2_*, OUTPUT_DIR, ...; sites/csd3/job-env.sh), so it
-# resolves the same settings the login node would have, against the
-# allocation's cores and memory - and with nothing else of the login node's
-# environment, which on CSD3 reaches into /home.
+# The run scripts reach this through site_launch (hooks.sh) after claiming their run directory
+# and before sizing anything. Inside an allocation they carry on in place; on a login node they
+# hand the same command to sbatch and leave. The job runs the script again with the run's
+# settings (sites/csd3/job-env.sh) and nothing else of the login node's environment, which on
+# CSD3 reaches into /home.
 #
-# Account, partition and time limit are sbatch's own SBATCH_* input variables
-# (`./ri search --account X` sets SBATCH_ACCOUNT, through site_submit); the two
-# that have a sane default get one from site.toml. The time defaults to 12
-# hours, the SL3 cap, because a
-# limit above the caller's service level is refused outright by sbatch and
-# SL1/SL2 can ask for their 36 hours; a run resumes across jobs either way.
-# There is no default account: `mybalance` lists yours.
+# Account, partition and time limit are sbatch's own SBATCH_* variables (`./ri search --account
+# X`, through site_submit); site.toml gives the last two defaults. Time defaults to 12 hours,
+# the SL3 cap: sbatch refuses more outright, and SL1/SL2 can ask for their 36. A run resumes
+# across jobs either way. No default account: `mybalance` lists yours.
 
 ns_should_submit() {
   [ -z "${SLURM_JOB_ID:-}" ] && [ "${NS_SBATCH:-1}" = 1 ] && command -v sbatch >/dev/null 2>&1
@@ -24,23 +18,19 @@ ns_should_submit() {
 
 # ns_submit_run <run dir> <memory> <command...>, memory as rank-budget.sh spells it
 #
-# One node, one task (mpirun forks the ranks), named after the run so squeue
-# and ns_run_is_live can find it, stdout beside the run's own logs. With an
-# explicit NS_MPI_PROCS the job is sized to it; otherwise it takes the node.
-# A sized job may land on one socket; NS_SLURM_SOCKETS=2 spreads its cores
-# over two (one task per socket, mpirun ignores the tasks) and counts the
-# shared memory once per socket, for the R2D2 pool's per-socket checkpoint
-# copies: 56 R2D2 CPUs split 28/28 ran +37% over one socket (round 111), so
-# run-nested-sampling-r2d2.sh defaults to it for sized CPU jobs (round 250).
-# NS_SLURM_GPUS=N (R2D2_DEVICE=cuda sets 1) asks for N GPUs on the ampere
-# partition instead, with the 32 cores per GPU CSD3 allows there: a GPU job is
-# charged in GPU hours, so the cores and their 8000MB each cost nothing extra.
-# The job starts from an empty environment (`--export=NIL`) in
-# sites/csd3/job-env.sh, which builds its own and sources the caller's run
-# settings from `.job-settings.env` in the run directory, so a run script
-# exports OUTPUT_DIR before calling; bench.py submits itself the same way with
-# a directory of its own. sbatch still reads SBATCH_* from this shell. Paths
-# are physical: the job's REPO_ROOT is, and the settings' directories are.
+# One node, one task (mpirun forks the ranks), named after the run so squeue and ns_run_is_live
+# can find it. Sized to an explicit NS_MPI_PROCS, otherwise the whole node. NS_SLURM_SOCKETS=2
+# spreads a sized job's cores over two sockets (one task each, which mpirun ignores) and counts
+# the shared memory once per socket, for the R2D2 pool's per-socket checkpoint copies: 56 CPUs
+# split 28/28 ran +37% over one socket (round 111), so run-nested-sampling-r2d2.sh defaults to
+# it for sized CPU jobs (round 250). NS_SLURM_GPUS=N (R2D2_DEVICE=cuda sets 1) asks for N GPUs
+# on the ampere partition with CSD3's 32 cores each: charged in GPU hours, so cores and memory
+# cost nothing extra.
+#
+# The job starts empty (`--export=NIL`) in sites/csd3/job-env.sh, which sources the run
+# settings from `.job-settings.env` in the run directory, so export OUTPUT_DIR before calling;
+# bench.py submits itself the same way. sbatch still reads SBATCH_* from this shell. Paths are
+# physical, as the job's REPO_ROOT is.
 ns_submit_run() {
   local run_dir="$1" memory="$2" shared=0 sockets="${NS_SLURM_SOCKETS:-1}" cmd size repo="${REPO_ROOT}" settings phys
   shift 2
@@ -103,11 +93,9 @@ ns_submit_run() {
 
 # ns_enter_job_env <run dir> <command...>
 #
-# A run started inside an allocation it did not submit - `sintr`, a batch
-# script of the caller's own - carries that shell's environment, which is the
-# login node's, /home and all. So it hands itself to job-env.sh the way a
-# submitted job starts, with the run's settings saved beside it, once:
-# job-env.sh exports RI_JOB_ENV. Outside an allocation this does nothing;
+# A run started inside an allocation it did not submit (`sintr`, the caller's own batch script)
+# carries the login node's environment, /home and all. So it hands itself to job-env.sh as a
+# submitted job does, once: job-env.sh exports RI_JOB_ENV. Does nothing outside an allocation;
 # NS_JOB_ENV=0 keeps the caller's environment. Callers export OUTPUT_DIR first.
 ns_enter_job_env() {
   local run_dir="$1" repo="${REPO_ROOT}" phys
@@ -123,11 +111,10 @@ ns_enter_job_env() {
   exec /bin/bash "${repo}/sites/csd3/job-env.sh" "${run_dir}/.job-settings.env" "$@"
 }
 
-# ns_expand_hostlist <list> [<count>]: one host per line from a Slurm hostlist
-# such as SLURM_JOB_NODELIST (cpu-q-[83-84,90],gpu-q-1), keeping zero padding -
-# without `scontrol show hostnames`, which this repo does not call from a job.
-# <count> stops after that many: `| head -n` SIGPIPEd it under pipefail, so
-# --nodes 2 in a 4-node allocation died at once with 141 (round 292).
+# ns_expand_hostlist <list> [<count>]: one host per line from a Slurm hostlist such as
+# cpu-q-[83-84,90],gpu-q-1, keeping zero padding. Not `scontrol show hostnames`, which this
+# repo does not call from a job. <count> stops after that many: `| head -n` SIGPIPEd it under
+# pipefail (round 292).
 ns_expand_hostlist() {
   local item prefix body range lo hi n left="${2:--1}"
   # Commas inside brackets become ';' so the top-level ones split items.

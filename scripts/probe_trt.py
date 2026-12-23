@@ -1,17 +1,15 @@
-"""Time R2D2's U-Net through TensorRT's own Python API beside CUDA 13 torch (docs/csd3-speed.md, round 169).
+"""Time R2D2's U-Net through TensorRT's own Python API beside CUDA 13 torch
+(docs/csd3-speed.md, round 169).
 
-Round 168 ran TensorRT through onnxruntime-gpu, a CUDA 12 stack that cannot
-share a process with the image's torch. This is the integration route instead:
-tensorrt-cu13 (on PYTHONPATH) in the same process as torch, the engine run on
-torch's device buffers on torch's stream, as r2d2_serve's pool would.
-ONNX is the exported net (r2d2_serve's models/<key>/N1.onnx), ENGINE the plan
-file to build it into (built when missing, TF32 off, 1x2x32x32), REF the .npz
-of round 168 (x and y from CPU ORT). EAGER=1 times torch eager in the same
-process instead (checkpoint at /checkpoints, as probe_unet_forward.py) and also
-reports TensorRT against it. N forwards; START (epoch seconds) holds the timed
-loop so P copies overlap:
-    for i in $(seq 19); do apptainer exec --nv ... python3 probe_trt.py & done; wait
-"""
+tensorrt-cu13 (on PYTHONPATH) in torch's process, on its device buffers and stream, as
+r2d2_serve's pool would; round 168's onnxruntime-gpu route is CUDA 12 and cannot share that
+process. ONNX is the exported net (r2d2_serve's models/<key>/N1.onnx), ENGINE its plan file
+(built when missing, TF32 off, 1x2x32x32), REF round 168's .npz (x and y from CPU ORT). EAGER=1
+times torch eager instead (checkpoint at /checkpoints) and reports TensorRT against it.
+
+N forwards; START (epoch seconds) holds the timed loop so P copies overlap:
+
+for i in $(seq 19); do apptainer exec --nv ... python3 probe_trt.py & done; wait"""
 import os, sys, time
 import numpy as np
 import torch

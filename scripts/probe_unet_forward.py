@@ -1,20 +1,22 @@
 """Time R2D2's U-Net forward alone, 32x32, one checkpoint (docs/csd3-speed.md, round 11).
 
 Inside r2d2.sif with the checkpoints at /checkpoints:
-    python3 scripts/probe_unet_forward.py
-B batches B images per forward (prints ms per image). DIM, N (forwards),
-T (torch threads) and DEV (cpu or cuda; csd3-speed.md, round 117) as named;
-START (epoch seconds) holds the timed loop until then, so P copies overlap.
-GRAPH=1 (cuda only) replays the forward from a captured CUDA graph (round 122).
-TF32 (default 1, torch's own) 0 computes float32 convolutions as r2d2_serve does;
-BENCH=1 sets cudnn.benchmark; CL=1 runs channels_last (round 125);
-DET=1 sets cudnn.deterministic (round 127). BF16=1 (cpu) runs the forward under
-bfloat16 autocast, AMX on sapphire (round 134), BF16=2 with the weights cast to
-bfloat16 once; maxrel_fp32 is then its error. COMPILE=<mode> (cuda) runs
-torch.compile(mode=<mode>), needing a C compiler in CC for Triton; KERN=1 prints
-the CUDA kernels one forward launches (round 166). Run P copies at once to see what a full node does:
-    for i in $(seq 24); do apptainer exec ... python3 probe_unet_forward.py & done; wait
-"""
+
+python3 scripts/probe_unet_forward.py
+
+B images per forward (prints ms per image), N forwards, T torch threads, DIM, DEV cpu or cuda. START
+(epoch seconds) holds the timed loop, so P copies overlap and show what a full node does:
+
+for i in $(seq 24); do apptainer exec ... python3 probe_unet_forward.py & done; wait
+
+cuda: GRAPH=1 replays a captured CUDA graph (round 122); TF32=0 computes float32 convolutions
+as r2d2_serve does (default 1, torch's own); BENCH=1 sets cudnn.benchmark; CL=1 runs
+channels_last (round 125); DET=1 sets cudnn.deterministic (round 127); COMPILE=<mode> runs
+torch.compile, needing a C compiler in CC; KERN=1 prints the kernels one forward launches
+(round 166).
+
+cpu: BF16=1 runs under bfloat16 autocast, AMX on sapphire (round 134), BF16=2 with the weights
+cast once; maxrel_fp32 is then its error."""
 import os, sys, time
 import torch
 sys.path.insert(0, "/opt/r2d2/R2D2-RI/src")
