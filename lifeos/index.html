@@ -194,7 +194,7 @@ async function rebuildReport() {
 // --- one run -------------------------------------------------------------------
 
 function facts(pairs) {
-  return h('dl', { className: 'facts card' }, pairs.filter(p => p[1] != null && p[1] !== '').flatMap(([k, v]) => [h('dt', { textContent: k }), h('dd', { textContent: String(v) })]));
+  return h('dl', { className: 'facts card' }, pairs.filter(p => p[1] != null && p[1] !== '').flatMap(([k, v]) => [h('dt', { textContent: k.replaceAll('_', '_\u200b') }), h('dd', { textContent: String(v) })]));
 }
 const fixed = v => typeof v !== 'number' ? v : Number.isInteger(v) ? num(v) : Math.abs(v) >= 1e5 ? v.toExponential(3) : String(Number(v.toPrecision(4)));
 const hz = v => v >= 1e9 ? `${fixed(v / 1e9)} GHz` : `${fixed(v / 1e6)} MHz`;
