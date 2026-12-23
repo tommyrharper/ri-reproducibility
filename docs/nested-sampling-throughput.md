@@ -25,10 +25,9 @@ PolyChord's administrator and never evaluates a likelihood. See
 [rank 0 is not a worker](#rank-0-is-not-a-worker) below, which is also why the
 figures on this page are not the ones it was first written with.
 
-PolyChord's own sampling is not in that remainder in any meaningful quantity -
-it is a Cholesky decomposition and a live-point insertion per iteration
-against seconds to tens of seconds of imaging. What the remainder is, almost
-entirely, is ranks with nothing to do.
+The remainder is almost entirely ranks with nothing to do: PolyChord's own
+sampling is a Cholesky decomposition and a live-point insertion per iteration,
+against seconds to tens of seconds of imaging.
 
 ## The finding: the ranks were idle a third to a half of the run
 
@@ -40,28 +39,21 @@ Measured across the runs on disk before any of this changed:
 | `wsclean-vlaa-20260827T190109Z` | 20 | 50 | 10 | 501s | 47% |
 | `wsclean-vlaa-20260827T201926Z` | 20 | 50 | 10 | 290s | 71% |
 
-Two things to read off that. Half the machine was idle. And the same settings
-gave 47% and 71% on two consecutive runs - the throughput was not just low, it
-was not repeatable, which is what makes a run's remaining time impossible to
-predict.
+Half the machine was idle, and the same settings gave 47% and 71% on two
+consecutive runs, which makes a run's remaining time impossible to predict.
 
-Reconstructing the 14-hour R2D2 run's timeline shows the shape of it. Each
-evaluation directory's `metrics.json` mtime is when that evaluation finished,
-and its `timing` block is how long it took, so the two give an interval per
-evaluation; counting overlapping intervals gives how many ranks were busy at
-any moment. Over that run:
+The 14-hour R2D2 run's timeline shows why. Each evaluation's `metrics.json`
+mtime is when it finished and its `timing` block how long it took; counting
+overlapping intervals gives how many ranks were busy at any moment:
 
 ```
 concurrency:  1 rank busy 17% of the time,  2 busy 11%,  15 busy 37%
 mean 8.7 of the 15 workers
 ```
 
-Bimodal, not a uniform 58%: the ranks were either all working or nearly all
-stopped. Plotted against time it is a sawtooth - every rank starts together,
-they finish staggered, the last one finishes minutes after the first, and only
-then does the next round start.
-
-That is a barrier, and PolyChord names it in its own run header:
+The ranks were either all working or nearly all stopped: every rank starts
+together, the last finishes minutes after the first, and only then does the
+next round start. That is a barrier, and PolyChord names it in its run header:
 
 ```
 Synchronous parallelisation
@@ -115,29 +107,19 @@ A/B on WSClean, same seed within each pair, 15 ranks, `--nlive 50
 | 99 | synchronous | 293.2s | 72% | 440 | 0.666 | 0.024697 ± 0.000030 |
 | 99 | **asynchronous** | **245.7s** | **98%** | 502 | **0.489** | 0.024709 ± 0.000031 |
 
-Three pairs, no exceptions: **27-33% less wall clock per dead point**, rank
-utilisation 68-72% -> 97-98%. The asynchronous runs went *further* as well as
-faster - each ran to the same termination criterion and got ~60 more dead
-points out of it, so the raw wall-clock column understates the gain.
+**27-33% less wall clock per dead point** on all three pairs, and rank
+utilisation 68-72% -> 97-98%. The asynchronous runs also got ~60 more dead
+points out of the same termination criterion, so the raw wall-clock column
+understates the gain.
 
-Two things beyond the headline are worth noting.
-
-The likelihood calls per dead point barely moved (19.0 synchronous, 19.1
-asynchronous), so the extra points are not bought by sampling more cheaply -
-asynchronous mode is not doing less work per point, it is doing the same work
-on more cores.
-
-And the utilisation is *steady*: 97, 98, 98 against 68, 69, 72, and against
-47% and 71% on two historical 20-rank runs at the same settings. The
-straggler tail is where the run-to-run variance in throughput was coming from,
-so removing it makes a run's remaining time predictable as well as shorter.
-The evidences agree to within 0.5 sigma on every pair.
-
+- Likelihood calls per dead point barely moved (19.0 synchronous, 19.1
+  asynchronous), so the extra points are not bought by sampling more cheaply.
+- Utilisation is steady: 97, 98, 98 against 68, 69, 72, and against 47% and
+  71% on two historical 20-rank runs at the same settings. The straggler tail
+  caused the run-to-run variance, so remaining time is now predictable.
+- The evidences agree to within 0.5 sigma on every pair.
 
 ## What asynchronous mode gives up
-
-It is not free, and the reason it is not upstream's default is worth stating
-rather than burying:
 
 - **The order points are incorporated is completion order, not issue order.**
   A chain seeded from an older likelihood contour can come back after the
@@ -149,13 +131,11 @@ rather than burying:
   it scores would bias the result**, by under-representing the slow corner of
   the parameter space. Synchronous mode has no such coupling.
 
-For this repo that is an acceptable trade and it is worth being clear why.
-The point of these runs is to find where the imagers fail, and the run is
-scored by where the sampler concentrates, not by an evidence integral quoted
-to its error bar. The two modes' evidences agreed within their own
-uncertainties on every pair measured (above). A run whose result has to be
-defensible as a *measurement of Z* should be started with `--synchronous`, and
-`summary.json`'s `polychord.synchronous` records which mode any run used.
+That is acceptable here: these runs look for where the imagers fail, scored by
+where the sampler concentrates, not by an evidence integral quoted to its
+error bar. Start a run whose result must be defensible as a *measurement of Z*
+with `--synchronous`; `summary.json`'s `polychord.synchronous` records which
+mode a run used.
 
 ## What was ruled out
 
@@ -184,8 +164,6 @@ used N, understating utilisation by 7% at 15 ranks; `worker_procs()` and the
 figures above correct that. The asynchronous pairs are 97-98% busy, not
 91-92%; the barrier gain remains 27-33%, leaving no meaningful idle time at
 these settings.
-
-Use command above to read utilisation off a run.
 
 ## The administrator burns a hardware thread, and nothing tried gets it back
 
@@ -224,20 +202,16 @@ throughput**, so none of them shipped:
   not (its `ni` really is 19 and it really is descheduled under load), is also
   within noise. The thread it gives up is not one the workers can use.
 
-The last two are the same result seen twice, and the section below says why:
-this host is already past the point where another worker is worth much, so
-freeing a thread for one buys nothing. That may not hold on a bigger box or a
-cheaper likelihood, and the thing to carry forward is the measurement rather
-than the verdict - `ps -o pcpu,ni` across the ranks plus `evals/s` from
-`summary.json` is enough to re-run any of it in ten minutes.
+The next section says why: this host is already past the point where another
+worker is worth much. That may not hold on a bigger box or a cheaper
+likelihood; `ps -o pcpu,ni` across the ranks plus `evals/s` from
+`summary.json` re-runs any of it in ten minutes.
 
 ## What is left: the evaluation gets more expensive the more workers there are
 
-With the idle time gone, scaling a run is no longer about keeping the workers
-busy - they are 96-99% busy at every rank count. It is about what a worker
-gets done while it is busy, and that falls off sharply. One WSClean search per
-row, same seed (4242), same settings (`--nlive 50 --num-repeats 10`), only
-`--mpi-procs` changed:
+Workers are 96-99% busy at every rank count, but what each gets done falls off
+sharply. One WSClean search per row, same seed (4242), same settings
+(`--nlive 50 --num-repeats 10`), only `--mpi-procs` changed:
 
 | workers | evals/s | evals/s per worker | simulate | `wsclean` | per evaluation | utilisation |
 |---:|---:|---:|---:|---:|---:|---:|
@@ -279,9 +253,6 @@ What to take from it when sizing a bigger run:
   at the default rank count (`./ri profile <run>`).
 
 ## Where the evaluation's time actually goes
-
-The section above ends on "anything that makes one evaluation cheaper is now
-worth more than anything that adds a worker". This one takes that apart.
 
 The measurements below replay a real run's `wsclean` commands instead of
 starting searches: `results/nested-sampling/<run>/summary.json` records the
