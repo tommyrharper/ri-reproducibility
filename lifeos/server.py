@@ -477,6 +477,11 @@ def copy_reports() -> None:
         threading.Thread(target=rsync_reports, daemon=True).start()
 
 
+def rsync(flags: str, path: str, *args: str, timeout: int) -> subprocess.CompletedProcess[str]:
+    ssh = f"ssh -o BatchMode=yes -o ControlMaster=no -o ControlPath={path}"
+    return subprocess.run(["rsync", flags, "--timeout=120", "-e", ssh, *args], capture_output=True, text=True, timeout=timeout)
+
+
 def rsync_reports() -> None:
     copy_state["began"] = time.time()
     try:
@@ -485,9 +490,7 @@ def rsync_reports() -> None:
             raise Refused("not connected to CSD3")
         source = settings()["repo"].removeprefix("~/")  # rsync starts in the home directory
         # no --delete: a report cleaned off CSD3 stays readable here. -u: nor is a page built here since replaced
-        done = subprocess.run(["rsync", "-rtzu", "--timeout=120", "-e", f"ssh -o BatchMode=yes -o ControlMaster=no -o ControlPath={path}",
-                               f"csd3:{source}/reports/nested-sampling-report/", f"{CSD3_REPORT}/"],
-                              capture_output=True, text=True, timeout=3600)  # fmt: skip
+        done = rsync("-rtzu", path, f"csd3:{source}/reports/nested-sampling-report/", f"{CSD3_REPORT}/", timeout=3600)
         copy_state["error"] = done.stderr.strip()[-300:] if done.returncode else ""
     except (Refused, OSError, subprocess.TimeoutExpired) as e:
         copy_state["error"] = str(e)
@@ -652,10 +655,8 @@ def copy_chains(name: str, path: str) -> None:
     source = settings()["repo"].removeprefix("~/")
     (CSD3_CHAINS / name).mkdir(parents=True, exist_ok=True)
     keep = ("/parameter-space.json", "/chains/", "/chains/*_dead-birth.txt", "/chains/*_phys_live-birth.txt", "/chains/*.paramnames")
-    done = subprocess.run(["rsync", "-rtzm", "--timeout=120", "-e", f"ssh -o BatchMode=yes -o ControlMaster=no -o ControlPath={path}",
-                           *(f"--include={k}" for k in keep), "--exclude=*",
-                           f"csd3:{source}/results/nested-sampling/{name}/", f"{CSD3_CHAINS / name}/"],
-                          capture_output=True, text=True, timeout=1800)  # fmt: skip
+    done = rsync("-rtzm", path, *(f"--include={k}" for k in keep), "--exclude=*",
+                 f"csd3:{source}/results/nested-sampling/{name}/", f"{CSD3_CHAINS / name}/", timeout=1800)  # fmt: skip
     if done.returncode:
         raise Refused(f"could not copy {name} from CSD3: {done.stderr.strip()[-300:]}")
 
