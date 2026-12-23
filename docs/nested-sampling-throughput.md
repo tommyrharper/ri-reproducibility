@@ -330,8 +330,6 @@ CPUs 12-19 are eight single-threaded E-cores.
 | 20, unpinned | 20 | 56.6 |
 | 12, unpinned | 12 | 45.3 |
 
-Two things fall out of that table:
-
 - **The parts do not add up.** 6 P-cores alone do 39.7 evals/s and 8 E-cores
   alone do 26.8, but the same 14 workers together do 43.3, not 66.5. Nothing
   is idle and nothing is scheduled badly. This was read as last-level cache
@@ -367,8 +365,6 @@ the working tree.
 | `-no-small-inversion` | 7.2 | 54.9 | slower |
 | `-abs-mem 0.05` | 7.3 | 56.1 | slower |
 
-Two are worth spelling out.
-
 **Disk is not the bottleneck.** An evaluation directory is ~1.9MB and a
 20-worker run writes ~100MB/s of them, which sounds like something until you
 copy them all to `/dev/shm` and measure no difference. The host's NVMe and the
@@ -391,19 +387,16 @@ gridding error, and the objective this search maximises *is* the image RMS,
 which these runs measure between 0.1 and 25mJy. The knob would be moving the
 thing being searched for.
 
-Worth noticing while passing: the *default* 1e-4 is 100µJy against a 1 Jy
-peak, and some evaluations report an off-source RMS below that. Those numbers
-are the gridder's own error floor, not the imager's noise. That is a
-parameter-space concern rather than a throughput one, but it is the reason
-this flag is not a free 5%.
+The *default* 1e-4 is 100µJy against a 1 Jy peak, and some evaluations report
+an off-source RMS below that: the gridder's own error floor, not the imager's
+noise.
 
 ## The other half: the simulate stage spends 13-22ms predicting a constant
 
-`wsclean` is 69-70% of the worker-time budget, and the sections above are all
-about it. The other 28% is the MeqTrees simulate. Replaying a run's recorded
-`simulate` argv the same way - `summary.json` records those too, and the
-meqtrees sidecar answers them over the same per-rank FIFOs a real run uses -
-breaks a serial simulate down as:
+`wsclean` is 69-70% of the worker-time budget; the other 28% is the MeqTrees
+simulate. Replaying a run's recorded `simulate` argv the same way
+(`summary.json` records those too, and the meqtrees sidecar answers them over
+the same per-rank FIFOs) breaks a serial simulate down as:
 
 | | per evaluation |
 |---|---:|
@@ -427,12 +420,10 @@ So the predict is ~13ms of fixed meqserver round trip and MS open plus ~0.85ms
 per timeslot of `VisDataMux` tile handling, and approximately none of it is the
 RIME arithmetic.
 
-That would be worth attacking on its own. It is worth more than that, because
-of what the arithmetic actually produces. `point_source_forest.py` hands Meow
-the phase centre `Direction` object itself when the source offset is zero, so
-no K-Jones phase shift is applied and the brightness matrix reaches the sinks
-unchanged. Read the `DATA` column back after a predict and every row, timeslot
-and channel holds the same number:
+`point_source_forest.py` hands Meow the phase centre `Direction` object itself
+when the source offset is zero, so no K-Jones phase shift is applied and the
+brightness matrix reaches the sinks unchanged. Read the `DATA` column back
+after a predict and every row, timeslot and channel holds the same number:
 
 ```
 {'chan': 1, 'mins': 0.3,  'f0': 5.4e10} unique rows: 1 [[1. +0.j 0.+0.j 0.+0.j 1. +0.j]]
@@ -470,11 +461,9 @@ ranks, three seeds, the two meqtrees images alternating:
 | 7 | 43.97 | 50.92 | **+15.8%** | 106.2ms -> 38.1ms | +3.8% |
 | 99 | 43.30 | 52.06 | **+20.2%** | 106.1ms -> 38.4ms | +1.7% |
 
-Tighter than any A/B on this page so far - three seeds inside five points of
-each other, against the 10% run-to-run swing everything else here has had to
-fight. The `wsclean` column is the memory wall taking a cut back: freeing 45ms
-of one worker gives the other 18 more bandwidth to compete for, so the imaging
-gets 2-4% slower and the run still comes out 16-20% ahead.
+The three seeds agree within five points, against the usual 10% run-to-run
+swing. The `wsclean` column is the memory wall taking a cut back: freeing 45ms
+of one worker gives the other 18 more bandwidth to compete for.
 
 **It does not move the science.** Running the same argv and seed through the
 old image and the new one gives Measurement Sets whose `DATA`, `UVW`,
@@ -501,13 +490,11 @@ A run's evaluations get steadily more expensive as it goes. Across all 27
 WSClean runs on disk, the last tenth of a run's evaluations cost a **median of
 1.17x** the first tenth (range 1.11-1.34), and not one run bucks it.
 
-It is not thermal throttling, disk fill or a leak. It is what nested sampling
-is for. `channel_count` averages 4.6 in a run's first tenth and 7.4 in its
-last, while `observation_minutes` barely moves (12.5 -> 11.2): the sampler
-contracts onto the corner of the parameter space that maximises
-`total_rms_jy`, that corner has the most channels, and an evaluation's cost is
-roughly linear in its visibility count. A run gets slower because it is
-succeeding.
+It is not thermal throttling, disk fill or a leak. `channel_count` averages 4.6
+in a run's first tenth and 7.4 in its last, while `observation_minutes` barely
+moves (12.5 -> 11.2): the sampler contracts onto the corner of the parameter
+space that maximises `total_rms_jy`, that corner has the most channels, and an
+evaluation's cost is roughly linear in its visibility count.
 
 Two consequences for planning a bigger run:
 
