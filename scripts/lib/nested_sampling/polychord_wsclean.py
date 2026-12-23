@@ -178,12 +178,9 @@ def tune_settings(
 ) -> list[tuple[dict[str, Any], float | None]]:
     """Minimise `score` in at most `budget` calls; every call made, in order.
 
-    The starts, then a compass search from the best of them: one knob at a
-    time, each way, keeping any improvement, and halving the steps after a
-    sweep that found none. No randomness: PolyChord needs the likelihood to be
-    a function of the point, so the same point must tune the same way.
-    `score` returns None for settings that failed.
-    """
+    The starts, then a compass search from the best: one knob at a time, each way, halving the
+    steps after a sweep that found nothing. No randomness: PolyChord needs the likelihood to be
+    a function of the point. `score` returns None for settings that failed."""
     trace: list[tuple[dict[str, Any], float | None]] = []
     seen: set[str] = set()
     best: dict[str, Any] | None = None
@@ -292,11 +289,9 @@ def evaluate(
             "timing": {"simulate_seconds": simulate_seconds},
         })
 
-    # R2D2 sizes its pixels from the data; WSClean has to be told. Reading the
-    # figure the simulator recorded keeps the two imaging the same sky - see
-    # image_pixel_size_arcsec() in common.py.
-    # Everything below is written beside the MS: tmpfs scratch when the run
-    # has one, which publish_evaluation_scratch() empties at scoring.
+    # WSClean has to be told the pixel size R2D2 works out from the data, so the two image the
+    # same sky (image_pixel_size_arcsec() in common.py). Everything below is written beside the
+    # MS, in tmpfs scratch when the run has one.
     work_dir = ms_path.parent
     simulation = json.loads((work_dir / "simulation.json").read_text())
     if "max_proj_baseline_lambda" not in simulation["observation"]:
@@ -665,12 +660,9 @@ def main() -> None:
                 salvage_evaluation_logs(eval_dir)
                 abort_run(str(exc))
             except (Exception, SystemExit):
-                # Anything else is a bug in this file, and a bug here used to
-                # hang the job rather than end it. PolyChord calls the
-                # likelihood from Fortran, so the traceback unwinds this rank
-                # only and every other rank waits forever in a collective that
-                # never completes: every core busy, nothing landing, and
-                # run_with_retries never even reached because nothing exited.
+                # Anything else is a bug in this file. PolyChord calls the likelihood from
+                # Fortran, so the traceback unwinds this rank only and the others would wait
+                # forever in a collective: abort instead.
                 salvage_evaluation_logs(eval_dir)
                 abort_run(traceback.format_exc())
             cache[key] = float(record["objective"])

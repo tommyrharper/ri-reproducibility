@@ -724,10 +724,9 @@ def supervised(owned: list[dict[str, object]],
     if not pools:
         return None
     alive = {int(p["pid"]): p for p in processes if p["alive"]}
-    # A pool's shell sits under the `Apptainer runtime parent` its exec left
-    # behind, and that under the run script; the shell's own subshells are one
-    # hop further down. A run script that is gone leaves the pool on init or
-    # a subreaper, which is not a run script.
+    # A pool's shell sits under the `Apptainer runtime parent`, and that under the run script;
+    # its own subshells are one hop further down. With the run script gone, the pool is left on
+    # init or a subreaper.
     for pool in pools:
         pid = int(pool.get("ppid", 0) or 0)
         for _ in range(4):
@@ -846,9 +845,8 @@ def describe(run_dir: Path, processes: list[dict[str, object]],
     idle = scan["last_activity_seconds"]
     complete = summary_is_complete(run_dir)
 
-    # Finished and dead runs both stop writing, while new runs may not have
-    # written yet. `watched` is the startup signal: the worker pools are up
-    # before the ranks and stay up between self-healed restarts, for as long
+    # Finished and dead runs both stop writing, and new ones may not have written yet.
+    # `watched` is the startup signal: the worker pools are up before the ranks and for as long
     # as the run script is alive.
     run_stage = stage(run_dir)
     if complete:
@@ -970,9 +968,8 @@ def describe(run_dir: Path, processes: list[dict[str, object]],
                 "every forward runs on the CPU at a fraction of the GPU rate; stopping it "
                 f"and running ./ri resume {resume_target(run_dir)} starts a new server"
             )
-    # A run whose shell was killed keeps going and keeps looking healthy - the
-    # one thing it has lost is invisible in every other number here, and only
-    # shows up as the crash it never came back from.
+    # A run whose shell was killed keeps going and looks healthy; what it has lost shows only
+    # as the crash it never comes back from.
     if watched is False:
         warnings.append(
             "the shell that started this run is gone - the run is still going inside "
@@ -1066,12 +1063,10 @@ def describe(run_dir: Path, processes: list[dict[str, object]],
                            if status in ("healthy", "stalled", "starting", "restarting") else None),
         "warnings": warnings,
         **scan,
-        # A rank with scratch builds its evaluation in /dev/shm and puts
-        # nothing on the run directory until it is scored (docs/csd3-speed.md,
-        # round 14), so a live run has no directories to count. Little's law
-        # does it instead: imaging seconds per elapsed second is the number of
-        # evaluations held at once. Live runs only - a dead run's leftover
-        # directories are the count.
+        # A rank with scratch puts nothing on the run directory until an evaluation is scored
+        # (docs/csd3-speed.md, round 14), so a live run has no directories to count. Little's
+        # law: imaging seconds per elapsed second is the number held at once. A dead run's
+        # leftover directories are the count.
         "in_flight": (max(int(scan["in_flight"]),
                           round(float(scan["recent_busy_ranks"] or scan["busy_ranks"] or 0)))
                       if ranks or job == "RUNNING" else scan["in_flight"]),
@@ -1245,10 +1240,9 @@ def render(run: dict[str, object]) -> None:
                        f"{format_elapsed(float(past['bucket_seconds']))} slice")))
     cost = run["seconds_per_evaluation"]
     if cost is not None:
-        # As a percentage of the ranks the run was given, clamped: an
-        # evaluation is banked at the moment it finished while its cost was
-        # spent before that, so a window can hold more imaging seconds than it
-        # had rank-seconds to spend and the raw ratio would print "23 of 16".
+        # As a percentage of the run's ranks, clamped: an evaluation is banked when it finishes
+        # but spent its cost before, so a window can hold more imaging seconds than
+        # rank-seconds and print "23 of 16".
         procs = total_ranks(settings) or (str(run["ranks"]) or "")
         def _busy(value: object) -> str:
             if value is None or not str(procs).isdigit() or int(procs) <= 0:
@@ -1536,11 +1530,8 @@ def report_once(args: argparse.Namespace) -> int:
         directories = [resolve(args.run, processes)]
     else:
         directories = default_directories(processes, jobs)
-    # One sample interval for every run being reported, not one each: only a
-    # run with live processes is sampled at all, and there is rarely more than
-    # one. A report over finished runs costs nothing. Everything the run owns
-    # rather than only its ranks, because the ranks wait while the imager
-    # workers do the work - sampling only the ranks measures the waiting.
+    # One sample interval for all runs: only a run with live processes is sampled. Everything
+    # the run owns, not only its ranks, which wait while the imager workers do the work.
     busy = cpu_busy_fractions(
         [int(p["pid"]) for d in directories for p in run_processes(d, processes)])
     # Before the runs, not after: the host's memory-pressure reading is what
@@ -1660,13 +1651,10 @@ def self_check() -> None:
                         "args": f"python3 r2d2_serve.py --fifo-dir {marker}/.r2d2-workers"}
             assert run_processes(named, self_named + [stranger]) == [stranger]
 
-            # A run whose shell was SIGKILLed keeps going - the ranks are
-            # mpirun's children, not the shell's - and loses only the thing no
-            # other number here can see: `run_with_retries`. The pool shell's
-            # ancestors are searched for a run script rather than checked for
-            # pid 1, because a reparented orphan lands on whatever subreaper
-            # the session has; the `Apptainer runtime parent` in between is
-            # what apptainer exec leaves behind.
+            # A run whose shell was SIGKILLed keeps going, since the ranks are mpirun's
+            # children, and loses only `run_with_retries`. The pool shell's ancestors are
+            # searched for a run script rather than checked for pid 1, because an orphan lands
+            # on whatever subreaper the session has, below an `Apptainer runtime parent`.
             client = {"pid": -8, "ppid": -7, "alive": True, "elapsed_seconds": 1.0,
                       "cpu_seconds": 1.0, "rss_mb": 5,
                       "args": f"/usr/bin/sh -c for fifo in ... sh {marker}/.wsclean-workers"}
@@ -2275,15 +2263,11 @@ def self_check() -> None:
             just_died = describe(live, [], 600.0)
             assert just_died["status"] == "stopped", just_died
             assert any("./ri resume" in w for w in just_died["warnings"]), just_died
-            # ...and no ranks *yet* is neither. A worker pool under a live run
-            # script is the run saying it has started, and every second of
-            # that used to headline STOPPED and offer `./ri resume` on a run
-            # that was fine. The mtimes here are already past stale_seconds,
-            # so only the pool can tell the two apart. `live` already has
-            # evaluations and a checkpoint (RESTARTING, a self-heal
-            # mid-search); a run with nothing of its own written yet is a
-            # genuine first start (STARTING) and the case the whole rule
-            # exists for.
+            # ...and no ranks *yet* is neither: a worker pool under a live run script says it
+            # has started, where this used to headline STOPPED and offer `./ri resume`. The
+            # mtimes are already past stale_seconds, so only the pool tells them apart. `live`
+            # already has evaluations and a checkpoint (RESTARTING); a run with nothing written
+            # yet is a first start (STARTING).
             exec_client = [p for p in not_ranks if p["pid"] in (91, 92)]
             launcher = [p for p in not_ranks if p["pid"] == 89]
             restarting = describe(live, exec_client + launcher, 5.0)
@@ -2306,9 +2290,8 @@ def self_check() -> None:
             dead_start = describe(fresh, launcher, 5.0)
             assert dead_start["status"] == "stopped", dead_start
             assert any("./ri resume" in w for w in dead_start["warnings"]), dead_start
-            # On a login node the job is on a compute node whose processes
-            # this host cannot see, so the queue is what says the run is going,
-            # and what it has written to the shared filesystem says how well.
+            # On a login node the job's processes are on another host, so the queue says
+            # whether the run is going and the shared filesystem how well.
             try:
                 queued_jobs = lambda: {live.name: "RUNNING"}  # noqa: E731
                 remote = describe(live, [], 5.0)
@@ -2784,11 +2767,9 @@ def self_check() -> None:
             assert fast_report["stall_threshold_seconds"] == MIN_STALL_GAP_SECONDS
             assert fast_report["stall_count"] == 0, fast_report
 
-            # Host swap, against the real /proc/meminfo: reported and never
-            # warned on, because swap in use may date from days ago and cost
-            # nothing since - what is actionable is whose pages are out there,
-            # and that is the per-run warning above. The line is suppressed
-            # entirely on a host with no swap rather than printing 0.0 of 0.0.
+            # Host swap, against the real /proc/meminfo: reported, never warned on, because it
+            # may date from days ago; the per-run warning above says whose pages are out. No
+            # line at all on a host with no swap.
             host = host_report()
             with_swap_host = dict(host, swap_total_mb=32768, swap_used_mb=5222)
             rendered_host = io.StringIO()
@@ -2910,18 +2891,15 @@ def self_check() -> None:
                 shutil.rmtree(target) if target.is_dir() else target.unlink()
                 assert not is_run_directory(stray), artifact
             shutil.rmtree(stray)
-            # But a run with ranks outranks every newer one that has none:
-            # `live` is the oldest directory here and the only one running, and
-            # it is the run the report exists to be about. `ranks` carry its
-            # --output-dir; `processes` (a bare `sh`) carry nobody's.
+            # A run with ranks outranks every newer one without: `live` is the oldest directory
+            # here and the only one running. `ranks` carry its --output-dir; `processes` (a
+            # bare `sh`) carry nobody's.
             processes = [{"pid": 4242, "alive": True, "elapsed_seconds": 1.0,
                           "cpu_seconds": 0.0, "rss_mb": 0, "args": "sh"}]
             assert resolve(None, ranks).name == live.name
             assert resolve(None, processes).name == newest.name
-            # Ranks, not every process carrying the run directory: a killed
-            # run's pool workers outlive it holding ~3.4GB each, and
-            # defaulting to a dead run because it leaked them would show
-            # the wrong run for exactly as long as nobody reaped them.
+            # Ranks, not every process carrying the run directory: a killed run's pool workers
+            # outlive it, and would make a dead run the default until somebody reaped them.
             leftover = [p for p in not_ranks if "r2d2_serve.py" in str(p["args"])]
             assert leftover and resolve(None, leftover).name == newest.name
             # Two live runs: the newer wins.
@@ -2986,15 +2964,11 @@ def self_check() -> None:
                 assert orphan_abroad["supervised"] is False, orphan_abroad
                 assert f"./ri resume {foreign.resolve()} after it does" \
                     in orphan_abroad["warnings"][0], orphan_abroad["warnings"]
-            # mpirun carries --output-dir too and is not a rank, but it does
-            # count: a run that has started and has
-            # no ranks yet is a run, and on an R2D2 search that is minutes of
-            # sixteen workers loading ~3.4GB models each. Leaving it off the
-            # default report is what makes another session's "12GB available"
-            # have no owner. The cost is that a run whose ranks have all gone
-            # is listed for as long as its client takes to exit, where it
-            # headlines STARTING or RESTARTING rather than STOPPED -
-            # sub-second, against minutes of a healthy run being invisible.
+            # mpirun carries --output-dir too and is not a rank, but it counts: an R2D2 run
+            # spends minutes loading ~3.4GB a worker before it has ranks, and leaving it out
+            # makes that memory look ownerless. The cost is that a run whose ranks have all
+            # gone is listed, as STARTING or RESTARTING, for the sub-second its client takes to
+            # exit.
             assert default_directories(not_ranks) == [live], \
                 default_directories(not_ranks)
             # Sidecar workers still do not count.
@@ -3007,11 +2981,9 @@ def self_check() -> None:
             assert resolve(fast.name, ranks).name == fast.name
             shutil.rmtree(newest)
 
-            # And the whole thing renders and scores. Into a sink, because what
-            # is checked is that both forms run and reach the right exit status,
-            # not what they print. The host is stubbed healthy: whether the
-            # machine running the check happens to be short of memory is not
-            # what is under test.
+            # And the whole thing renders and scores. Into a sink: both forms must run and
+            # reach the right exit status. The host is stubbed healthy, since this machine's
+            # memory is not under test.
             import contextlib
             import io
 

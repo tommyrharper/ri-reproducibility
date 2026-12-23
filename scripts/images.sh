@@ -1,20 +1,14 @@
 #!/usr/bin/env bash
 # Make the images' SIF files, and carry them to a site without Docker.
 #
-#   scripts/images.sh sif [NAME...]  # Docker host: this tree's images -> SIF_DIR/<name>-<inputs>.sif
+#   scripts/images.sh sif [NAME...]  # Docker host: images -> SIF_DIR/<name>-<inputs>.sif
 #   scripts/images.sh push SITE      # those SIFs -> the site's images/ (its [link])
 #   scripts/images.sh export [DIR]   # Docker host: docker save -> DIR/<name>.tar
 #   scripts/images.sh import [DIR]   # cluster:     DIR/<name>.tar -> images/<name>.sif
 #
-# `sif` and `push` name a SIF by what it is built from (ns_sif, defaults.sh),
-# so the far side picks it up by name; export/import is the same journey by
-# hand, for a host with no link.
-#
-# The cluster has no Docker, so the Dockerfiles are built elsewhere and their
-# images travel as plain `docker save` archives (rsync them into DIR). Apptainer
-# builds a SIF from such an archive as an ordinary user; the ENTRYPOINT, ENV
-# and labels come across, so `apptainer run wsclean.sif --version` behaves like
-# the container did. See docs/cluster.md.
+# `sif` and `push` name a SIF by what it is built from (ns_sif, defaults.sh), so the far side
+# finds it by name; export and import do it by hand for a host with no link. See
+# docs/cluster.md.
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -61,9 +55,9 @@ case "${ACTION}" in
       [ -n "$(tag_of "${name}")" ] || { echo "FATAL: no image named '${name}'" >&2; exit 1; }
       out="$(hashed_sif "${name}")"
       [ -f "${out}" ] && continue
-      # One build at a time per store: the Docker tag is shared by every
-      # checkout, so the image must not change between its build and its copy.
-      # ponytail: a `./ri build` elsewhere is not held off; lock build.sh too if that bites.
+      # One build at a time per store: every checkout shares the Docker tag, so the image must
+      # not change between build and copy. ponytail: a `./ri build` elsewhere is not held off;
+      # lock build.sh too if that bites.
       (
         flock 9
         [ -f "${out}" ] && exit 0

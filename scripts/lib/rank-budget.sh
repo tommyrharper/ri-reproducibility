@@ -1,23 +1,18 @@
 # shellcheck shell=bash  # sourced, so no shebang
-# Clamp rank count to memory; reservations prevent concurrent overcommit.
-# Source this, then call `ns_budget_ranks <requested> <memory> <label>`, where
-# <memory> is MB per rank, or `SHARED+PER` for a run whose ranks share SHARED MB.
-# NS_RANK_BUDGET_DIR and NS_AVAILABLE_MB override state for checks.
-# ponytail: fixed MB-per-rank measured on one host; re-measure if the imaging
+# Clamp rank count to memory; reservations prevent concurrent overcommit. Source this, then
+# call `ns_budget_ranks <requested> <memory> <label>`, where <memory> is MB per rank, or
+# `SHARED+PER` when ranks share SHARED MB. NS_RANK_BUDGET_DIR and NS_AVAILABLE_MB override
+# state for checks. ponytail: fixed MB-per-rank measured on one host; re-measure if the imaging
 # stack's resident set changes.
 
 # shellcheck source=scripts/lib/site.sh
 . "$(dirname "${BASH_SOURCE[0]}")/site.sh"
 
-# Rounded-up warm-worker RSS estimates from this repo's images. R2D2's pool
-# parent loads the checkpoints once and forks every rank's worker from it, so
-# the run pays them once (SHARED) and each rank only its own working set
-# (docs/csd3-speed.md, round 18). On a balanced multi-socket job it loads one
-# copy per NUMA node (R2D2_WEIGHTS_PER_NODE): 6.8GB peak on two, still inside
-# SHARED (round 106). Under onnx each node also gets its own ~3.5GB of session
-# weights (round 149), ~14GB on two: past SHARED, but that only happens on
-# balanced multi-socket jobs, whose memory (e.g. 256GB for 76 ranks) never
-# clamps the rank count.
+# Rounded-up warm-worker RSS estimates. R2D2's pool parent loads the checkpoints once for every
+# worker it forks (SHARED); each rank adds only its working set (docs/csd3-speed.md, round 18).
+# A balanced multi-socket job loads one copy per NUMA node, 6.8GB peak on two (round 106), and
+# onnx adds ~3.5GB a node (round 149): ~14GB, past SHARED, but such jobs' memory (e.g. 256GB
+# for 76 ranks) never clamps the rank count.
 NS_R2D2_SHARED_MB="${NS_R2D2_SHARED_MB:-8000}"
 NS_R2D2_MB_PER_RANK="${NS_R2D2_MB_PER_RANK:-600}"
 # R2D2_RUNTIME=onnx: each worker's ONNX Runtime buffers add ~0.4GB of heap,
@@ -64,11 +59,9 @@ _ns_available_mb() {
   return 1
 }
 
-# The whole read-decide-reserve in ns_budget_ranks has to be atomic against
-# another run doing the same thing. flock(1) isn't stock on macOS, so fall
-# back to an mkdir spinlock - mkdir is atomic on any POSIX filesystem. A
-# stale lock (holder SIGKILLed) is pruned by checking the PID it recorded,
-# same as a stale reservation below.
+# The read-decide-reserve in ns_budget_ranks has to be atomic between runs. flock(1) isn't
+# stock on macOS, so fall back to an mkdir spinlock. A stale lock (holder SIGKILLed) is pruned
+# by the PID it recorded, as a stale reservation is below.
 _ns_lock() {
   local dir="$1" lockdir="${1}/.lock.d" holder
   if command -v flock >/dev/null 2>&1; then
@@ -125,21 +118,16 @@ ns_run_is_live() {
   pgrep -f "$(ns_run_process_pattern "${real}")" >/dev/null 2>&1
 }
 
-# A run killed with SIGKILL leaves its worker pools (start-sidecars.sh)
-# running, each R2D2 one holding ~3.4GB of warm worker per rank that nothing
-# will ever free, so the next run is sized against - or refused for - memory
-# a dead run is sitting on. A scheduler's job cgroup makes this moot;
-# on a shared box it is the same debris as a stale reservation above.
+# A SIGKILLed run leaves its worker pools (start-sidecars.sh) running, an R2D2 one holding
+# ~3.4GB a rank that nothing will free, so the next run is sized against memory a dead run
+# holds. A scheduler's job cgroup makes this moot.
 #
-# A pool is leaked when its run has no ranks *and* the shell that started it
-# is gone. Neither alone is enough: the ranks are dead between retries while
-# the launcher waits to start them again, and the launcher can be SIGKILLed
-# while the ranks it started carry on (they are mpirun's children, not its).
-# Pid reuse only ever makes this skip a pool, never take a live one, which is
-# the direction to be wrong in.
+# A pool is leaked when its run has no ranks *and* the shell that started it is gone. Neither
+# alone is enough: ranks are dead between retries, and ranks outlive a SIGKILLed launcher. Pid
+# reuse only makes this skip a pool, never take a live one.
 #
-# Reads `<pgid><TAB><launcher pid><TAB><run dir>` per pool so the rule can be
-# checked without any pool running.
+# Reads `<pgid><TAB><launcher pid><TAB><run dir>` per pool, so the rule can be checked without
+# one running.
 _ns_dead_pools() {
   local pgid launcher run_dir
   while IFS=$'\t' read -r pgid launcher run_dir; do
@@ -156,12 +144,10 @@ _ns_dead_pools() {
   done
 }
 
-# One row from a pool process's pgid and command line, or none if the command
-# line is no longer a pool shell's. pgrep matches a worker's subshell before it
-# execs `wsclean-zygote` or `python3 ...`; read after the exec, the last word
-# was taken for the run directory - one with no ranks and no `.launcher.pid` -
-# and the live pool was killed (round 154: a raced search lost its pool while
-# the other's 56 workers were starting).
+# One row from a pool process's pgid and command line, or none if it is no longer a pool
+# shell's. pgrep can match a worker's subshell just before it execs; read after, its last word
+# passed for a run directory with no ranks or `.launcher.pid`, and the live pool was killed
+# (round 154).
 _ns_pool_row() {
   local pgid="$1" args="$2" fifo_dir launcher
   fifo_dir="${args##* }"
@@ -354,10 +340,9 @@ if [ "${BASH_SOURCE[0]}" = "$0" ] && [ "${1:-}" = "--self-check" ]; then
   [ -z "$(_ns_pool_row 4242 'sh -c loop sh /r/run-1/.r2d2-workers/cpu-q-126')" ] \
     || { echo "FAIL: a multi-node pool was read as a reapable pool"; exit 1; }
 
-  # The orphaned run: launcher pid gone, run directory that still has ranks.
-  # Reaping these is what would kill the search - so a live run wins over the
-  # pid. A real process with the real command line, because this is what pgrep
-  # has to see, spelled the way a rank spells it.
+  # The orphaned run: launcher pid gone, ranks still there. Reaping its pool would kill the
+  # search, so a live run wins over the pid. A real process, spelled the way a rank spells it,
+  # because pgrep has to see it.
   _orphan_dir="$(mktemp -d)"
   _orphan_run="${_orphan_dir}/wsclean-vlaa-20260101T000001Z"
   mkdir -p "${_orphan_run}"

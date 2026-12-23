@@ -83,10 +83,9 @@ PREDICT_SECONDS_PER_TIME_SAMPLE = 0.0015
 # The predict shares its host with 19 ranks and an imager; lower this and a
 # loaded host reports healthy predicts as deaths.
 PREDICT_CONTENTION_MARGIN = 10.0
-# Per-request cost outside the predict: the makems skeleton scales with NTimes
-# (same margin); the base covers FIFO, noise and the DATA write. 30s because
-# searches over `declination_deg`/`integration_seconds` miss the skeleton cache
-# every draw; only a dead worker spends it in full.
+# Per-request cost outside the predict: skeleton, FIFO, noise and the DATA write. 30s because
+# searches over `declination_deg`/`integration_seconds` miss the skeleton cache every draw;
+# only a dead worker spends it in full.
 SIMULATE_BASE_SECONDS = 30.0
 SKELETON_SECONDS_PER_TIME_SAMPLE = 0.0022
 # The worker retries once with a fresh meqserver: the rank waits two predict bounds.
@@ -116,9 +115,8 @@ def observation_horizon_minutes() -> float:
 def simulate_reply_timeout(n_times: int = 0) -> float:
     """How long the rank waits on the worker: its two predict attempts, and the rest.
 
-    Derived from the worker's own bounds so the ladder cannot drift. The default
-    `n_times` also suits R2D2 convert requests, which have no predict.
-    """
+    Derived from the worker's own bounds so the two cannot drift. R2D2 convert requests have no
+    predict and use the default `n_times`."""
     return (
         SIMULATE_BASE_SECONDS
         + WORKER_PREDICT_ATTEMPTS * predict_wait_seconds(n_times)
@@ -164,10 +162,8 @@ def abort_run(message: str) -> None:
 
 
 def abort_on_exception(main: Any) -> None:
-    """Run a rank's main(), aborting the job if it raises. A rank that just
-    exits leaves the others in their next collective and MPI_Finalize waiting
-    for them: a failed end-of-run gather held 8 nodes until the job's timeout
-    (round 348). Only a clean exit gets past here without Abort."""
+    """Run a rank's main(), aborting the job if it raises. A rank that just exits leaves the
+    others waiting in a collective: one held 8 nodes until the job's timeout (round 348)."""
     try:
         main()
     except SystemExit as error:
@@ -178,10 +174,9 @@ def abort_on_exception(main: Any) -> None:
         abort_run(traceback.format_exc())
 
 
-# CLEAN's minor-iteration budget. At the old 100 roughly four evaluations in
-# five stopped on `maximum number of iterations` rather than on the threshold,
-# so the objective was scoring the residual after 100 components rather than
-# what CLEAN converges to; `clean_stop_reason` in each record now says which.
+# CLEAN's minor-iteration budget. At 100, four evaluations in five stopped on it rather than on
+# the threshold, so the objective scored an unconverged residual; `clean_stop_reason` in each
+# record says which.
 DEFAULT_WSCLEAN_NITER = int(os.environ.get("NS_WSCLEAN_NITER") or 1000)
 DEFAULT_WSCLEAN_AUTO_THRESHOLD = 3.0
 
@@ -601,13 +596,10 @@ def stable_seed(global_seed: int, key: str) -> int:
 def rescore_evaluations(recorded: Path, output_dir: Path, evaluate: Any) -> None:
     """NS_RESCORE: score recorded parameter sets again, with no sampler.
 
-    `recorded` holds one evaluation per line as another run scored it (params,
-    noise_seed included, and objective; scripts/equivalence.py record). Each
-    rank takes its share and appends {params, recorded, objective} to
-    rescore-<rank>.jsonl, for `./ri equivalence check` to compare: the same
-    numbers from another machine, image or commit mean it runs the same
-    experiment. `evaluate(params, eval_dir, eval_id)` returns the record.
-    """
+    `recorded` holds one evaluation per line (params, noise_seed included, and objective;
+    scripts/equivalence.py record). Each rank appends its share's {params, recorded, objective}
+    to rescore-<rank>.jsonl for `./ri equivalence check`. `evaluate(params, eval_dir, eval_id)`
+    returns the record."""
     try:
         from mpi4py import MPI
 
@@ -777,12 +769,9 @@ def common_beam_rms(
 ) -> float:
     """RMS between a model image and the true sky, both at one fixed resolution.
 
-    `sources` are (x, y, flux) at exact sub-pixel positions. The beam is
-    peak-normalised, so a point source of flux F peaks at F on both sides.
-    Unlike total_rms_jy this does not reward a narrower restoring beam, so it
-    compares imagers, and one imager's settings, on equal terms
-    (docs/wsclean-tuning.md).
-    """
+    `sources` are (x, y, flux) at exact sub-pixel positions; the beam is peak-normalised.
+    Unlike total_rms_jy this does not reward a narrower restoring beam, so it compares imagers
+    on equal terms (docs/wsclean-tuning.md)."""
     sigma = fwhm_pixels / 2.3548200450309493
     reach = int(math.ceil(6 * sigma))
     kernel = np.exp(-np.arange(-reach, reach + 1) ** 2 / (2 * sigma * sigma))
@@ -797,11 +786,8 @@ def common_beam_rms(
 
 @lru_cache(maxsize=64)
 def off_source_mask(shape: tuple[int, int], pixels: tuple[tuple[int, int], ...]) -> np.ndarray:
-    """Pixels more than 5 px from every source, cached: one mask serves a run.
-
-    Every evaluation of a search asks for the same handful of (shape, sources)
-    combinations, and building one costs more than the reduction it feeds.
-    """
+    """Pixels more than 5 px from every source, cached: building one costs more than the
+    reduction it feeds, and a search asks for a handful."""
     yy, xx = np.ogrid[:shape[0], :shape[1]]
     mask = np.ones(shape, dtype=bool)
     for sx, sy in pixels:
@@ -984,13 +970,10 @@ def backfill_busy_seconds(summary: dict[str, Any]) -> dict[str, Any]:
 def start_gaps(records: Any) -> tuple[float, float, float] | None:
     """(startup, stall, span) seconds from the evaluations' own start epochs.
 
-    A gap is a stretch in which no rank started an evaluation for longer than
-    max(2s, 10x the median evaluation). The first is start-up (the first
-    evaluations load the imager: 23-88s on a GPU node); later ones are the whole
-    search waiting, e.g. on PolyChord's root blocked 20-45s creating its resume
-    file on Lustre (round 225; tmpfs chains since 227). Both swamp a 3-minute arm, so evals over the span
-    minus the gaps is the rate a long run settles at (docs/csd3-speed.md, round 211).
-    """
+    A gap is a stretch in which no rank started an evaluation for longer than max(2s, 10x the
+    median evaluation). The first is start-up; later ones are the whole search waiting, e.g. on
+    PolyChord's root creating its resume file on Lustre (round 225). Evals over the span minus
+    the gaps is the rate a long run settles at (docs/csd3-speed.md, round 211)."""
     timed = sorted((float(t["started_epoch"]), float(t["ended_epoch"]))
                    for t in ((record.get("timing") or {}) for record in records)
                    if t.get("started_epoch") is not None and t.get("ended_epoch") is not None)
@@ -1012,11 +995,8 @@ def start_gaps(records: Any) -> tuple[float, float, float] | None:
 def first_request(records: Any) -> float | None:
     """Median seconds of the evaluations started within 1s of the first.
 
-    When every rank starts together and a cold first request is shorter than
-    start_gaps()'s bound (an async whole node: 112 first requests of 5-8s
-    against 0.7s warm), no start-to-start gap opens and startup_s reads 0.0,
-    so this is the start-up figure there (docs/csd3-speed.md, round 259).
-    """
+    The start-up figure when every rank starts together and the cold first request is shorter
+    than start_gaps()'s bound, so startup_s reads 0.0 (docs/csd3-speed.md, round 259)."""
     starts = [(float(t["started_epoch"]), float(t["ended_epoch"]))
               for t in ((record.get("timing") or {}) for record in records)
               if t.get("started_epoch") is not None and t.get("ended_epoch") is not None]
@@ -1027,19 +1007,17 @@ def first_request(records: Any) -> float | None:
 
 
 def mean_r2d2_iterations(records: Any) -> float | None:
-    """Mean U-Net forwards per R2D2 request. R2D2 stops its series early on
-    the residual, so a request's cost goes as ~170 + 33 ms per iteration and
-    the mean rises ~10-20% as a search climbs (round 317): arms at different
-    phases differ in this, not in speed."""
+    """Mean U-Net forwards per R2D2 request. A request costs ~170 + 33 ms per iteration and the
+    mean rises ~10-20% as a search climbs (round 317), so arms at different phases differ in
+    this, not in speed."""
     counts = [record["timing"]["r2d2_iterations"] for record in records or ()
               if isinstance(record, dict) and (record.get("timing") or {}).get("r2d2_iterations")]
     return sum(counts) / len(counts) if counts else None
 
 
 def record_digest(records: Any) -> dict[str, Any]:
-    """What `./ri bench` wants from every record, kept in the summary's profiling
-    block so a finished run's ledger row does not parse them all: 7s of a 1.1 GB
-    summary, with every node of the job still held (round 349)."""
+    """What `./ri bench` wants from every record, kept in the summary so a ledger row does not
+    parse them all: 7s of a 1.1 GB summary with every node held (round 349)."""
     gaps = start_gaps(records)
     timed = [t for t in ((record.get("timing") or {}) for record in records)
              if t.get("started_epoch") is not None and t.get("ended_epoch") is not None]
@@ -1377,10 +1355,9 @@ def worker_procs(mpi_procs: int) -> int:
     return mpi_procs - 1 if mpi_procs > 1 else 1
 
 
-# An evaluation's record is one file, eval-NNNN-xxx.json, beside the eval dir
-# that holds only what it keeps: a dir plus its metrics.json was two inodes an
-# evaluation, and the file quota, not CPU time, capped a run (round 91). Runs
-# from before round 92 have eval-NNNN-xxx/metrics.json, which is still read.
+# An evaluation's record is one file, eval-NNNN-xxx.json, beside its dir: the file quota, not
+# CPU time, capped a run (round 91). Runs from before round 92 have eval-NNNN-xxx/metrics.json,
+# still read.
 RECORD_SUFFIX = ".json"
 
 
@@ -1389,9 +1366,8 @@ def flat_record_path(eval_dir: Path) -> Path:
 
 
 def evaluation_record_paths(evaluations_dir: Path) -> dict[str, Path]:
-    """{eval dir name: its record path} for every evaluation an entry names,
-    from one listing: a flat record if there is one, else the dir's metrics.json
-    (which may not exist: an evaluation in flight, or one a killed rank left)."""
+    """{eval dir name: its record path} for every evaluation an entry names, from one listing:
+    a flat record, else the dir's metrics.json, which may not exist."""
     try:
         names = os.listdir(evaluations_dir)
     except FileNotFoundError:
@@ -1407,18 +1383,14 @@ def evaluation_record_paths(evaluations_dir: Path) -> dict[str, Path]:
     return paths
 
 
-# Records packed into one file, a `name<TAB>record json` line each, so that a
-# finished run is one inode of records rather than one an evaluation, and a
-# resumed run carries only its last segment's as files (round 93). Packed when
-# a run finishes and when it resumes, the two moments no rank writes records;
-# a flat record beside a packed one wins. A line without its newline is a torn
-# append, and is ignored.
+# Records packed into one file, a `name<TAB>record json` line each, to spare the file quota
+# (round 93). Packed on finish and on resume, when no rank writes records; a flat record beside
+# a packed one wins. A line without its newline is a torn append, and is ignored.
 RECORD_PACK = "records.jsonl"
-# Across nodes each node's ranks append to a pack of their own,
-# records.<host>.jsonl (NS_RECORD_PACK, set by the multi-node launcher): on
-# one shared file 2 nodes spent ~37x one node's writer-seconds and a kill lost
-# ~20% of the printed records (round 289). Readers take the node packs and
-# then the run's pack, which wins; a finish or a resume folds them into it.
+# Each node's ranks append to a pack of their own, records.<host>.jsonl (NS_RECORD_PACK):
+# sharing one cost 2 nodes ~37x the writer-seconds and lost records on a kill (round 289).
+# Readers take the node packs, then the run's pack, which wins; a finish or a resume folds them
+# into it.
 NODE_PACK_GLOB = "records.*.jsonl"
 
 
@@ -1495,9 +1467,8 @@ def _record_reader(evaluations_dir: Path) -> tuple[list[str], Any, dict[str, Pat
 
 
 def _read_records(names: list[str], read: Any, files: dict[str, Path]) -> list[dict[str, Any] | None]:
-    """read() of each name. Only names with a record file go through the
-    pool: a packed one is a json.loads, which holds the GIL, so 32 threads
-    parsed the pack slower than this one does meanwhile (round 268)."""
+    """read() of each name. Only names with a record file use the pool: a packed one is a
+    json.loads, which holds the GIL, so threads made it slower (round 268)."""
     from concurrent.futures import ThreadPoolExecutor
 
     on_disk = [name for name in names if name in files]
@@ -1510,15 +1481,11 @@ def _read_records(names: list[str], read: Any, files: dict[str, Path]) -> list[d
 
 def pack_evaluation_records(evaluations_dir: Path, known: dict[str, dict[str, Any]],
                             fold_nodes: bool = True, encoded: dict[str, str] | None = None) -> int:
-    """Move the records named in `known` ({name: record}) into the pack and
-    unlink their files - a flat record, or a pre-round-92 metrics.json and
-    then its dir if that held nothing else - and append again any packed one
-    `known` has edited since; how many lines it appended. Writers of the pack
-    (a resume, the run's packer, the finish) take its lock in turn.
-    `fold_nodes` also moves the node packs in, which only a caller no rank
-    is appending beside may do: the run's own packer passes False.
-    `encoded` holds json.dumps() of records in `known` the caller has already
-    encoded, which this then does not encode again."""
+    """Move the records named in `known` ({name: record}) into the pack and unlink their files
+    (and an emptied pre-round-92 dir); append again any packed one `known` has edited. Returns
+    the lines appended. Writers of the pack take its lock in turn. `fold_nodes` also moves the
+    node packs in, only safe when no rank is appending. `encoded` holds json.dumps() already
+    made of records in `known`."""
     import fcntl
     from concurrent.futures import ThreadPoolExecutor
 
@@ -1585,11 +1552,9 @@ def pack_evaluation_records(evaluations_dir: Path, known: dict[str, dict[str, An
 LAST_PACK_SECONDS: dict[str, float] = {}
 
 
-# A Lustre unlink holds the evaluations dir's lock, ~0.13ms each whatever the
-# thread count, so packing 67k records after the sampler cost 17.8s (round
-# 196). A run's rank 0 packs the flat records as they land instead, in a
-# child process: pypolychord's root holds the GIL, so a thread would never
-# run (round 199).
+# Packing 67k records after the sampler cost 17.8s of Lustre unlinks (round 196), so rank 0
+# packs them as they land, in a child process: pypolychord's root holds the GIL, so a thread
+# would never run (round 199).
 RECORD_PACK_SECONDS = 15.0
 
 
@@ -1703,26 +1668,20 @@ def pack_finished_run(evaluations_dir: Path, encoded: dict[str, str] | None = No
 
 
 def encode_finished_records() -> dict[str, str]:
-    """json.dumps() of each finished record, by name, once prune has edited
-    them: the summary and the final pack each encoded all of them, 2.6s a
-    time at 128k evaluations (round 340), so they share this. The ranks
-    encoded nearly all of them, in parallel (round 342)."""
+    """json.dumps() of each finished record, by name, once prune has edited them, shared by the
+    summary and the final pack: 2.6s each at 128k evaluations (round 340). The ranks encoded
+    nearly all of them in parallel (round 342)."""
     return {name: _FINISHED_TEXTS.get(name) or json.dumps(record) for name, record in _FINISHED_RECORDS.items()}
 
 
 class PolyChordFinish:
     """Ends the chains still in flight once PolyChord has finished (round 81).
 
-    An async run's root writes every output (chains, .resume, stats) and
-    makes its final dump() call, then waits for each worker's chain only to
-    throw its points away (NestedSampling's cleanup keeps just nlike). That
-    wait was the last ~30s of a run, one rank slicing alone. On the final
-    dump - the only one with no live points - the root tells every worker,
-    which then answers PolyChord without evaluating: low, low, high, so a
-    step-out ends on a low and the shrink on a high within three calls.
-    Build it on every rank before run_polychord (Dup() is collective) and
-    call close() on every rank after it.
-    """
+    An async root makes its final dump() call, then waits for each worker's chain only to throw
+    its points away: the last ~30s of a run. On that dump, the only one with no live points,
+    the root tells every worker, which then answers low, low, high without evaluating, ending
+    any slice within three calls. Build it on every rank before run_polychord (Dup() is
+    collective) and call close() on every rank after."""
 
     TAG = 81
 
@@ -1780,11 +1739,9 @@ CHAINS_MIRROR_SECONDS = 2.0
 def chains_base_dir(output_dir: Path) -> Path:
     """Where PolyChord writes: node tmpfs, mirrored to <run>/chains (round 227).
 
-    The root creates <root>_temp.resume at every checkpoint, and on CSD3's
-    Lustre about one such create in 60-80 blocks 15-45s; no worker gets a seed
-    meanwhile, so the whole search stops (round 225). mpirun forks every
-    rank on one node, so they all see the same tmpfs.
-    """
+    The root creates <root>_temp.resume at every checkpoint, and on Lustre one create in 60-80
+    blocks 15-45s, stopping the whole search (round 225). mpirun forks every rank on one node,
+    so all see the same tmpfs."""
     chains = output_dir / "chains"
     if os.environ.get("NS_CHAINS_TMPFS", "1") == "0" or not os.path.isdir("/dev/shm"):
         return chains
@@ -1795,13 +1752,10 @@ def chains_base_dir(output_dir: Path) -> Path:
 
 
 def sync_chains(src: Path, dst: Path, seen: dict[Path, tuple[int, int]]) -> int:
-    """Copy each file changed since `seen` to dst. A .resume goes through a
-    temp name and a rename, so <run>/chains never holds half a checkpoint;
-    the text files PolyChord only writes are rewritten in place, because a
-    Lustre create blocks for up to ~40 s (12 of 1,211 under load) while an
-    in-place rewrite never passed 1 s (round 229). PolyChord renames its
-    .resume into place, so the copy reads a whole one; a text file caught
-    mid-write is copied again on the next pass, its stamp having moved."""
+    """Copy each file changed since `seen` to dst. A .resume goes through a temp name and a
+    rename, so <run>/chains never holds half a checkpoint; text files are rewritten in place,
+    because a Lustre create can block ~40 s and a rewrite never passed 1 s (round 229). A text
+    file caught mid-write is copied again next pass, its stamp having moved."""
     import shutil
 
     copied = 0
@@ -1830,12 +1784,10 @@ def sync_chains(src: Path, dst: Path, seen: dict[Path, tuple[int, int]]) -> int:
 
 
 class ChainsMirror:
-    """Rank 0: seed tmpfs from <run>/chains, then mirror it back every
-    CHAINS_MIRROR_SECONDS from a child process, which Lustre may block without
-    stopping the root. Not a thread: run_polychord holds the GIL in Fortran,
-    so a thread never runs. stop() is the blocking final sync. A crash loses
-    the mirror's lag: one pass, up to ~40s while Lustre blocks its copy
-    (round 227). `./ri resume` and run_with_retries read <run>/chains."""
+    """Rank 0: seed tmpfs from <run>/chains, then mirror it back every CHAINS_MIRROR_SECONDS
+    from a child process. Not a thread: run_polychord holds the GIL. stop() is the blocking
+    final sync. A crash loses one pass, up to ~40s (round 227). `./ri resume` and
+    run_with_retries read <run>/chains."""
 
     def __init__(self, output_dir: Path, base_dir: Path) -> None:
         import shutil
@@ -1921,10 +1873,9 @@ def self_check_chains_mirror() -> None:
 
 
 def evidence_record(output: Any) -> dict[str, Any] | None:
-    """log(Z) and its error from the PolyChordOutput run_polychord() returns,
-    which has already parsed chains/<root>.stats, so it costs nothing. In the
-    summary because a validation run in tmpfs loses its chains, and run.log
-    gives log(Z) to 2 decimals at a checkpoint before the end (round 184)."""
+    """log(Z) and its error from the PolyChordOutput run_polychord() returns. In the summary
+    because a validation run in tmpfs loses its chains, and run.log gives 2 decimals from
+    before the end (round 184)."""
     try:
         return {"log_z": output.logZ, "log_z_err": output.logZerr, "ndead": output.ndead, "nlike": output.nlike}
     except AttributeError:
@@ -1945,16 +1896,12 @@ def gather_large(comm: Any, mine: Any) -> list[Any] | None:
 
 
 def finished_run_records(evaluations_dir: Path) -> list[dict[str, Any]] | None:
-    """Drain every rank's records and settle its held extremes; rank 0 gets
-    every record, the others None. Collective: every rank calls it.
+    """Drain every rank's records and settle its held extremes; rank 0 gets every record, the
+    others None. Collective: every rank calls it.
 
-    Each rank holds its own 20 lowest and highest so far, so a run ends with
-    ~40 held per rank of which only the run's 40 survive prune_run_artefacts().
-    Flushing all of them cost ~20s of copies to Lustre and ~10s of unlinks
-    after a 36-rank run (csd3-speed.md, round 51). So rank 0 reads the
-    records first, decides what the run keeps - the same decision prune
-    makes - and the ranks publish only that and drop the rest in tmpfs.
-    """
+    Each rank holds ~40 extremes, of which only the run's 40 survive prune_run_artefacts();
+    flushing all cost ~30s on Lustre (csd3-speed.md, round 51). So rank 0 decides first what
+    the run keeps, and the ranks publish only that."""
     # The run's last moments, when what they allocate all stays live: a cyclic
     # collection walks it for nothing, ~60% of unpickling 128k records here
     # (csd3-speed.md, round 342).
@@ -1969,10 +1916,9 @@ def finished_run_records(evaluations_dir: Path) -> list[dict[str, Any]] | None:
         lines = len(_PENDING_LINES)
     queued += ["record"] * (lines or sum(future.kind == "record" for future in _RECORD_WRITES
                                          if not future.done()))
-    # A record still queued has its text in _WRITTEN_RECORDS, which rank 0
-    # gathers and pack_finished_run() writes into the pack: writing the file
-    # first only for the pack to unlink it was most of a backlog of up to
-    # 400 jobs a rank behind a Lustre slower than ~0.5s a create (round 234).
+    # A queued record's text is in _WRITTEN_RECORDS, which rank 0 gathers and
+    # pack_finished_run() writes into the pack, so writing its file first is wasted: up to 400
+    # jobs a rank on a slow Lustre (round 234).
     for future in _RECORD_WRITES:
         if future.kind == "record":
             future.cancel()
@@ -2006,10 +1952,9 @@ def finished_run_records(evaluations_dir: Path) -> list[dict[str, Any]] | None:
         busy = [spent for _, _, spent in backlogs]
         POST_RUN_BACKLOG.update({f"{kind}_s": sum(b.get(kind, 0.0) for b in busy)
                                  for kind in sorted({k for b in busy for k in b})})
-    # Each rank parses its own records, in parallel, and hands them to rank 0,
-    # which reads from Lustre only what an earlier segment of a resumed run
-    # wrote: re-reading 43k metrics.json files took it 7.5s (round 52). The
-    # texts held for this cost ~4KB a record, ~5MB a rank in that run.
+    # Each rank parses its own records and hands them to rank 0, which reads from Lustre only
+    # what an earlier segment wrote: re-reading 43k files took it 7.5s (round 52). The texts
+    # cost ~4KB a record.
     here = os.path.abspath(evaluations_dir)
     mine = [(os.path.basename(path), json.loads(text)) for path, text in _WRITTEN_RECORDS.items()
             if os.path.dirname(path) == here]
@@ -2077,10 +2022,8 @@ def adopt_completed_evaluations(
 ) -> int:
     """Cache finished evaluations and remove incomplete directories.
 
-    Rank 0 alone reads the records and broadcasts {key: objective}: every
-    rank parsing every record cost 1 GB and 6 s a rank at 67k evaluations,
-    and 6.4 GB a rank at 400k, which a 113-rank resume cannot hold (round 267).
-    """
+    Rank 0 alone reads the records and broadcasts {key: objective}: every rank parsing them
+    cost 6.4 GB a rank at 400k evaluations, which a 113-rank resume cannot hold (round 267)."""
     import shutil
 
     try:
@@ -2334,11 +2277,9 @@ def self_check_resume_adoption() -> None:
         records = finished_run_records(evaluations_dir)
         assert [r["eval_id"] for r in records] == [1, 2, 4, 5, 6, 7, 8, 20, 21, 22, 23]
         assert pack_finished_run(evaluations_dir) == 1  # the flat one; the appended are packed
-        # A run's writer (the default since round 264) appends its records
-        # to the pack, never a flat file, and the finish then has nothing to
-        # add (round 240). A torn last
-        # line - a rank killed mid-append - is cut by the next pack writer,
-        # so the next append does not run on into it.
+        # A run's writer (default since round 264) appends to the pack, so the finish has
+        # nothing to add (round 240). The next pack writer cuts a torn last line, so an append
+        # does not run on into it.
         _WRITTEN_RECORDS.clear()
         os.environ["NS_RECORD_APPEND"] = "1"
         write_records_in_background()
@@ -2401,11 +2342,10 @@ def self_check_resume_adoption() -> None:
         assert appends[0].startswith(b"eval-0030-bat\t") and b"eval-0032-bat\t" in appends[0]
         os.environ.pop("NS_RECORD_APPEND")
         assert 12 in [r["eval_id"] for r in load_evaluations_from_dir(evaluations_dir)]
-        # Across nodes a rank appends to its node's pack (round 290), which
-        # every reader takes too; the run's packer leaves it alone, and a
-        # finish or a resume folds it into the run's pack, which wins.
-        # NS_RECORD_INLINE=1 appends inline (round 292): the line is on disk
-        # when the call returns - unless a job is queued, which it waits behind.
+        # Across nodes a rank appends to its node's pack (round 290), which the run's packer
+        # leaves alone and a finish or a resume folds in. NS_RECORD_INLINE=1 appends inline
+        # (round 292): the line is on disk when the call returns, unless a job is queued, which
+        # it waits behind.
         os.environ["NS_RECORD_PACK"] = "records.node-b.jsonl"
         os.environ["NS_RECORD_INLINE"] = "1"
         node_pack = evaluations_dir / "records.node-b.jsonl"
@@ -2537,12 +2477,10 @@ def self_check_summary_json() -> None:
     print("OK: summary.json writer")
 
 
-# Scored evaluations keep only replayable inputs, metrics and the three images
-# the retention policy may later keep; see docs/nested-sampling-disk-footprint.md.
-# Set NS_KEEP_MEASUREMENT_SETS=1 to retain intermediate artefacts for replay
-# benchmarks. The dirty and residual images are NOT here: which evaluations keep
-# them is a whole-run decision, taken by prune_run_artefacts() once every
-# evaluation has been scored and can be ranked.
+# Scored evaluations keep only replayable inputs, metrics and three images
+# (docs/nested-sampling-disk-footprint.md); NS_KEEP_MEASUREMENT_SETS=1 keeps the rest for
+# replay benchmarks. The dirty and residual images are NOT here: prune_run_artefacts() decides
+# those once the whole run can be ranked.
 PRUNED_ARTEFACTS = (
     ("sim.ms", "measurement_set"),
     ("VLAA_ANT", None),
@@ -2563,12 +2501,10 @@ _FAILED_ARTEFACT_SLOTS_FULL: set[Path] = set()
 
 
 def claim_failed_artefacts_slot(eval_dir: Path) -> bool:
-    """One of the run's NS_KEEP_FAILED_ARTEFACTS slots for a failure's MS and
-    images. A failure storm otherwise keeps hundreds of files per failure: one
-    in docs/csd3-experiments.md (E5, E6) filled the one-million-file quota.
-    Slots are never freed, so once a rank finds them full it stops asking:
-    otherwise every later failure costs ~21 contended Lustre mkdirs on the
-    rank's main thread (~36ms with 36 ranks; docs/csd3-speed.md, round 38)."""
+    """One of the run's NS_KEEP_FAILED_ARTEFACTS slots for a failure's MS and images: a failure
+    storm once filled the one-million-file quota (docs/csd3-experiments.md, E5, E6). Slots are
+    never freed, so once full a rank stops asking, saving ~21 contended Lustre mkdirs a failure
+    (docs/csd3-speed.md, round 38)."""
     slots = eval_dir.parent / ".failed-artefacts-kept"
     if slots in _FAILED_ARTEFACT_SLOTS_FULL:
         return False
@@ -2608,12 +2544,9 @@ def publish_evaluation_scratch(eval_dir: Path, record: dict[str, Any], kept: boo
                                files_only: bool = False, defer: Any = None) -> None:
     """Move what an evaluation wrote to scratch beside its record, if it is kept.
 
-    Everything an evaluation writes goes to tmpfs scratch because on CSD3's
-    Lustre each file created costs 25-40ms and each unlink ~10ms, and most
-    evaluations are stripped to metrics.json straight after scoring
-    (docs/csd3-speed.md, round 5). Records name the final paths either way.
-    `defer`, if given, runs the move to Lustre instead (the record writer).
-    """
+    Evaluations write to tmpfs because each file created on Lustre costs 25-40ms and most are
+    stripped straight after scoring (docs/csd3-speed.md, round 5). Records name the final paths
+    either way. `defer`, if given, runs the move instead (the record writer)."""
     import shutil
 
     scratch = evaluation_scratch_dir(eval_dir)
@@ -2802,10 +2735,9 @@ def prune_run_artefacts(evaluations_dir: Path, records: list[dict[str, Any]]) ->
     if os.environ.get("NS_KEEP_ALL_IMAGES", "0") != "0":
         return 0
     keep = evaluations_keeping_images(records)
-    # One listing. An extreme a rank later evicted still names the images its
-    # stripped dir lost, and was over half a run's records: resolving those
-    # paths on Lustre, ~3 stats and a realpath each, was ~95% of prune
-    # (docs/csd3-speed.md, round 198). A dir not listed holds no image.
+    # One listing. Over half a run's records name images their stripped dir lost, and resolving
+    # those paths on Lustre was ~95% of prune (docs/csd3-speed.md, round 198). A dir not listed
+    # holds no image.
     try:
         listed = set(os.listdir(evaluations_dir))
     except FileNotFoundError:
@@ -2819,10 +2751,9 @@ def prune_run_artefacts(evaluations_dir: Path, records: list[dict[str, Any]]) ->
         retained = evaluation_key(record) in keep
         dir_name = Path(paths.get("eval_dir") or "").name
         gone = bool(dir_name) and dir_name not in listed
-        # A scored record that names no image was stripped to its record as
-        # it was scored (retain_evaluation_detail() drops the paths), so its
-        # dir holds nothing but metrics.json: no Lustre listing for it. That
-        # was 80% of a production run's records (round 52).
+        # A scored record that names no image was stripped as it was scored, so its dir holds
+        # nothing but metrics.json and needs no Lustre listing: 80% of a production run's
+        # records (round 52).
         named = any(paths.get(key) for key in RETAINED_IMAGE_KEYS)
         for key in RETAINED_IMAGE_KEYS:
             recorded = paths.get(key)
@@ -2843,11 +2774,9 @@ def prune_run_artefacts(evaluations_dir: Path, records: list[dict[str, Any]]) ->
         eval_dir = Path(paths.get("eval_dir") or "")
         if not eval_dir.name:
             return removed
-        # Stripped like an evaluation evicted as it was scored: its logs,
-        # simulation.json and the emptied wsclean/ and r2d2/ go, and so does
-        # the dir. Left behind they were ~3 inodes for each extreme a flush
-        # published and the run did not keep, ~1,000 per 4,000-evaluation
-        # WSClean run against the file quota (round 236).
+        # Stripped like an evaluation evicted as it was scored: logs, simulation.json, the
+        # emptied wsclean/ and r2d2/, and the dir. Left behind they cost ~3 inodes for each
+        # extreme the run did not keep (round 236).
         local = evaluations_dir / eval_dir.name
         try:
             entries = os.listdir(local)
@@ -3141,13 +3070,10 @@ def write_evaluation_record(eval_dir: Path, record: dict[str, Any]) -> dict[str,
         _write_record(flat_record_path(eval_dir), text)
     elif os.environ.get("NS_RECORD_APPEND", "1") == "1":
         line = f"{eval_dir.name}\t{json.dumps(record)}\n".encode()
-        # _pypolychord holds the GIL through PolyChord's MPI waits, so the
-        # writer thread runs only while a callback blocks: on 2 nodes an
-        # append cost ~86ms of GIL waits, the writer fell hundreds of records
-        # behind and a kill lost 692 records. NS_RECORD_INLINE=1 appends on
-        # the rank's thread: no loss, but 18-28ms a record there and ~4% fewer
-        # evals/s on 2 nodes, so it is opt-in (round 292). A queued publish
-        # keeps the thread, so a record never lands before its detail.
+        # _pypolychord holds the GIL through PolyChord's MPI waits, so the writer thread falls
+        # hundreds of records behind on 2 nodes and a kill loses them. NS_RECORD_INLINE=1
+        # appends on the rank's thread: no loss, but ~4% fewer evals/s, so it is opt-in (round
+        # 292). A queued publish keeps the thread, so a record never lands before its detail.
         if os.environ.get("NS_RECORD_INLINE") == "1" and all(
                 future.done() for future in _RECORD_WRITES):
             _timed_record_job(lambda: _append_record(eval_dir.parent, line), "record")
@@ -3170,12 +3096,9 @@ def write_evaluation_record(eval_dir: Path, record: dict[str, Any]) -> dict[str,
     return record
 
 
-# A flat writer that falls behind - a create in evaluations/ costs 2ms on a
-# quiet RDS and up to 1.2s on a loaded one - held 58-67% of a run's records
-# only in memory (round 244), and a kill lost them from the archive (161 of
-# 4,933, round 245). So the writer takes every record queued when it gets to
-# one: a lone record is a flat file, as before; a backlog is one append to
-# the pack, NS_RECORD_APPEND's single write, so it never grows (round 247).
+# A flat writer behind a slow Lustre held 58-67% of a run's records only in memory (round 244),
+# and a kill lost them (round 245). So the writer takes every record queued at once: a lone one
+# is a flat file, a backlog is one append to the pack (round 247).
 _PENDING_RECORDS: list[tuple[Path, str, dict[str, Any]]] = []
 _PENDING_LOCK = threading.Lock()
 
@@ -3193,15 +3116,11 @@ def _write_pending_records() -> None:
         _WRITER_SECONDS["coalesced"] = _WRITER_SECONDS.get("coalesced", 0) + len(pending)
 
 
-# The appending writer fell behind the same way under a loaded Lustre: a
-# 2-node search ended with 11,085 of its 23,279 records still queued, 1,078
-# on one node (round 296). NS_RECORD_BATCH=1 has a record job append every
-# line queued when it runs, in one write - up to the first whose detail is
-# still to publish, which its own job, queued behind that publish, appends.
-# It costs no steady evals/s on 2 nodes (102.3 vs 102.0, ~7 min ABBA arms)
-# and leaves 8-15x fewer records queued at the finish (round 297), and a
-# kill -9 loses no more than the old writer (round 298), so it is the
-# default; NS_RECORD_BATCH=0 queues one job per record.
+# The appending writer fell behind too: a 2-node search ended with 11,085 of 23,279 records
+# queued (round 296). With NS_RECORD_BATCH=1, the default, a job appends every queued line in
+# one write, up to the first whose detail is still to publish. It costs no evals/s, leaves
+# 8-15x fewer queued (round 297) and loses no more on a kill -9 (round 298). 0 queues one job
+# per record.
 _PENDING_LINES: list[tuple[Path, bytes, Any]] = []
 
 
@@ -3242,15 +3161,10 @@ def _write_record(path: Path, text: str) -> None:
     _write_text_atomic(path, text)
 
 
-# A run's writer appends each record to the pack instead of creating a flat
-# file - one write on a descriptor held open, against a create and a rename in
-# the evaluations dir (on RDS, 38 processes: 0.15-0.24 against 1.9-2.1 ms,
-# worst 0.01 against 1.2 s). A kill loses none (rounds 245, 261), and at 113
-# ranks on whole sapphire flat creates convoyed in the MDS (~40x the
-# writer-seconds, load ~200) for +1.9% evals/s, so it is the default (round
-# 264; NS_RECORD_APPEND=0 for the coalescing flat writer). O_APPEND keeps
-# concurrent lines whole; the shared lock keeps them out of a pack writer's
-# truncate of a torn last line, which takes it exclusively.
+# A run's writer appends each record to the pack rather than creating a flat file: 0.15-0.24 ms
+# against 1.9-2.1, and a kill loses none (rounds 245, 261, 264; NS_RECORD_APPEND=0 for flat
+# files). O_APPEND keeps concurrent lines whole; the shared lock keeps them out of a pack
+# writer's truncate of a torn last line, which takes it exclusively.
 _PACK_FDS: dict[str, int] = {}
 
 
@@ -3271,9 +3185,8 @@ def _append_record(evaluations_dir: Path, line: bytes) -> None:
         fcntl.flock(fd, fcntl.LOCK_UN)
 
 
-# A record write (create, write, rename) costs ~50ms on CSD3's Lustre, a fifth
-# of a WSClean evaluation, and the rank sat idle through it. A run hands it to
-# one thread per rank instead; whatever reads the records back drains it first.
+# A record write costs ~50ms on Lustre, a fifth of a WSClean evaluation, so one thread per rank
+# does it; whatever reads the records back drains it first.
 _RECORD_WRITER: Any = None
 _RECORD_WRITES: list[Any] = []
 # Every record this process wrote, by eval dir, for finished_run_records().
@@ -3283,11 +3196,9 @@ _WRITTEN_RECORDS: dict[str, str] = {}
 _WRITER_SECONDS: dict[str, float] = {}
 
 
-# The writer must not share the rank's pinned CPU. Every mkdir in evaluations/
-# holds the directory's lock across its Lustre round trip, so a writer that then
-# waits behind its rank's busy worker for the core stalls all 36 ranks' writers:
-# ~570ms a mkdir there while scoring, against 0.13ms in a subdirectory
-# (docs/csd3-speed.md, round 54).
+# The writer must not share the rank's pinned CPU: each mkdir in evaluations/ holds the
+# directory's lock, so a writer waiting for the core stalls every rank's writer, ~570ms a mkdir
+# against 0.13ms (docs/csd3-speed.md, round 54).
 def _unpin_thread() -> None:
     if _UNPINNED_CPUS:
         os.sched_setaffinity(0, _UNPINNED_CPUS)  # this thread only, on Linux
@@ -3324,13 +3235,11 @@ def drain_record_writes(timeout: float | None = None, flush_held: bool = True) -
             future.result()
 
 
-# Keeping every evaluation's logs and images until a run ends costs 10-15 files
-# an evaluation, and CSD3's hpc-work allows a million: a 112-rank run reaches it
-# within hours (docs/csd3-experiments.md). So as it goes, each rank strips a
-# successful evaluation to its metrics.json unless it is one of that rank's
-# IMAGE_KEEP_ENDS lowest or highest objectives so far - the run's own are always
-# among those, so prune_run_artefacts() still finds them - or one of the 1 in
-# NS_KEEP_DETAIL_EVERY kept whole, which `./ri profile` reads its logs from.
+# Keeping everything until a run ends costs 10-15 files an evaluation, past CSD3's million-file
+# quota within hours (docs/csd3-experiments.md). So each rank strips a successful evaluation to
+# its record unless it is one of that rank's IMAGE_KEEP_ENDS lowest or highest so far, which
+# always include the run's own, or one of the 1 in NS_KEEP_DETAIL_EVERY kept whole for `./ri
+# profile`.
 _LOWEST: list[tuple[float, str]] = []
 _HIGHEST: list[tuple[float, str]] = []
 
@@ -3396,10 +3305,9 @@ def retain_evaluation_detail(eval_dir: Path, record: dict[str, Any]) -> bool:
         # This evaluation's own dir is empty, or not made yet, while its
         # output is still in scratch: no Lustre walk for it (round 14).
         elif name != key or evaluation_scratch_dir(eval_dir) is None:
-            # One already on Lustre: its walk, unlinks and rmdir go to the
-            # record writer, after its own move there. On the rank's thread a
-            # Lustre metadata stall froze every rank at once for 15-48s,
-            # ~19% of a 1,500-dead search (docs/csd3-speed.md, round 232).
+            # One already on Lustre: the record writer strips it, after its own move there. On
+            # the rank's thread a metadata stall froze every rank for 15-48s, ~19% of a search
+            # (docs/csd3-speed.md, round 232).
             _defer_lustre(lambda path=eval_dir.parent / name: _strip_to_record(path), "strip")
     if key in evicted:
         for image_key in RETAINED_IMAGE_KEYS:
@@ -3408,21 +3316,16 @@ def retain_evaluation_detail(eval_dir: Path, record: dict[str, Any]) -> bool:
 
 
 
-# A rank's extremes so far are mostly evicted again: replaying the 71k-evaluation
-# R2D2 run's objectives, 9-13% of all evaluations at 24-36 ranks enter one, and
-# publishing each to Lustre and stripping it later cost ~0.3s of the rank's
-# main thread (docs/csd3-speed.md, round 47). So with scratch they wait in
-# tmpfs under .held/, an eviction there is free, and the survivors go to Lustre
-# every NS_RETAIN_FLUSH_SECONDS and, at the end, only those the run keeps
-# (finished_run_records()). A job that dies loses at most that much of its
-# extremes' images; the records survive and prune_run_artefacts() drops the
-# paths that no longer exist.
+# A rank's extremes so far are mostly evicted again, and publishing each to Lustre and
+# stripping it later cost ~0.3s of the main thread (docs/csd3-speed.md, round 47). So with
+# scratch they wait in tmpfs under .held/ and survivors go to Lustre every
+# NS_RETAIN_FLUSH_SECONDS; at the end, only those the run keeps (finished_run_records()). A job
+# that dies loses at most that much of its extremes' images, never their records.
 _HELD: dict[str, tuple[Path, Path]] = {}
 _HELD_SINCE: float | None = None
-# Held extremes the periodic flush queued on the writer, by name. Most are
-# evicted again, and on a loaded Lustre the writer runs minutes behind, so the
-# eviction usually comes first: cancelling the publish then saves its copies
-# and the strip that would undo them, ~27% of the writer's time (round 235).
+# Held extremes the periodic flush queued on the writer, by name. Most are evicted before a
+# slow writer reaches them, and cancelling the publish saves its copies and the strip: ~27% of
+# the writer's time (round 235).
 _PUBLISHING: dict[str, tuple[Any, Path, Path]] = {}
 
 
@@ -3482,14 +3385,11 @@ def flush_held_evaluations(force: bool = False, keep: set[str] | None = None) ->
 
 
 def strip_unkept_evaluations(evaluations_dir: Path, named: list[str], keep: set[str]) -> int:
-    """Strip what this rank put on Lustre and the run does not keep, so rank 0
-    finds almost nothing to prune: one 32-thread pool unlinked 64k files of 9.2k
-    dirs in 21s at 430k evaluations, ~6x the 128k figure (csd3-speed.md, round 345).
+    """Strip what this rank put on Lustre and the run does not keep, so rank 0 finds almost
+    nothing to prune: alone it took 21s at 430k evaluations (csd3-speed.md, round 345).
 
-    `named` is this rank's records still naming an image. Most are extremes it
-    evicted long ago, whose dirs are gone; only a current extreme or one of the
-    1 in NS_KEEP_DETAIL_EVERY can still have one, so only those cost a listing.
-    """
+    `named` is this rank's records still naming an image. Only a current extreme or one of the
+    1 in NS_KEEP_DETAIL_EVERY can still have a dir, so only those cost a listing."""
     extremes = {key for _, key in _LOWEST} | {key for _, key in _HIGHEST}
     unkept = [name for name in named if name not in keep and (name in extremes or _keeps_detail(name))]
     for name in unkept:
@@ -3754,10 +3654,8 @@ _SIMULATE_WORKERS: dict[str, "FifoWorker"] = {}
 
 
 def _children_of(pid: int) -> list[int]:
-    """A /proc walk rather than pgrep: the ranks run inside polychord.sif,
-    which has no procps, and Apptainer shares the host's pid namespace, so
-    the pids are the same ones the pool wrote. A macOS host running the
-    self-check has no /proc but does have pgrep."""
+    """A /proc walk, not pgrep: polychord.sif has no procps, and Apptainer shares the host's
+    pid namespace. A macOS host running the self-check has no /proc but does have pgrep."""
     if not os.path.isdir("/proc"):
         out = subprocess.run(["pgrep", "-P", str(pid)], capture_output=True, text=True).stdout
         return [int(child) for child in out.split()]
@@ -3795,12 +3693,9 @@ class FifoWorker:
     def terminate(self) -> None:
         """Let go of both ends.
 
-        Both, not just the request end: a write end held open past the worker's
-        death keeps the pipe's buffer alive for the replacement to read, and a
-        request nobody was there to take would then be answered twice - once
-        for the retry that resends it, and once more into the next request's
-        reply. Closed, the replacement starts from an empty pipe.
-        """
+        A write end held open past the worker's death keeps the pipe's buffer for the
+        replacement to read, so a request would be answered twice, the second time into the
+        next request's reply."""
         for stream in (self.stdin, self.stdout):
             try:
                 stream.close()
@@ -3825,21 +3720,16 @@ def _forget(workers: dict[str, "FifoWorker"], key: str) -> None:
         worker.terminate()
 
 
-# The pools come up alongside the ranks: a SIF to start, torch or Timba to
-# import, and on a cluster node every rank's worker doing it off the same
-# filesystem at once. A missing pool is only ever paid for in full. A worker
-# opens its FIFO only after its warm-up, and on a 112-rank CSD3 node all of them
-# warm up at once, after every restart too: 60s was not enough (E5, E8 in
-# docs/csd3-experiments.md), and a rank that gives up aborts the whole run.
+# The pools come up alongside the ranks, and a worker opens its FIFO only after its warm-up. On
+# a 112-rank CSD3 node all warm up at once, after every restart too: 60s was not enough (E5, E8
+# in docs/csd3-experiments.md), and a rank that gives up aborts the run.
 POOL_CONNECT_SECONDS = float(os.environ.get("NS_POOL_CONNECT_SECONDS", "300"))
 # Added to a newly connected worker's first reply bound, for the same reason:
 # the bounds below are sized for a warm worker on a quiet node.
 WORKER_FIRST_REPLY_SLACK = float(os.environ.get("NS_WORKER_FIRST_REPLY_SLACK", "120"))
-# A reconnect - this rank has had a worker on these FIFOs - gives up this soon
-# once the pid file names a dead worker nothing has replaced. A live pool's
-# loop rewrites it the moment it spawns one, so only a pool that is gone (its
-# process group killed) leaves it dead. Without this a dead pool cost each
-# rank the whole POOL_CONNECT_SECONDS before the retry that restores it.
+# A reconnect gives up this soon once the pid file names a dead worker nothing has replaced: a
+# live pool rewrites it at once, so its pool is gone. Otherwise each rank waited the whole
+# POOL_CONNECT_SECONDS before the retry that restores it.
 POOL_GONE_SECONDS = float(os.environ.get("NS_POOL_GONE_SECONDS", "30"))
 _CONNECTED_BASES: set[str] = set()
 
@@ -3895,12 +3785,10 @@ def _connect_shell_started_worker(fifo_dir_var: str) -> FifoWorker | None:
         return FifoWorker(write_fd, Path(f"{base}.out"), base)
 
 
-# A rank and its workers take turns - it waits while they run - so sharing one
-# CPU costs nothing, and keeps the MS the simulator just wrote in that core's
-# cache for WSClean. Left to the scheduler on a 36-rank CSD3 node they wander:
-# steady evals/s 99.7-117.0 unpinned against 121.5-131.8 pinned (round 16 of
-# docs/csd3-speed.md). The CPU is claimed with a lock held for the rank's
-# life, so two searches sharing one allocation never pin onto the same one.
+# A rank and its workers take turns, so sharing one CPU costs nothing and keeps the new MS in
+# that core's cache: 121.5-131.8 evals/s pinned against 99.7-117.0 (docs/csd3-speed.md, round
+# 16). A lock held for the rank's life claims the CPU, so two searches in one allocation never
+# share it.
 _PINNED_CPU: int | None = None
 _UNPINNED_CPUS: list[int] = []
 
@@ -3955,11 +3843,9 @@ def _set_tree_affinity(pid: int | str, cpus: set[int]) -> None:
             pass
 
 
-# On a whole node each R2D2 worker sits on one socket (r2d2_serve.enter_node),
-# but mpirun binds its rank to a socket by its own rule, the far one for about
-# half of them, and the simulate worker floats across both: each read what the
-# other wrote from the far socket's memory. Two socket-bound searches ran +9%
-# over one whole-node search (round 176).
+# On a whole node each R2D2 worker sits on one socket (r2d2_serve.enter_node), but mpirun binds
+# about half the ranks to the other and the simulate worker floats, so each read far memory.
+# Two socket-bound searches ran +9% over one (round 176).
 def follow_r2d2_worker_node(r2d2_image: str, meqtrees_image: str) -> set[int] | None:
     """Move this rank and its simulate worker onto its R2D2 worker's CPUs."""
     r2d2, simulate = _R2D2_WORKERS.get(r2d2_image), _SIMULATE_WORKERS.get(meqtrees_image)
@@ -4079,9 +3965,8 @@ def simulate_worker_request(
         if reply is None:
             worker.kill()
         _forget(_SIMULATE_WORKERS, meqtrees_image)
-    # Appended, not written: the last attempt's worker leaves its traceback in
-    # this file, and that is the only thing on disk that says why it died.
-    # Clobbering it left "gave no reply" as the entire record of the failure.
+    # Appended, not written: the last attempt's worker leaves its traceback in this file, the
+    # only record of why it died.
     with stderr_path.open("a") as note:
         note.write(f"FATAL: simulate worker gave no reply, {len(WORKER_RETRY_DELAYS)} times\n")
     return WORKER_DIED
@@ -4098,12 +3983,9 @@ def simulate_measurement_set(
     if scratch is None:
         eval_dir.mkdir(parents=True, exist_ok=False)
     else:
-        # The eval dir on Lustre is left to whatever first writes into it
-        # (the record writer, or publishing a kept evaluation): one slow
-        # metadata call there used to stall every rank (csd3-speed.md, round 14).
-        # A restart that re-runs an evaluation whose scratch survived would hit
-        # require_clean_output() in the simulator; the run owns this directory,
-        # so clearing it is safe and normally costs an ENOENT.
+        # Whatever first writes into the eval dir creates it on Lustre: one slow metadata call
+        # here used to stall every rank (csd3-speed.md, round 14). A re-run whose scratch
+        # survived would hit require_clean_output(), so clear it; the run owns this directory.
         import shutil
 
         shutil.rmtree(scratch, ignore_errors=True)
@@ -4702,13 +4584,10 @@ def self_check_source_offset() -> None:
     assert common_beam_rms(spike, [(9.0, 20.0, 2.0)], 3.0) < 1e-7
     assert common_beam_rms(spike, [(9.5, 20.0, 2.0)], 3.0) > 1e-3
 
-    # A cube with everything at 0.5 fixes the offset fraction at its box's
-    # midpoint; band_start's own resolution can move start_frequency_hz, so
-    # only the sign and non-zero-ness of the offset are pinned here. Forced on
-    # rather than read from defaults.toml: this dimension is toggled off and on
-    # between runs, and the arithmetic above it still has to be right on the
-    # runs that enable it. The other representation is forced off each time,
-    # since the two must not be enabled together.
+    # A cube of 0.5s fixes the offset fraction at its midpoint; band_start's resolution can
+    # move start_frequency_hz, so only the offset's sign and non-zero-ness are pinned. Forced
+    # on because runs toggle this dimension, and the other representation forced off because
+    # the two must not be enabled together.
     saved_on = os.environ.get("NS_ENABLE_PARAMS")
     saved_off = os.environ.get("NS_DISABLE_PARAMS")
     try:
@@ -4741,10 +4620,9 @@ def self_check_source_offset() -> None:
             header, centre, centre, corner["source_l_arcsec"], corner["source_m_arcsec"],
             image_dim(), image_dim(),
         )
-        # source_pixel() clamps to the image, and the grid is not symmetric
-        # about its centre pixel: `centre` pixels lie below it and one fewer
-        # above, so at `fraction = 1` the box's top edge is one pixel past the
-        # last row and lands on it.
+        # source_pixel() clamps to the image, and the grid has one pixel fewer above its centre
+        # than below: at `fraction = 1` the box's top edge is one past the last row and lands
+        # on it.
         away = round(float(by_name["source_l_pixels"]["max"]))
         assert (abs(sx - centre), sy - centre) == (min(away, centre), min(away, image_dim() - 1 - centre)), (sx, sy, away)
 
@@ -4912,12 +4790,10 @@ def self_check_evidence_record() -> None:
 def polychord_nfail(nlive: int, ranks: int | None = None) -> int:
     """PolyChord's consecutive-failed-replacement limit, raised by the workers.
 
-    Its default is nlive, and every async chain still running when the
-    contour passes its seed comes back unplaceable, so with more workers than
-    nlive the first wave alone tripped it: PolyChord stopped after the prior
-    with exit 0 and a meaningless log(Z) (round 337: 4 nodes, 155 workers,
-    nlive 150; round 339: WSClean, nlive 8 on 30 ranks). Below that the guard never fires, so results are unchanged.
-    """
+    Its default is nlive, and every async chain running when the contour passes its seed comes
+    back unplaceable, so with more workers than nlive the first wave tripped it: exit 0 and a
+    meaningless log(Z) (rounds 337, 339). Below that the guard never fires, so results are
+    unchanged."""
     if ranks is None:
         from mpi4py import MPI
 
@@ -4932,10 +4808,9 @@ def self_check_polychord_nfail() -> None:
 
 
 def self_check_polychord_finish() -> None:
-    """PolyChordFinish's answers end a slice_sample (chordal_sampling.f90,
-    PolyChordLite 370f6af) within three calls, wherever in it they start and
-    however many of its points fall outside the cube, so a worker never
-    reaches the 101-step shrink limit and its 'Non deterministic' warning."""
+    """PolyChordFinish's answers end a slice_sample (chordal_sampling.f90, PolyChordLite
+    370f6af) within three calls wherever they start, so a worker never reaches the 101-step
+    shrink limit and its 'Non deterministic' warning."""
     import random
 
     logzero, contour = -1e30, -1.0

@@ -1,15 +1,11 @@
 #!/usr/bin/env python3
 """Apply the image retention policy to runs that finished before it existed.
 
-Uses the records in summary.json and rewrites it so it names no deleted file.
-Only runs with a summary.json (finished) are touched.
+Uses the records in summary.json and rewrites it so it names no deleted file; runs without one
+are not touched. Also packs a run's record files into evaluations/records.jsonl, as a run
+finishing today does (round 93): ~1 file an evaluation back to the quota.
 
-It also packs a finished run's record files into evaluations/records.jsonl,
-as a run finishing today does (round 93): ~1 file an evaluation back to the
-project's file quota.
-
-    scripts/prune-run-artefacts.py results/nested-sampling/*/
-"""
+scripts/prune-run-artefacts.py results/nested-sampling/*/"""
 from __future__ import annotations
 
 import json

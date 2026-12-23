@@ -66,11 +66,10 @@ def write_r2d2_mat(
 
 
 def write_mat_columns(mat_path: Path, columns: dict[str, tuple[np.ndarray, ...]]) -> None:
-    """Byte for byte what scipy's savemat(do_compression=False) writes for
-    these float64 (n, 1) columns, a (real, imag) pair being one complex column,
-    straight from the arrays: savemat's per-element tobytes() copies (and the
-    complex128 temporary) were a third of R2D2's simulate (docs/csd3-speed.md,
-    round 187). self_check_write_mat_columns() is the guard."""
+    """Byte for byte what scipy's savemat(do_compression=False) writes for these float64 (n, 1)
+    columns, a (real, imag) pair being one complex column. savemat's copies were a third of
+    R2D2's simulate (docs/csd3-speed.md, round 187). self_check_write_mat_columns() is the
+    guard."""
     # 116-byte description, subsystem offset, version 0x0100, 'IM' endian test.
     header = struct.pack("<116sqH2s", f"MATLAB 5.0 MAT-file Platform: {os.name}, Created on: {time.asctime()}".encode(),
                          0, 0x0100, b"IM")

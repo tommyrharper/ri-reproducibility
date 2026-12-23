@@ -121,23 +121,13 @@ ns_refuse_live_run() {
   exit 1
 }
 
-# A run directory the containers cannot see is not a run directory. Every
-# container is started with one bind mount, `--bind ${REPO_ROOT}`
-# (scripts/lib/start-sidecars.sh) - Apptainer adds $HOME and /tmp, but hpc-work
-# is neither - so a `--output-dir` outside the repo exists on the host, which
-# is where run.env and the FIFOs land, and separately, emptily, inside each
-# container, which is where PolyChord's chains and the evaluation directories
-# land. Measured on a real `--output-dir /tmp/...`
-# search: the ranks lost their warm worker pool, fell back to rank-started
-# workers, and evaluation 1 died with `FileNotFoundError: .../evaluations/
-# eval-0001-*/simulate.stdout.log` - two minutes of container startup spent to
-# fail on a path that could have been checked in front of it.
+# ns_refuse_unmounted_run <output-dir>
 #
-# The test is on the path as spelled, because the mount is the path as spelled:
-# the container sees a path iff it is under REPO_ROOT, whatever either side
-# resolves to. Callers pass an absolute path with `..` already collapsed.
-#
-#   ns_refuse_unmounted_run <output-dir>
+# Containers see only `--bind ${REPO_ROOT}` (scripts/lib/start-sidecars.sh), so an
+# `--output-dir` outside the repo exists once on the host, with run.env and the FIFOs, and
+# again, empty, inside each container, with the chains and evaluations: a real search spent two
+# minutes starting and then died. Checked as spelled, because the mount is the path as spelled.
+# Callers pass an absolute path with `..` collapsed.
 
 # Refuse missing checkpoints before claiming a run directory: otherwise every
 # evaluation scores FAILURE_OBJECTIVE, which PolyChord maximizes.
@@ -177,14 +167,11 @@ ns_refuse_unmounted_run() {
   exit 1
 }
 
-# Stripped as it goes, an evaluation leaves ~1.1 files (its eval-*.json
-# record, and a dir for the few it keeps: 8,562 files for 7,821 evaluations,
-# docs/csd3-speed.md round 92; ~2.1 before), and a converged run makes ~9 x
-# nlive dead points at ~3.4 x num_repeats evaluations each (round 91). So ~4
-# files per repeat per dead point; a run sized past the free file quota dies on EDQUOT
-# part way through. Warns, never refuses: the estimate is rough, and only
-# Lustre's project quota (CSD3's hpc-work) is read.
-#   ns_warn_file_quota <run dir> <nlive> <num repeats> <max ndead>
+# ns_warn_file_quota <run dir> <nlive> <num repeats> <max ndead>
+# An evaluation leaves ~1.1 files (docs/csd3-speed.md, round 92), and a converged run makes ~9
+# x nlive dead points at ~3.4 x num_repeats evaluations each (round 91): ~4 files per repeat
+# per dead point. Past the free file quota a run dies on EDQUOT part way. Warns, never refuses:
+# the estimate is rough, and only Lustre's project quota (CSD3's hpc-work) is read.
 ns_warn_file_quota() {
   local project ndead need free
   command -v "${LFS:-lfs}" >/dev/null 2>&1 || return 0

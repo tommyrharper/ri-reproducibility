@@ -1,21 +1,20 @@
 """Which site this machine is, and the settings a run resolves to there.
 
-A site is a folder under sites/ (sites/CONTRACT.md). Settings come from three
-files, later ones winning, and the environment over all of them:
+A site is a folder under sites/ (sites/CONTRACT.md). Settings, later ones winning, and the
+environment over all:
 
     defaults.toml             what is searched and scored; the same everywhere
     sites/defaults.toml       how a run executes on a plain machine
     sites/<site>/site.toml    how it executes on that machine
 
-A site file may not set a key defaults.toml has, so no machine can change the
-experiment. Needs Python 3.11 (tomllib); scripts/lib/defaults.sh runs it under uv.
+A site file may not set a key defaults.toml has, so no machine can change the experiment. Needs
+Python 3.11 (tomllib); scripts/lib/defaults.sh runs it under uv.
 
     sites.py --exports      `export NAME=value` lines for defaults.sh to eval
     sites.py --name         the site
     sites.py --show [--json]
     sites.py --link SITE    its ssh host and repository path
-    sites.py --self-check
-"""
+    sites.py --self-check"""
 from __future__ import annotations
 
 import functools

@@ -85,11 +85,9 @@ class LazyCheckpoints(dict):
 def load_checkpoint_series(num_iter: int, ckpt_path) -> dict:
     """Upstream `get_DNNs`, with its torch.loads on 4 threads.
 
-    Same checks, same dict. torch.load releases the GIL while it reads, so
-    the pool's 25 checkpoints (6.2 GB) load in 0.9s instead of 2.0s
-    (docs/csd3-speed.md, round 203). Pool threads inherit the caller's NUMA
-    policy, so `load_checkpoints` still places the pages.
-    """
+    Same checks, same dict. torch.load releases the GIL while it reads: 25 checkpoints (6.2 GB)
+    in 0.9s, not 2.0s (docs/csd3-speed.md, round 203). Pool threads inherit the caller's NUMA
+    policy, so `load_checkpoints` still places the pages."""
     import glob
     from concurrent.futures import ThreadPoolExecutor
 
@@ -132,11 +130,9 @@ def load_checkpoint_series(num_iter: int, ckpt_path) -> dict:
 def checkpoint_weights_dir(ckpt_path) -> Path | None:
     """Where a CPU onnx pool keeps each checkpoint's state_dict alone, or None.
 
-    A Lightning checkpoint is half optimiser state (248 MB, 124 MB of it
-    weights), and a cold pool on a new node reads all 6.2 GB off Lustre
-    before its first request (docs/csd3-speed.md, round 257). Keyed like the
-    exported models, by the checkpoints' names, sizes and mtimes.
-    """
+    Half a Lightning checkpoint is optimiser state, and a cold pool reads all 6.2 GB off Lustre
+    before its first request (docs/csd3-speed.md, round 257). Keyed by the checkpoints' names,
+    sizes and mtimes."""
     if r2d2_device() != "cpu" or r2d2_runtime() != "onnx" or not ONNX_DIR.is_dir():
         return None
     import hashlib
@@ -190,10 +186,8 @@ _NETS: dict[str, object] = {}
 def patch_net_reuse() -> None:
     """Build R2D2's U-Net once per worker instead of once per request.
 
-    Upstream builds it with random Kaiming weights, then every iteration's
-    `load_net` assigns a checkpoint's over all of them (strict, so none
-    survive). The random init alone was 0.17s of a 1.8s request on CSD3.
-    """
+    Every iteration's `load_net` assigns a checkpoint over all its random weights (strict, so
+    none survive), and that init was 0.17s of a 1.8s request on CSD3."""
     optimiser = sys.modules["optimiser.R2D2"]
     create = optimiser.create_net_imaging
 
@@ -219,23 +213,14 @@ _CUDA_WEIGHTS: dict[tuple[int, int], dict] = {}
 def patch_cuda_network() -> None:
     """Run R2D2's U-Net passes on the GPU and leave everything else on the CPU.
 
-    Upstream has one switch, `meas_op_on_gpu`, and it moves the measurement
-    operator too - the NUFFTs, the operator norm and this file's FINUFFT plan
-    cache, none of which gain from a GPU at 128x128 and ~3000 visibilities, and
-    whose GPU path needs cufinufft. The U-Net is what the phase profiler put at
-    98% of imaging time (docs/nested-sampling-speed.md), and upstream calls it
-    in exactly one place, `model.forward`, with the weights assigned by
-    `load_net` just before. So those two are replaced in `optimiser.R2D2`:
-    `load_net` assigns weights that are already on the GPU (each worker copies
-    each iteration's once, then reuses them), and `forward` takes its three
-    image tensors to the GPU and brings the result back, so the residual and
-    everything after it see the CPU tensor they always did.
+    Upstream's `meas_op_on_gpu` moves the measurement operator too, which gains nothing at this
+    size and needs cufinufft; the U-Net is 98% of imaging time (docs/nested-sampling-speed.md).
+    So `optimiser.R2D2`'s `load_net` assigns weights already on the GPU (copied once per worker
+    and iteration), and `forward` takes its tensors to the GPU and brings the result back.
 
-    Patched in the pool's parent, which must never initialise CUDA itself: a
-    CUDA context does not survive fork, so each forked worker makes its own on
-    its first request. TF32 is turned off so the GPU computes the same float32
-    convolutions the CPU does, rather than a faster, 10-bit-mantissa version.
-    """
+    Patched in the pool's parent, which must never initialise CUDA: a CUDA context does not
+    survive fork, so each worker makes its own. TF32 is off so the GPU computes the CPU's
+    float32 convolutions, not a 10-bit-mantissa version."""
     import torch
 
     optimiser = sys.modules["optimiser.R2D2"]
@@ -287,11 +272,9 @@ ONNX_DIR = Path(os.environ.get("R2D2_ONNX_DIR", "/opt/r2d2-onnx"))
 # with per-node checkpoints, one such set per NUMA node.
 _ORT_SESSIONS: dict[int, object] = {}
 _NODE_ORT_SESSIONS: dict[int, dict[int, object]] = {}
-# For requests on more than one thread (round 258): per iteration, the
-# optimised graph without its weights and the weights as 64-byte-aligned
-# arrays, made in the pool parent (per NUMA node, like the sessions) so a
-# worker's multi-thread sessions share them. A pool thread does not survive
-# fork, so those sessions are built in the worker and kept.
+# For requests on more than one thread (round 258): per iteration, the optimised graph without
+# its weights, and the weights as 64-byte-aligned arrays, made in the pool parent for its
+# workers to share. The sessions are built in the worker: a pool thread does not survive fork.
 _ORT_SHARED: dict[int, tuple] = {}
 _NODE_ORT_SHARED: dict[int, dict[int, tuple]] = {}
 _ORT_THREADED: dict[tuple[int, int], object] = {}
@@ -358,13 +341,12 @@ def onnx_cpu_key() -> str:
 
 
 def prefetch_weights() -> int:
-    """Fork a child that reads the pool's weights into the page cache, 16 files at a time; return its pid.
+    """Fork a child that reads the pool's weights into the page cache, 16 files at a time;
+    return its pid.
 
-    A cold pool reads 5.8GB of checkpoints or (onnx, round 367) 2.9GB of
-    optimised graphs one file at a time off Lustre: 8.9s and 10.3s of a 22-34s
-    warm-up, against 5.8s warm (round 228). Forked before any import, so the
-    parent's peak RSS, which every worker reports as its floor, does not see the reads.
-    """
+    One at a time off Lustre they are 9-10s of a cold pool's 22-34s warm-up (rounds 228, 367).
+    Forked before any import, so the reads do not count in the parent's peak RSS, which every
+    worker reports as its floor."""
     pid = os.fork()
     if pid:
         return pid
@@ -391,19 +373,13 @@ def prefetch_weights() -> int:
 def patch_onnx_network(checkpoint_path: Path) -> None:
     """Run each CPU U-Net forward through ONNX Runtime instead of torch.
 
-    MLAS does this float32 network in 26ms against torch's 39.6ms with 36
-    forked workers sharing one copy (docs/csd3-speed.md, round 140); outputs
-    differ by up to 1.5e-5 of the peak over 25 chained checkpoints, so it is
-    not bit-identical to torch, but converged log(Z) agrees (round 144) and it
-    is the CPU default; R2D2_RUNTIME=torch keeps torch. Each checkpoint is
-    exported once to `ONNX_DIR/models/<key>/N<i>.onnx`, with height and width dynamic,
-    and its session built here, before the fork: one intra-op thread starts no
-    pool threads, so it survives the fork and every worker shares its pages.
-    A request running more than one torch thread (the tail of an async run,
-    or R2D2_OMP_THREADS > 1) gets a session of that many threads built in the
-    worker over the parent's weights (threaded_session, round 258); R3D3
-    (layers > 1) keeps torch.
-    """
+    26ms against 39.6ms with 36 workers (docs/csd3-speed.md, round 140). Not bit-identical (up
+    to 1.5e-5 of the peak), but converged log(Z) agrees (round 144), so it is the CPU default;
+    R2D2_RUNTIME=torch keeps torch. Each checkpoint is exported once to
+    `ONNX_DIR/models/<key>/N<i>.onnx` and its session built here, before the fork: with one
+    intra-op thread it survives the fork, and workers share its pages. A request on more
+    threads gets a session built in the worker (threaded_session, round 258); R3D3 (layers > 1)
+    keeps torch."""
     import concurrent.futures
 
     import torch
@@ -419,10 +395,9 @@ def patch_onnx_network(checkpoint_path: Path) -> None:
     # No CPU arena: bit-identical, same speed, ~8GB less PSS at 38 ranks (round 143).
     options.enable_cpu_mem_arena = False
 
-    # Graph optimisation is ~3 of the 25 sessions' ~4.5s build, so the first
-    # build on a CPU saves each optimised graph and later pools load that with
-    # optimisation off: bit-identical outputs and forward time (round 202). It
-    # may hold CPU-specific layouts (NCHWc), so it is keyed by the CPU.
+    # Graph optimisation is ~3s of the sessions' ~4.5s build, so the first build on a CPU saves
+    # each optimised graph for later pools: bit-identical outputs (round 202). It may hold
+    # CPU-specific layouts (NCHWc), so it is keyed by the CPU.
     optimised = models / f"opt-{onnx_cpu_key()}"
     optimised.mkdir(exist_ok=True)
 
@@ -537,12 +512,10 @@ def ort_shared_parts(path: Path) -> tuple:
 def threaded_session(cur_iter: int, threads: int):
     """A `threads`-thread session over the parent's weights, or None (no shared parts).
 
-    ORT's output is bit-identical at 1-16 intra-op threads, and at 2 threads
-    its forward takes 9.2ms against torch's 16.5ms (round 258). add_initializer
-    uses the arrays in place: 25 sessions build in 0.34s for ~0.25GB. An
-    async tail changes the count request by request, so it is floored to a
-    power of two and every count's sessions are kept: at most four sets.
-    """
+    Bit-identical at 1-16 threads, and 9.2ms a forward against torch's 16.5ms at 2 (round 258).
+    add_initializer uses the arrays in place. An async tail changes the count request by
+    request, so it is floored to a power of two and every count's sessions are kept: at most
+    four sets."""
     parts = _ORT_SHARED.get(cur_iter)
     if parts is None:
         return None
@@ -581,13 +554,11 @@ _TRT_CONTEXTS: dict[int, tuple] = {}
 def build_trt_plans(models: Path, dim: int, num_iter: int, batch: int = 1) -> Path:
     """Build each missing fp32 plan for this GPU and image size; return their directory.
 
-    Runs in a child of the pool parent (`--build-trt-plans`), which must not
-    make a CUDA context. TF32 is cleared, as for eager. One fixed input shape,
-    1x2xDIMxDIM: a forward of any other shape runs eager instead. With `batch`
-    above 1 (R2D2_TRT_BATCH), for the gathering server, each plan has a fixed
-    profile per batch size in trt_batch_sizes(batch), in a directory of its
-    own: one dynamic 1..8 profile ran 27-28% slower at every size (round 224).
-    """
+    Runs in a child of the pool parent (`--build-trt-plans`), which must not make a CUDA
+    context. TF32 is cleared, as for eager. The input shape is fixed, 1x2xDIMxDIM; any other
+    runs eager. `batch` above 1 (R2D2_TRT_BATCH) gives each plan a fixed profile per size in
+    trt_batch_sizes(batch), in its own directory: one dynamic profile ran 27-28% slower (round
+    224)."""
     import torch
 
     sys.path.insert(0, str(TRT_DIR / "py"))
@@ -680,15 +651,12 @@ def read_chunk(path: Path, offset: int) -> None:
 def patch_trt_network(checkpoint_path: Path) -> None:
     """Run each GPU U-Net forward through a TensorRT fp32 engine instead of torch eager.
 
-    On an A100 under MPS, 12 workers' engines put 2,700 forwards/s through the
-    card against eager's best of 1,470 at 16 (docs/csd3-speed.md, rounds
-    168-170), at ~1e-5 of the peak from the CPU path. An engine holds ~206MB
-    on the card against eager's 126MB, so the run script sizes GPU ranks from
-    NS_R2D2_CUDA_TRT_MB_PER_RANK. Plans are exported (export_onnx) and built
-    (build_trt_plans, in a child) once per checkpoint set, TensorRT version,
-    GPU model and image size, and cached under TRT_DIR/plans. A plan that
-    cannot be built leaves the run on eager; R2D2_TRT_STATUS says which ran.
-    """
+    2,700 forwards/s on an A100 under MPS against eager's 1,470, at ~1e-5 of the peak from the
+    CPU path (docs/csd3-speed.md, rounds 168-170). An engine takes more of the card (~206MB
+    against 126MB), so the run script sizes ranks from NS_R2D2_CUDA_TRT_MB_PER_RANK. Plans are
+    built once per checkpoint set, TensorRT version, GPU model and image size, under
+    TRT_DIR/plans. If one cannot be built the run stays on eager; R2D2_TRT_STATUS says which
+    ran."""
     import concurrent.futures
     import subprocess
 
@@ -735,27 +703,23 @@ def patch_trt_network(checkpoint_path: Path) -> None:
 
 
 def trt_shared() -> bool:
-    """R2D2_TRT_SHARED=1 (with R2D2_RUNTIME=trt): one process holds the engines for every worker.
+    """R2D2_TRT_SHARED=1 (with R2D2_RUNTIME=trt): one process holds the engines for every
+    worker.
 
-    A worker's 25 engines take 5.1GB, which caps an A100 at 12 TensorRT
-    workers; one process holding them once, with an execution context per
-    worker, puts 90% of 12 processes' forwards through the card on 6GB, and a
-    pipe round trip per forward costs nothing measurable (csd3-speed.md, round
-    207). Workers then stay off the GPU entirely: everything but the forward
-    runs on the CPU, as it does for R2D2_DEVICE=cpu (round 208).
-    """
+    25 engines take 5.1GB, capping an A100 at 12 workers; one process with a context per worker
+    runs 90% of 12 processes' forwards on 6GB (csd3-speed.md, round 207). Workers then stay off
+    the GPU: everything but the forward runs on the CPU (round 208)."""
     return (r2d2_device() == "cuda" and r2d2_runtime() == "trt"
             and os.environ.get("R2D2_TRT_SHARED", "0") == "1")
 
 
 def trt_batch() -> int:
-    """R2D2_TRT_BATCH=N (shared server only): run up to N workers' forwards of one net as one launch.
+    """R2D2_TRT_BATCH=N (shared server only): run up to N workers' forwards of one net as one
+    launch.
 
-    One 32x32 forward leaves most of an A100 idle: batches of 8 on 4 streams
-    put 3.05x the batch-1 ceiling through it (csd3-speed.md, round 223). The
-    gathering server (serve_trt_gathered) serves whichever net has the most
-    forwards waiting, so batches form without a waiting window.
-    """
+    Batches of 8 on 4 streams put 3.05x the batch-1 ceiling through an A100 (csd3-speed.md,
+    round 223). serve_trt_gathered serves whichever net has the most forwards waiting, so
+    batches form without a waiting window."""
     return max(1, int(os.environ.get("R2D2_TRT_BATCH") or 1)) if trt_shared() else 1
 
 
@@ -764,10 +728,9 @@ def trt_batch_sizes(batch: int) -> list[int]:
     return sorted({1 << k for k in range(batch.bit_length()) if 1 << k < batch} | {batch})
 
 
-# A forward request is (iteration, worker pid, sequence) then the input's
-# bytes; the reply echoes the header then the output's. A SOCK_SEQPACKET pair
-# keeps each one whole, and the echo lets a replacement worker drop a reply
-# meant for the worker it replaced.
+# A request is (iteration, worker pid, sequence) then the input's bytes; the reply echoes the
+# header then the output's. SOCK_SEQPACKET keeps each whole, and the echo lets a replacement
+# worker drop its predecessor's reply.
 _TRT_HEADER = __import__("struct").Struct("<iiq")
 # In the pool parent, each worker base's end of its pair; in a worker, its own.
 _TRT_WORKER_SOCKETS: dict[str, object] = {}
@@ -856,10 +819,9 @@ def serve_trt_shared(socks: list, dim: int) -> None:
             context.set_device_memory(memory.data_ptr(), scratch)
             contexts[cur_iter] = context
         hx_bytes = hx.numpy().reshape(-1).view(np.uint8)
-        # `memory` is returned only to stay alive: dropped here, torch's
-        # allocator hands the same block to the next lane, every lane's
-        # contexts then share one scratch, and concurrent forwards corrupt
-        # each other (3,798 of 3,800 wrong at 19 lanes; round 208).
+        # `memory` is returned only to stay alive: dropped, torch hands its block to the next
+        # lane, the lanes share one scratch and concurrent forwards corrupt each other (round
+        # 208).
         return sock, stream, x, y, hx, hy, hx_bytes, contexts, memory
 
     def run(sock, stream, x, y, hx, hy, hx_bytes, contexts, _memory):
@@ -897,15 +859,13 @@ def serve_trt_shared(socks: list, dim: int) -> None:
 
 
 def gather_forwards(socks: list, size: int, batch: int, lanes: int, forward, launches: dict | None = None) -> None:
-    """Serve workers' forward requests in batches: one reader thread, `lanes` threads running batches.
+    """Serve workers' forward requests in batches: one reader thread, `lanes` threads running
+    batches.
 
-    The reader queues each request by net; a free lane takes up to `batch` of
-    the net with most waiting and calls forward(lane, cur_iter, requests),
-    which returns each request's output bytes, or None if it cannot run that
-    net (each worker is then answered with the bare header and runs it on the
-    CPU). Returns once every worker's socket has closed. `launches`, if
-    given, counts the batches run by size.
-    """
+    A free lane takes up to `batch` requests of the net with most waiting and calls
+    forward(lane, cur_iter, requests), which returns each one's output bytes, or None if it
+    cannot run that net (each worker then gets the bare header and runs it on the CPU). Returns
+    once every worker's socket has closed. `launches`, if given, counts batches by size."""
     import selectors
     import threading
 
@@ -983,15 +943,13 @@ def gather_forwards(socks: list, size: int, batch: int, lanes: int, forward, lau
 
 
 def serve_trt_gathered(socks: list, dim: int, batch: int) -> None:
-    """The forward server for R2D2_TRT_BATCH: each plan loaded once, a few lanes running batched forwards.
+    """The forward server for R2D2_TRT_BATCH: each plan loaded once, a few lanes running
+    batched forwards.
 
-    A lane is a stream, buffers for `batch` images and a context per net and
-    batch size; R2D2_TRT_LANES (default 2) of them keep the card busy while
-    the others copy (round 223's simulation put 2 ahead of 1 and 4). A group
-    runs at the smallest size that holds it; the rows past it are whatever
-    the buffer held, since a row's output does not depend on the others'
-    (round 224).
-    """
+    A lane is a stream, buffers for `batch` images and a context per net and batch size;
+    R2D2_TRT_LANES (default 2; round 223) keep the card busy while others copy. A group runs at
+    the smallest size that holds it; spare rows are whatever the buffer held, since rows do not
+    affect each other (round 224)."""
     import concurrent.futures
     import threading
 
@@ -1122,12 +1080,9 @@ def set_mempolicy(mode: int, nodes: list[int]) -> bool:
 def weights_per_node(nodes: dict[int, list[int]] | None = None) -> dict[int, list[int]]:
     """Nodes to give their own checkpoint copy, or {} for one shared copy.
 
-    R2D2_WEIGHTS_PER_NODE=1 or 0 forces it. The default, auto, takes it when
-    every node holds at least half its fair share of the job's CPUs: a whole
-    sapphire node's search ran +19% (docs/csd3-speed.md, round 106). A
-    lopsided split like 32/6 keeps the shared copy, since pinning a node's
-    few CPUs cost round 98's per-node copies 5-6% there.
-    """
+    R2D2_WEIGHTS_PER_NODE=1 or 0 forces it. auto, the default, takes it when every node holds
+    at least half its fair share of the job's CPUs: +19% on a whole sapphire node
+    (docs/csd3-speed.md, round 106), but 5-6% slower on a lopsided 32/6 split (round 98)."""
     mode = os.environ.get("R2D2_WEIGHTS_PER_NODE", "auto")
     nodes = job_numa_cpus() if nodes is None else nodes
     if mode == "0" or len(nodes) < 2:
@@ -1153,11 +1108,9 @@ def worker_nodes(count: int, nodes: dict[int, list[int]]) -> list[int]:
 def interleaved_pages():
     """Spread pages allocated inside across the job's NUMA nodes.
 
-    The pool parent loads every checkpoint once and its forked workers all
-    read those pages. Left to first touch, they sit on whichever socket the
-    parent ran on, and on a whole two-socket node half the workers stream
-    weights across the interconnect. R2D2_INTERLEAVE_WEIGHTS=0 turns it off.
-    """
+    The pool parent loads every checkpoint and all workers read those pages; left to first
+    touch, half the workers of a two-socket node stream weights across the interconnect.
+    R2D2_INTERLEAVE_WEIGHTS=0 turns it off."""
     nodes = job_numa_nodes() if os.environ.get("R2D2_INTERLEAVE_WEIGHTS", "1") != "0" else []
     interleaving = len(nodes) > 1 and set_mempolicy(3, nodes)  # MPOL_INTERLEAVE
     try:
@@ -1277,11 +1230,8 @@ def warm_imports() -> None:
 def patch_imaging_weights() -> None:
     """Grid Briggs weights with `np.bincount` and apply the tail per grid cell.
 
-    Byte-identical to upstream (same summation order at one thread, and torch's
-    complex tail gives each value the same bits per cell as per visibility),
-    without its masked-index copies and its per-visibility complex sqrt.
-    R2D2_NUMPY_WEIGHTS=0 keeps upstream.
-    """
+    Byte-identical to upstream (same summation order at one thread), without its masked-index
+    copies and per-visibility complex sqrt. R2D2_NUMPY_WEIGHTS=0 keeps upstream."""
     if os.environ.get("R2D2_NUMPY_WEIGHTS", "1") == "0":
         return
     import importlib
@@ -1321,16 +1271,13 @@ _FITS_HEADERS: dict[tuple, bytes] = {}
 
 
 def patch_request_io() -> None:
-    """Write a request's four FITS images and parse its config without astropy's
-    and PyYAML's pure-Python paths (~1.3ms an image, ~1.2ms a config, solo).
+    """Write a request's four FITS images and parse its config without astropy's and PyYAML's
+    pure-Python paths (~1.3ms an image, ~1.2ms a config).
 
-    The FITS header depends only on shape and dtype, so astropy writes it once
-    per shape and every later image is that header, the big-endian data and
-    the zero padding: byte-identical to `fits.writeto`. Anything but a plain
-    float array to a fresh path with overwrite=True goes to upstream. The
-    config goes through libyaml's CSafeLoader, which reads the run's config
-    to the same dict. R2D2_FAST_IO=0 keeps upstream.
-    """
+    The FITS header depends only on shape and dtype, so astropy writes it once per shape:
+    byte-identical to `fits.writeto`. Anything but a plain float array to a fresh path with
+    overwrite=True goes to upstream. The config goes through libyaml's CSafeLoader.
+    R2D2_FAST_IO=0 keeps upstream."""
     if os.environ.get("R2D2_FAST_IO", "1") == "0":
         return
     import io
@@ -1440,10 +1387,9 @@ NORMAL_KERNEL_EPS = 1e-9
 
 
 def nufft_sort() -> int:
-    """FINUFFT's spread_sort for a request's two type-1 NUFFTs. 0 skips the bin sort,
-    which on R2D2's tiny grids costs more than it saves: -18% a call under load, and
-    images within one float32 ulp of the peak (docs/csd3-speed.md, round 153).
-    R2D2_NUFFT_SORT=2 is upstream's."""
+    """FINUFFT's spread_sort for a request's two type-1 NUFFTs. 0 skips the bin sort, a loss on
+    R2D2's tiny grids: -18% a call, images within one float32 ulp of the peak
+    (docs/csd3-speed.md, round 153). R2D2_NUFFT_SORT=2 is upstream's."""
     return int(os.environ.get("R2D2_NUFFT_SORT", "0"))
 
 
@@ -1455,11 +1401,9 @@ class _Deferred:
 def normal_operator(op):
     """Re(A^H A) of `op` as a 2N x 2N FFT convolution, or None if unsupported.
 
-    With x real, A^H A x (upstream's adjoint of its forward, weights applied
-    in both) is x correlated with g(d) = sum_k w_k^2 exp(+i k.d), d in
-    [-(N-1), N-1]^2. One type-1 NUFFT onto 2N modes gives g, after which each
-    application is two tiny FFTs instead of two NUFFTs over every visibility.
-    """
+    With x real, A^H A x is x correlated with g(d) = sum_k w_k^2 exp(+i k.d), d in [-(N-1),
+    N-1]^2. One type-1 NUFFT onto 2N modes gives g; each application is then two tiny FFTs, not
+    two NUFFTs over every visibility."""
     import finufft
     import numpy as np
     import torch
@@ -1536,18 +1480,13 @@ def serve_pool(fifo_dir: str) -> None:
     """Fork one warmed worker per FIFO pair in `fifo_dir`."""
     global _PEAK_FLOOR
     bases = sorted(str(path)[: -len(".in")] for path in Path(fifo_dir).glob("*.in"))
-    # A rank attaches by write-opening `<rank>.in` - ENXIO until someone is
-    # reading it - and then read-opening `<rank>.out`, which blocks until
-    # someone is writing it. Opened only by the children, that is not until the
-    # warm-up below has finished, and the rank spends ~1.2s idle in a window
-    # where it has its own sampler to load and evaluation one's simulate and
-    # convert to run. Held here instead, both opens succeed immediately.
+    # A rank attaches by write-opening `<rank>.in`, ENXIO until someone reads it, then
+    # read-opening `<rank>.out`, which blocks until someone writes it. Held open here, both
+    # succeed at once instead of leaving the rank idle ~1.2s until the children have warmed up.
     #
-    # `.out` is O_RDWR because a plain write-open would block until the rank
-    # read-opens, which is the wait this is removing; on a FIFO O_RDWR never
-    # blocks. Holding a writer on it is also what keeps the rank's reply read
-    # from hitting a spurious EOF in the moment between the fork and the child
-    # opening its own end.
+    # `.out` is O_RDWR because a plain write-open would block until the rank read-opens.
+    # Holding a writer also spares the rank a spurious EOF between the fork and the child
+    # opening its end.
     prefetcher = prefetch_weights()  # first, so it holds none of the FIFO ends below
     keeper = {base: (os.open(f"{base}.in", os.O_RDONLY | os.O_NONBLOCK), os.open(f"{base}.out", os.O_RDWR))
               for base in bases}
@@ -1571,12 +1510,10 @@ def serve_pool(fifo_dir: str) -> None:
             return
         status = 0
         try:
-            # The child re-opens its own pair inside answer() and wants none of
-            # the inherited ends, its own included: holding the request pipe's
-            # read end open in two processes would keep a request alive after
-            # the one that should answer it has gone. First thing, before any
-            # pause: a copy of a sibling's ends held here is a reader a rank
-            # can attach to while nobody is there to answer.
+            # The child re-opens its own pair in answer() and wants none of the inherited ends:
+            # a request pipe's read end held twice keeps a request alive after its worker has
+            # gone. First, before any pause: a sibling's end held here is a reader a rank can
+            # attach to with nobody there to answer.
             for fds in keeper.values():
                 for fd in fds:
                     os.close(fd)
@@ -1585,10 +1522,9 @@ def serve_pool(fifo_dir: str) -> None:
                     _TRT_SOCKET[0] = sock
                 else:
                     sock.close()
-            # In the child, so the parent stays at os.wait() and lets go of a
-            # dead worker's ends the moment it dies. The pause bounds the churn
-            # if the replacement cannot serve either (its FIFO directory gone,
-            # say); the rank's own retry waits at least this long.
+            # In the child, so the parent stays at os.wait() and drops a dead worker's ends at
+            # once. The pause bounds the churn if the replacement cannot serve either; the
+            # rank's own retry waits at least this long.
             if replacement:
                 time.sleep(1.0)
             if base in node_of:
@@ -1603,9 +1539,8 @@ def serve_pool(fifo_dir: str) -> None:
     server = start_trt_server(bases) if trt_shared() and _TRT_PLANS else None
     for base in bases:
         fork(base)
-    # Serves until killed: a worker that exits - on EOF when its rank goes, or
-    # dying mid-request - is forked again from this warm parent, and the rank
-    # (or the next attempt's rank) reconnects to the same FIFOs.
+    # Serves until killed: a worker that exits, on EOF or mid-request, is forked again from
+    # this warm parent, and the rank reconnects to the same FIFOs.
     while True:
         pid, _status = os.wait()
         if pid == server:
@@ -1615,11 +1550,10 @@ def serve_pool(fifo_dir: str) -> None:
             record_trt_server_exit(_status)
             continue
         base = children.pop(pid)
-        # Dropped as its worker goes, not at the end: while this process holds
-        # them a rank whose worker died would write into a pipe nobody reads
-        # and then wait forever for a reply. Closing here gives it the same
-        # broken pipe and empty reply it gets when there is no pool at all,
-        # and the replacement's own opens then wait for the rank to come back.
+        # Dropped as its worker goes: while this process holds them, a rank would write into a
+        # pipe nobody reads and wait forever. Closing gives it the broken pipe and empty reply
+        # it gets with no pool, and the replacement's opens then wait for the rank to come
+        # back.
         for fd in keeper.pop(base, ()):
             os.close(fd)
         fork(base, replacement=True)
@@ -1635,10 +1569,8 @@ def record_trt_server_exit(wait_status: int) -> None:
 def start_trt_server(bases: list[str]) -> int:
     """Fork the shared TensorRT forward server, with a socket pair per worker; return its pid.
 
-    The pool parent keeps each worker's end, so a replacement worker inherits
-    it; the server's ends are closed here, so the server going shows each
-    worker a closed socket rather than a wait for ever.
-    """
+    The pool parent keeps each worker's end for replacements to inherit; the server's ends are
+    closed here, so a dead server is a closed socket rather than a wait for ever."""
     import socket
 
     dim = int(os.environ.get("NS_IMAGE_DIM", "32"))

@@ -119,9 +119,8 @@ def default_parameter_space() -> list[dict[str, object]]:
 def summary_evaluation_count(run_dir: Path) -> int | None:
     """The run's own count, out of summary.json's head, or None if absent.
 
-    A converged run holds one directory per evaluation - 71k of them after six
-    hours - and stat-ing them all took `./ri runs` past ten minutes on Lustre.
-    Summaries written before this field fall back to the scan below."""
+    Stat-ing one directory per evaluation (71k after six hours) took `./ri runs` past ten
+    minutes on Lustre. Older summaries lack this field and fall back to the scan below."""
     try:
         with open(run_dir / "summary.json", encoding="utf-8", errors="replace") as f:
             head = f.read(SUMMARY_HEAD)
@@ -136,10 +135,8 @@ def summary_evaluation_count(run_dir: Path) -> int | None:
 def logged_evaluation_count(run_dir: Path) -> int | None:
     """Scored evaluations from the run's own log, or None if it has none yet.
 
-    One line per scored evaluation, so one sequential read against a stat per
-    evaluation directory: 214s of stats over 13k evaluations on Lustre, where
-    the log is milliseconds. Matched the directory scan exactly on the 13k and
-    71k runs it was measured against."""
+    One line per scored evaluation, so one read against a stat each: milliseconds against 214s
+    for 13k on Lustre, with the same count."""
     try:
         with open(run_dir / "run.log", "rb") as log:
             return sum(1 for line in log if b'"eval_id"' in line)
@@ -150,9 +147,8 @@ def logged_evaluation_count(run_dir: Path) -> int | None:
 def count_evaluations(run_dir: Path) -> int:
     """How many evaluations this run has actually scored.
 
-    os.scandir rather than Path.glob: this is the busiest loop in a listing -
-    one stat per evaluation directory, thousands of them on a long run - and
-    glob spends as much again building a Path for every entry it walks."""
+    os.scandir, not Path.glob, which spends as much again building a Path per entry in a
+    listing's busiest loop."""
     counted = summary_evaluation_count(run_dir)
     if counted is None:
         counted = logged_evaluation_count(run_dir)

@@ -7,12 +7,10 @@
     link.py try [--site S] BRANCH [-- <ri args>]  a branch in its own worktree there
     link.py pull [--site S] [--try BRANCH] [--all] [RUN...]   runs -> results/ here
 
-A site is reached through the `[link]` table of its sites/<site>/site.toml: an
-ssh Host and the checkout's path. Logging in is the caller's ssh config's
-business; where a connection has to be opened first (a second factor),
-RI_LINK_CONNECT names the command that opens it, run once when ssh cannot
-connect. Replies meant for a program are JSON carrying "schema".
-"""
+A site is reached through the `[link]` table of its sites/<site>/site.toml: an ssh Host and the
+checkout's path. Where a connection has to be opened first (a second factor), RI_LINK_CONNECT
+names the command, run once when ssh cannot connect. Replies meant for a program are JSON
+carrying "schema"."""
 from __future__ import annotations
 
 import argparse
