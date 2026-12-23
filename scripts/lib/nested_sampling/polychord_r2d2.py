@@ -143,13 +143,12 @@ def write_r2d2_config(config_path: Path, data_file: str, output_path: str) -> in
         f"architecture: {DEFAULT_R2D2_ARCHITECTURE}",
         "prune: True",
         "sigma_res_tol: 1e-4",
-        # Only read with `gdth_file` or several realisations, neither used here. Unset,
-        # imager.py estimates it: 0.38s of a 1.8s request on CSD3.
+        # Unused here, but unset, imager.py estimates it: 0.38s of a 1.8s request on CSD3.
         "target_dynamic_range: 0.0",
         f"ckpt_path: {R2D2_CKPT_PATH}",
         f"ckpt_realisations: {DEFAULT_R2D2_CKPT_REALISATIONS}",
-        # R2D2's set_common_args() calls torch.set_num_threads() from psutil's CPU affinity,
-        # overriding OMP_NUM_THREADS: without this, 8 ranks ran 160 threads on 20 cores.
+        # Else R2D2 calls torch.set_num_threads() from the CPU affinity, overriding
+        # OMP_NUM_THREADS: 8 ranks ran 160 threads on 20 cores.
         f"ncpus: {threads}",
         "",
     ]
@@ -197,8 +196,7 @@ def evaluate(
         )
     scale_arcsec = image_pixel_size_arcsec(simulation["observation"]["max_proj_baseline_lambda"])
 
-    # The simulate request wrote it from the arrays it put in the MS
-    # (--mat-path), so there is no convert stage any more.
+    # Written by the simulate request (--mat-path).
     mat_path = work_dir / "r2d2_data.mat"
 
     r2d2_dir = work_dir / "r2d2"
@@ -208,8 +206,7 @@ def evaluate(
 
     r2d2_stdout = work_dir / "r2d2.stdout.log"
     r2d2_stderr = work_dir / "r2d2.stderr.log"
-    # This rank's long-lived R2D2 worker (see run_r2d2_imaging): a fresh `docker run` cost
-    # ~2.4s warm, ~1.8s of it start-up and imports.
+    # This rank's long-lived R2D2 worker (see run_r2d2_imaging): a fresh container cost ~2.4s.
     r2d2_cmd = [
         "--config",
         str(config_path),
@@ -361,8 +358,8 @@ def self_check_r2d2_iterations() -> None:
 
 
 def self_check_r2d2_config_thread_cap() -> None:
-    """`ncpus` must reach the config, or torch takes every host CPU per rank.
-    Under R2D2_MAX_THREADS it grows as the evaluations in flight fall."""
+    """`ncpus` must reach the config, or torch takes every host CPU per rank; R2D2_MAX_THREADS
+    lets it grow as evaluations in flight fall."""
     import tempfile
 
     names = ("R2D2_OMP_THREADS", "R2D2_MAX_THREADS", "NS_SCRATCH_DIR")
@@ -516,8 +513,7 @@ def self_check_failure_record_persistence() -> None:
             r2d2_mat: bool = False,
         ) -> tuple[Path, list[str], None]:
             eval_dir.mkdir(parents=True, exist_ok=False)
-            # A real simulate always leaves this behind, and evaluate() reads it
-            # for the cell size R2D2's images carry no header for.
+            # evaluate() reads the cell size from this: R2D2's images carry no header.
             (eval_dir / "simulation.json").write_text(
                 json.dumps({
                     "observation": {"max_proj_baseline_lambda": 1.0e5},
@@ -609,8 +605,8 @@ def self_check_share_resume() -> None:
 
 
 def write_pre_run_marks(marks: dict[str, float]) -> None:
-    """Append each rank phase's slowest and first rank to NS_PRE_RUN_TSV. Collective when set.
-    The search starts at the slowest rank, not rank 0 (round 341)."""
+    """Append each rank phase's slowest and first rank to NS_PRE_RUN_TSV; collective when set
+    (round 341)."""
     path = os.environ.get("NS_PRE_RUN_TSV")
     if not path:
         return
@@ -643,8 +639,7 @@ def main() -> None:
     output_dir.mkdir(parents=True, exist_ok=True)
     evaluations_dir = output_dir / "evaluations"
     evaluations_dir.mkdir(exist_ok=True)
-    # Before warm-up, where runs most often die, so a dead run still records
-    # its box. Rank 0 only, or every rank races on the file.
+    # Before warm-up, where runs most often die, so a dead run still records its box.
     if mpi_rank() == 0:
         write_json_atomic(output_dir / "parameter-space.json", load_parameter_space())
     start_stack_dumps(output_dir)
@@ -664,8 +659,8 @@ def main() -> None:
     # Objectives only: holding full records cost gigabytes per rank on resume.
     cache: dict[str, float] = {}
     scored = 0
-    # After the first evaluation, not at connect: the pool holds both FIFO
-    # ends, so a rank connects before its worker has forked onto its node.
+    # After the first evaluation: the pool holds both FIFO ends, so a rank connects before its
+    # worker is on its node.
     followed = False
 
     def prior(cube: np.ndarray) -> np.ndarray:
@@ -687,13 +682,13 @@ def main() -> None:
             try:
                 record = evaluate(params, args, eval_dir, eval_id, objective_from_metrics)
             except WorkerDied as exc:
-                # No honest likelihood exists for an evaluation the host never
-                # ran, and any value invented here would steer the sampler.
+                # The host never ran this evaluation, and an invented likelihood would steer
+                # the sampler.
                 salvage_evaluation_logs(eval_dir)
                 abort_run(str(exc))
             except (Exception, SystemExit):
-                # Anything else is a bug here. PolyChord calls from Fortran, so a traceback
-                # unwinds this rank only and the others wait forever: abort.
+                # A bug here. PolyChord calls from Fortran, so a traceback unwinds this rank
+                # only and the others wait forever: abort.
                 salvage_evaluation_logs(eval_dir)
                 abort_run(traceback.format_exc())
             cache[key] = float(record["objective"])
@@ -746,8 +741,8 @@ def main() -> None:
     try:
         output = pypolychord.run_polychord(likelihood, len(load_parameter_space()), 0, settings, prior, finish.dumper)
     except FileNotFoundError:
-        # pypolychord reads <root>.stats on every rank, but only rank 0 uses it, and one on
-        # another node has no tmpfs chains (docs/csd3-speed.md, round 287).
+        # Every rank reads <root>.stats but only rank 0 uses it, and other nodes have no tmpfs
+        # chains (docs/csd3-speed.md, round 287).
         if mpi_rank() == 0 or (Path(settings.base_dir) / f"{settings.file_root}.stats").exists():
             raise
         output = None
@@ -809,13 +804,12 @@ def main() -> None:
             "spectral_window_fitting": window_fit_stats,
         }
         started = post_run_phase("profile", started)
-        # Ranks by objective, so only once every evaluation is scored. Mutates the records the
-        # summary embeds: it never names a deleted image.
+        # Ranks by objective, so only once all are scored. Mutates the records the summary
+        # embeds.
         prune_run_artefacts(evaluations_dir, all_evaluations)
         started = post_run_phase("prune", started)
         summary_path = output_dir / "summary.json"
-        # Atomic: readers take a summary.json for a finished run, so half of one cannot be
-        # reported on, merged or resumed.
+        # Atomic: readers take a summary.json for a finished run.
         encoded = encode_finished_records()
         write_json_atomic(summary_path, summary, list(encoded.values()))
         started = post_run_phase("summary", started)

@@ -102,8 +102,7 @@ case "${ACTION}" in
     ;;
   import)
     [ -n "${APPTAINER}" ] || { echo "FATAL: neither apptainer nor singularity is on PATH" >&2; exit 1; }
-    # Unpacking the r2d2 archive needs ~6GB of scratch; keep it beside the
-    # output rather than trusting /tmp on a login node.
+    # Unpacking r2d2 needs ~6GB of scratch, more than a login node's /tmp may have.
     export APPTAINER_TMPDIR="${APPTAINER_TMPDIR:-${SIF_DIR}/.tmp}"
     export APPTAINER_CACHEDIR="${APPTAINER_CACHEDIR:-${SIF_DIR}/.cache}"
     mkdir -p "${SIF_DIR}" "${APPTAINER_TMPDIR}" "${APPTAINER_CACHEDIR}"
@@ -118,8 +117,7 @@ case "${ACTION}" in
         continue
       fi
       echo "==> ${SIF_DIR}/${name}.sif <- ${archive}"
-      # mksquashfs takes every core by default; a shared host (a login node)
-      # allows about four, and a job may have its allocation.
+      # mksquashfs takes every core by default; a login node allows about four.
       squash=()
       if site_shared_host; then
         squash=(--mksquashfs-args "-processors ${RI_IMPORT_PROCESSORS:-4}")

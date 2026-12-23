@@ -44,12 +44,10 @@ site_launch() {
 
 # --- resources ---------------------------------------------------------------
 
-# MB this run may use, where the site knows better than /proc/meminfo (a
-# job's limit). Fails to defer to MemAvailable.
+# MB this run may use (a job's limit); failing defers to MemAvailable.
 site_memory_mb() { return 1; }
 
-# Whether this shell shares its host with other users (a login node), so
-# nothing started here may take the machine's cores.
+# Whether others share this host (a login node), so nothing may take all its cores.
 site_shared_host() { return 1; }
 
 # --- jobs --------------------------------------------------------------------
@@ -60,8 +58,8 @@ site_job_id() { :; }
 # The same, as a JSON value for a run's manifest.
 site_job_json() { echo null; }
 
-# site_run_queued <run dir>
-# A job for the run, other than the one asking, is queued or running out of this host's sight.
+# site_run_queued <run dir> Another job for the run is queued or running out of this host's
+# sight.
 site_run_queued() { return 1; }
 
 # site_keeps_process <pid>

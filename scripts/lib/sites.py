@@ -30,8 +30,7 @@ import tomllib
 from pathlib import Path
 
 CODE = Path(__file__).resolve().parent
-# The checkout whose defaults.toml and sites/ are read: the caller's
-# REPO_ROOT, as the shell scripts spell it, else this file's.
+# Whose defaults.toml and sites/ are read: the caller's REPO_ROOT, else this file's checkout.
 ROOT = Path(os.environ.get("REPO_ROOT") or CODE.parent.parent)
 # No folder of its own: a machine no site claims runs on sites/defaults.toml.
 LOCAL = "local"
@@ -68,8 +67,8 @@ def resolve(env=os.environ, root: Path = ROOT, hostname: str | None = None) -> t
 
 
 def _scalars(path: Path) -> dict[str, str]:
-    """A file's settings: top-level UPPER_CASE keys. Tables, arrays and
-    lower-case keys (a site's `hosts`, `[link]`) are read where they are used."""
+    """A file's top-level UPPER_CASE keys. Others (a site's `hosts`, `[link]`) are read where
+    they are used."""
     values = {}
     for key, value in _load(path).items():
         if isinstance(value, (list, dict)) or not SETTING.match(key):

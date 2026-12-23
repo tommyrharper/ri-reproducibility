@@ -15,8 +15,8 @@
 # for 76 ranks) never clamps the rank count.
 NS_R2D2_SHARED_MB="${NS_R2D2_SHARED_MB:-8000}"
 NS_R2D2_MB_PER_RANK="${NS_R2D2_MB_PER_RANK:-600}"
-# R2D2_RUNTIME=onnx: each worker's ONNX Runtime buffers add ~0.4GB of heap,
-# 0.83GB a rank against torch's 0.34 at 38 ranks (round 143).
+# Each onnx worker's ONNX Runtime buffers bring a rank to 0.83GB, against torch's 0.34 at 38
+# ranks (round 143).
 NS_R2D2_ONNX_MB_PER_RANK="${NS_R2D2_ONNX_MB_PER_RANK:-1000}"
 # `SHARED+PER` for R2D2 under the R2D2_RUNTIME in force when it is called.
 ns_r2d2_mb() {
@@ -89,14 +89,14 @@ _ns_unlock() {
   fi
 }
 
-# Match ranks and `mpirun` by their `--output-dir`, anchored so run-name prefixes do not match.
-# Sidecars use `--fifo-dir`: excluded, as they outlive killed runs.
+# Match ranks and `mpirun` by `--output-dir`, anchored against run-name prefixes. Sidecars
+# (`--fifo-dir`) outlive killed runs, so are excluded.
 ns_run_process_pattern() {
   printf 'polychord_[a-z0-9_]*\.py .*--output-dir %s( |$)' "$1"
 }
 
-# Kill `$1`'s processes on this node, except any the site says must outlive
-# them (site_keeps_process: a multi-node search's step launcher).
+# Kill `$1`'s processes here, except those the site keeps (site_keeps_process: a multi-node
+# step launcher).
 ns_kill_run_ranks() {
   local pid
   for pid in $(pgrep -f "$(ns_run_process_pattern "$1")"); do
@@ -154,8 +154,8 @@ _ns_pool_row() {
   printf '%s\t%s\t%s\n' "${pgid}" "${launcher}" "${fifo_dir%/*}"
 }
 
-# Every pool on the host: its shell's last argument is its FIFO directory, `<run
-# dir>/.<worker>-workers`; the launcher's pid is in `<run dir>/.launcher.pid`.
+# Every pool on the host, by its shell's last argument, `<run dir>/.<worker>-workers`; the
+# launcher's pid is in `<run dir>/.launcher.pid`.
 _ns_pool_table() {
   local pid pgid args
   for pid in $(pgrep -f -- '/\.[a-z0-9]*-workers$' 2>/dev/null); do
@@ -380,8 +380,7 @@ if [ "${BASH_SOURCE[0]}" = "$0" ] && [ "${1:-}" = "--self-check" ]; then
   kill "${_kept_pid}"; wait "${_kept_pid}" 2>/dev/null || true
   rm -rf "${_orphan_dir}"
 
-  # Shared memory is paid once: 40960 - 4096 headroom - 8000 shared = 28864,
-  # 72 ranks of 400, where 3400 a rank would allow 10.
+  # Shared memory is paid once: 40960 - 4096 headroom - 8000 shared = 28864, 72 ranks of 400.
   [ "$(ns_mb_for_ranks 3 8000+400)" = 9200 ]
   [ "$(ns_mb_for_ranks 3 400)" = 1200 ]
   [ "$(ns_budget_ranks 100 8000+400 r2d2 2>/dev/null)" = 72 ]

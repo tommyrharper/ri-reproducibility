@@ -20,8 +20,7 @@ PAGE_CACHE = "max-age=60"
 
 
 class ReportHandler(SimpleHTTPRequestHandler):
-    # The default HTTP/1.0 closes the connection after every file, which over an
-    # ssh tunnel means a fresh round trip per thumbnail. 1.1 keeps it open.
+    # HTTP/1.0 closes after every file: over an ssh tunnel, a round trip per thumbnail.
     protocol_version = "HTTP/1.1"
 
     def end_headers(self):

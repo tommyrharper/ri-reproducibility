@@ -92,8 +92,8 @@ def machine_id() -> str:
             if "IOPlatformUUID" in line and '"' in line:
                 raw = line.rsplit('"', 2)[-2]
                 break
-    # Cluster nodes boot one image and share its machine-id, so there the
-    # machine is the node class: CSD3's icelake and ampere rows must not pool.
+    # Cluster nodes share one image's machine-id, so use the node class: icelake and ampere
+    # rows must not pool.
     if raw and site_hook("site_job_id")[1]:
         raw += "|" + cpu_model()
     return hashlib.sha256((raw or platform.node()).encode()).hexdigest()[:8]
@@ -203,8 +203,8 @@ def pre_run_phases(run_dir: Path, digest: dict[str, Any]) -> dict[str, float] | 
 
 
 def pool_warm_phases(run_dir: Path) -> dict[str, float] | None:
-    """Slowest pool's seconds per warm-up phase, from the line each node's pool
-    prints to workers-r2d2.log: what a cold first request is made of (round 368)."""
+    """Slowest pool's seconds per warm-up phase, from each node's line in workers-r2d2.log
+    (round 368)."""
     slowest: dict[str, float] = {}
     try:
         lines = (run_dir / "workers-r2d2.log").read_text(errors="replace").splitlines()
@@ -408,8 +408,7 @@ def load_rows() -> list[dict[str, Any]]:
                 # A torn row costs that row, not the file.
                 print(f"benchmark: skipping unreadable line in {LEDGER.name}",
                       file=sys.stderr)
-    # Hand-logged stage timings are not runs: "kind" or "preset" is "stage", and some lack a
-    # machine (rounds 201-203, 245, 341).
+    # Skips hand-logged stage timings: "kind" or "preset" is "stage", and some lack a machine.
     return [row for row in rows if "imager" in row and "machine" in row
             and row.get("kind") != "stage" and row.get("preset") != "stage"]
 
@@ -498,8 +497,8 @@ def useful_evals_per_s(row: dict[str, Any]) -> float | None:
 
 
 def ms_per_r2d2_iteration(row: dict[str, Any]) -> float | None:
-    """The imager's cost per solver iteration: ms/eval moves with where a run
-    lands, because R2D2 stops early except near the peak (round 351)."""
+    """Cost per solver iteration: ms/eval depends on where a run lands, as R2D2 stops early
+    except near the peak (round 351)."""
     imager_ms = row.get("stages_ms", {}).get("image_container")
     iterations = row.get("r2d2_iterations")
     return round(imager_ms / iterations, 2) if imager_ms and iterations else None

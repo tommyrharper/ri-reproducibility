@@ -52,8 +52,7 @@ fi
 R2D2_OMP_THREADS="${R2D2_OMP_THREADS:-1}"
 # shellcheck source=scripts/lib/r2d2-thread-env.sh
 source "${REPO_ROOT}/scripts/lib/r2d2-thread-env.sh"
-# A shared login node allows a few CPUs for a few seconds: two processes per pool there, not
-# one per core.
+# Two processes per pool, not one per core: a login node allows few CPUs.
 if [[ -z "${RI_REPORT_WORKERS:-}" ]] && site_shared_host; then
   RI_REPORT_WORKERS=2
 fi

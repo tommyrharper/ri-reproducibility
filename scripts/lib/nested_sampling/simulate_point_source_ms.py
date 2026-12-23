@@ -27,8 +27,7 @@ from casacore.tables import table
 
 Cattery_VLA_A = Path("/usr/share/doc/makems/VLAA_ANT.tar.gz")
 ANTENNA_TABLE_NAME = "VLAA_ANT"
-# Beside this file, so a check run from the working tree compiles its forest,
-# not the copy baked into the image.
+# Beside this file, so a check compiles the working tree's forest, not the image's.
 TDL_SCRIPT = Path(__file__).resolve().with_name("point_source_forest.py")
 # Shared with prebuild_skeletons(), which enumerates evaluation NTimes.
 DEFAULT_INTEGRATION_SECONDS = 120.0
@@ -36,8 +35,8 @@ DEFAULT_INTEGRATION_SECONDS = 120.0
 DEFAULT_DECLINATION_DEG = 65.0
 SPEED_OF_LIGHT = 299792458.0
 
-# RAM avoids ~0.5s of bind-mount fsync per run. ponytail: Docker's 64MB /dev/shm is ~30x the
-# largest MS; raise it if needed.
+# RAM avoids ~0.5s of fsync per run. ponytail: Docker's 64MB /dev/shm is ~30x the largest MS;
+# raise it if needed.
 SCRATCH_ROOT = "/dev/shm" if os.access("/dev/shm", os.W_OK) else None
 
 
@@ -52,8 +51,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     return _parser().parse_args(argv)
 
 
-# Built once per worker: constructing it per request cost 0.41ms of a 7.5ms
-# small simulate, mostly argparse's gettext lookups (docs/csd3-speed.md, round 61).
+# Building it per request cost 0.41ms of a 7.5ms small simulate (docs/csd3-speed.md, round 61).
 @functools.lru_cache(maxsize=None)
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
@@ -80,12 +78,11 @@ def _parser() -> argparse.ArgumentParser:
     # From the arrays just put in the MS, saving a second worker request to read them back
     # (round 13).
     parser.add_argument("--mat-path", default=None, help="Also write R2D2's .mat (correlation 0) here")
-    # The MS R2D2 never opens was a third of the stage (docs/csd3-speed.md, round 21). Still
-    # built whenever makems has to run, which fills the caches.
+    # R2D2 never opens the MS, a third of the stage (docs/csd3-speed.md, round 21). Still built
+    # when makems must run, which fills the caches.
     parser.add_argument("--mat-only", action="store_true", help="With --mat-path: write no MS when its observation is cached")
-    # The search's longest observation. An uncached (declination, integration)
-    # is then built once at that length, not once per new longest draw
-    # (docs/csd3-speed.md, round 36).
+    # The search's longest observation: an uncached (declination, integration) is built once at
+    # that length, not once per new longest draw (docs/csd3-speed.md, round 36).
     parser.add_argument("--observation-horizon-minutes", type=float, default=0.0)
     return parser
 
@@ -202,8 +199,8 @@ def use_skeleton_cache(directory: Path | None) -> None:
 
 
 def cached_skeleton(key: str) -> Path:
-    """The entry for `key`: published this run, else baked into the image, else the path to
-    publish it at. Baked shapes serve only the default cache."""
+    """The entry for `key`: published this run, else baked into the image (default cache only),
+    else the path to publish it at."""
     name = hashlib.sha256(key.encode()).hexdigest()[:32]
     published = skeleton_dir() / name
     if not published.exists() and not _SKELETON_DIR_EXPLICIT and (BAKED_SKELETON_DIR / name).is_dir():
@@ -273,8 +270,8 @@ def _config_key(cfg_text: str, dropped: tuple[str, ...]) -> str:
 def _observation_path(cfg_text: str) -> Path:
     directory = skeleton_dir() / "observations"
     directory.mkdir(exist_ok=True)
-    # A pickle, not an .npz: np.load's zip parse of the ten arrays was ~0.8ms of
-    # every extended evaluation, 4% of simulate in-run (docs/csd3-speed.md, round 78).
+    # A pickle: np.load's zip parse was ~0.8ms of every extended evaluation, 4% of simulate
+    # (docs/csd3-speed.md, round 78).
     return directory / (_config_key(cfg_text, ("StartFreq=", "StepFreq=", "NFrequencies=", "NTimes=")) + ".pkl")
 
 
@@ -441,8 +438,8 @@ def _write_template(ms: Path, destination: Path) -> None:
 
 
 _TEMPLATE_BYTES: dict[str, tuple[tuple[int, int], list[tuple[str, int, bytes | None]], tuple[dict, dict] | None]] = {}
-# The subtable values extend_template() writes: ~10 float64s in three
-# one-row tables, each a casacore open, putcol and close of ~0.3ms.
+# The subtable values extend_template() writes: ~10 float64s, each a casacore open, putcol and
+# close of ~0.3ms.
 SPLICED_COLUMNS = {
     "FIELD": ("PHASE_DIR", "DELAY_DIR", "REFERENCE_DIR", "TIME"),
     "OBSERVATION": ("TIME_RANGE",),
@@ -565,8 +562,8 @@ def extend_template(template: Path, observation: dict, output_ms: Path, n_times:
     with table(str(output_ms), readonly=False, ack=False) as ms:
         a1, a2 = ms.getcol("ANTENNA1"), ms.getcol("ANTENNA2")
         n_base = len(a1)
-        # IncrementalStMan columns carry the last row's value into added rows, so setting the
-        # template's rows covers the table, ~4ms cheaper.
+        # IncrementalStMan carries the last row's value into added rows, so setting the
+        # template's covers the table.
         ms.putcol("INTERVAL", np.full(n_base, observation["interval"]))
         ms.putcol("EXPOSURE", np.full(n_base, observation["exposure"]))
         ms.addrows((n_times - 1) * n_base)
@@ -710,8 +707,8 @@ def meqserver_session():
     return _MQS
 
 
-# Bounds MeqTrees deadlocks so the worker can restart its server. Floor only:
-# large MSs pass a sized --predict-wait-seconds (common.py, docs/robustness.md).
+# Bounds MeqTrees deadlocks. A floor: large MSs pass a sized --predict-wait-seconds (common.py,
+# docs/robustness.md).
 PREDICT_WAIT_SECONDS = 3.0
 
 
@@ -787,8 +784,8 @@ def run_meqtrees_predict(
             ]
         )
     )
-    # Compiling costs ~0.034s and depends on nothing but the non-msname keys,
-    # so compile once per source setup (guarded by self_check_forest_reuse()).
+    # Compiling costs ~0.034s and ignores msname, so compile once per source setup
+    # (self_check_forest_reuse()).
     key = "\n".join(line for line in tdlconf.read_text().splitlines() if not line.startswith("ms_sel.msname"))
     # A wedged meqserver is replaced once and the predict retried, ~0.2s the caller never sees.
     # Twice in a row is something this worker cannot fix, so it goes back as a dead worker, not
@@ -906,8 +903,8 @@ def _plain_pcg(rng: np.random.Generator) -> bool:
 
 def _ramp_xxyy2(delay_m: np.ndarray, freqs_hz: np.ndarray, flux: float, rng: np.random.Generator,
                 sigma: float, fused) -> np.ndarray:
-    # The ramp and the real halves of the noise in one pass, then the
-    # imaginary halves: one DATA-sized pass fewer (docs/csd3-speed.md, round 82).
+    # The ramp and the noise's real halves in one pass, then the imaginary: one DATA-sized pass
+    # fewer (docs/csd3-speed.md, round 82).
     data = np.empty((len(delay_m), len(freqs_hz), len(XXYY)), np.complex64)
     delay_m = np.ascontiguousarray(delay_m, dtype=np.float64)
     freqs_hz = np.ascontiguousarray(freqs_hz, dtype=np.float64)
@@ -923,7 +920,7 @@ def _ramp_xxyy2(delay_m: np.ndarray, freqs_hz: np.ndarray, flux: float, rng: np.
 
 def _phase_ramp(delay_m: np.ndarray, freqs_hz: np.ndarray, flux: float, n_corr: int, lib) -> np.ndarray:
     # The C ramp writes correlations 0 and n_corr - 1, so only 4-correlation data needs the
-    # zeros, a full extra write pass (docs/csd3-speed.md, round 80).
+    # zeros (docs/csd3-speed.md, round 80).
     shape = (len(delay_m), len(freqs_hz), n_corr)
     data = np.empty(shape, np.complex64) if lib is not None and n_corr <= 2 else np.zeros(shape, np.complex64)
     if lib is None:
@@ -950,15 +947,14 @@ UNUSED_SUBTABLES = ("FEED", "FLAG_CMD", "HISTORY", "POINTING", "PROCESSOR", "STA
 
 
 # docker/meqtrees/src/fastnoise.c, built outside the bind-mounted /opt/ri-nested-sampling.
-# numpy's own normal() is 2.9x slower, a quarter of simulate in 38-rank searches
-# (docs/csd3-speed.md, round 26).
+# numpy's normal() is 2.9x slower (docs/csd3-speed.md, round 26).
 FASTNOISE_SO = Path("/opt/ri-lib/fastnoise.so")
 _FAST: dict[str, object] = {}
 
 
 def _fast(name: str, argtypes: list, agrees) -> object | None:
     """FASTNOISE_SO's `name`, or None (numpy does the work) if missing or `agrees(fn)` is
-    false. Loaded and checked once per process."""
+    false; checked once per process."""
     if name not in _FAST:
         _FAST[name] = None
         try:
@@ -1003,8 +999,8 @@ def _fastnoise():
 
 
 def _xxyy_agrees(fn) -> bool:
-    # What add_complex_noise(..., xxyy=True) promises: XX and YY as numpy
-    # draws them, XY and YX untouched, the stream left where numpy leaves it.
+    # XX and YY as numpy draws them, XY and YX untouched, the stream left where numpy leaves
+    # it.
     want = np.full((2500, 2, 4), 0.25 - 0.5j, np.complex64)
     got = want.copy()
     reference = np.random.default_rng(12345)
@@ -1162,8 +1158,8 @@ def write_visibilities(ms, uvw: np.ndarray, freqs_hz: np.ndarray, args: argparse
     noise_sigma_jy = noise_sigma_of(args)
     l_rad = math.radians(args.source_l_arcsec / 3600.0)
     m_rad = math.radians(args.source_m_arcsec / 3600.0)
-    # ponytail: unpolarized point sources only; add full Stokes when needed. The MeqTrees
-    # predict this replaced was half the stage on CSD3; docs/csd3-speed.md.
+    # ponytail: unpolarized point sources only; add full Stokes when needed. Replaces the
+    # MeqTrees predict, half the stage (docs/csd3-speed.md).
     rng = np.random.default_rng(args.seed)
     # One row for the shape: DATA is about to be overwritten whole.
     _, n_chan, n_corr = ms.getcol("DATA", startrow=0, nrow=1).shape
@@ -1207,8 +1203,8 @@ def fill_point_source_visibilities(args: argparse.Namespace, output_ms: Path,
         shutil.rmtree(output_ms / unused, ignore_errors=True)
 
     if args.mat_path:
-        # Imported here: the WSClean worker should not pay for scipy. WEIGHT is 1.0 and DATA
-        # the complex64 column, so this is what ms_to_r2d2_mat.py would read back.
+        # Imported here so the WSClean worker does not pay for scipy. WEIGHT is 1.0, so this is
+        # what ms_to_r2d2_mat.py would read back.
         from ms_to_r2d2_mat import write_r2d2_mat
 
         write_r2d2_mat(Path(args.mat_path), data[:, :, 0], uvw, freqs_hz, np.ones(len(uvw)), noise_sigma_jy)
@@ -1258,8 +1254,8 @@ _TEMPLATE_LAYOUT: dict[Path, tuple[np.ndarray, np.ndarray, int]] = {}
 
 
 def write_mat_only(args: argparse.Namespace, output_ms: Path) -> dict[str, object] | None:
-    """--mat-only: the .mat fill_point_source_visibilities() writes, from the cached rows
-    alone, with no MS. None when the observation is not cached yet: makems has to run."""
+    """--mat-only: fill_point_source_visibilities()'s .mat from the cached rows, with no MS.
+    None when the observation is not cached yet."""
     noise_sigma_jy = noise_sigma_of(args)
     cfg_text = write_makems_config(args, output_ms).read_text()
     skeleton = cached_skeleton(skeleton_key(cfg_text))
@@ -1288,8 +1284,8 @@ def write_mat_only(args: argparse.Namespace, output_ms: Path) -> dict[str, objec
                                     math.radians(args.source_m_arcsec / 3600.0), 1,
                                     extra_sources=extra_sources_of(args))[:, :, 0]
     if noise_sigma_jy:
-        # The whole column's stream is drawn, as the fill does, so correlation 0
-        # gets the same numbers; only its slice is added.
+        # Draws the whole column's stream, as the fill does, so correlation 0 gets the same
+        # numbers.
         add_complex_noise(np.random.default_rng(args.seed), vis, noise_sigma_jy / math.sqrt(2.0), n_corr)
 
     from ms_to_r2d2_mat import write_r2d2_mat
@@ -1351,8 +1347,8 @@ def handle_request(request: dict) -> None:
 
 def serve(fifo_base: str | None = None) -> None:
     """Serve JSON requests over stdin/stdout or a shared FIFO pair."""
-    # Warming up here overlaps the caller's sampler startup. Under redirect_fds because makems
-    # prints to fd 1, the stdin path's reply pipe.
+    # Overlaps the caller's sampler startup. Under redirect_fds because makems prints to fd 1,
+    # the reply pipe.
     if fifo_base is not None:
         with redirect_fds(Path(os.devnull)):
             try:
@@ -1468,8 +1464,7 @@ def self_check_observation_prefix() -> None:
              (34, 2, 20, 4, True), (-15, 7, 3, 3, False), (-15, 7, 1, 3, True), (75, 2, 5, 1, False)]
     # A second run, with a fresh run cache: served from the persistent one.
     steps += [(34, 2, 20, 1, True), (-15, 7, 4, 2, False), (75, 2, 5, 2, True)]
-    # With a horizon, an unseen key is built at it and its first draw is served
-    # by extension, as is the horizon itself afterwards.
+    # With a horizon, an unseen key is built at it, and every draw is served by extension.
     steps += [(50, 3, 4, 2, True, 25), (50, 3, 25, 3, True, 25), (50, 3, 26, 1, False, 25)]
     saved_env = os.environ.get("NS_OBSERVATION_CACHE_DIR")
     with tempfile.TemporaryDirectory(dir=SCRATCH_ROOT) as scratch_dir:
@@ -1640,8 +1635,8 @@ def self_check_analytic_predict() -> None:
 
 
 def self_check_multi_source_predict() -> None:
-    """Extra sources must add to the prediction, each where and as bright as placed, in
-    the Meow forest and in point_source_visibilities() alike."""
+    """Extra sources must add up as placed, in the Meow forest and in
+    point_source_visibilities() alike."""
     a, b, c = (1e-5, 2e-5), (-3e-5, 1e-5), (2e-5, -4e-5)
 
     def predict(scratch: Path, name: str, first: tuple[float, float], extras: list, flux: float = 1.0) -> tuple[np.ndarray, np.ndarray]:
@@ -1985,8 +1980,8 @@ def self_check_mat_only() -> None:
         root = Path(scratch)
         use_skeleton_cache(root / "cache")
         try:
-            # A miss builds the MS (and so the caches); the shape is then a
-            # skeleton hit, and a shorter one an observation-prefix hit.
+            # A miss builds the MS and caches; then the shape is a skeleton hit, and a shorter
+            # one an observation-prefix hit.
             for name, minutes in (("miss", "6.0"), ("skeleton", "6.0"), ("observation", "3.0")):
                 direct, direct_meta = run(root / name, minutes, True)
                 full, full_meta = run(root / f"{name}-full", minutes, False)

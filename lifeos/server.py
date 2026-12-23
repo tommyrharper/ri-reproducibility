@@ -97,7 +97,7 @@ def refresh_runs() -> None:
 
 
 def runs(fresh: bool = False) -> dict:
-    """./ri runs --json, at most 10 s old; a new read starts in the background once one has been made."""
+    """./ri runs --json, at most 10 s old; later reads run in the background."""
     if (fresh or time.time() - runs_cache["at"] > 10) and runs_lock.acquire(blocking=False):
         if runs_cache["runs"] is None or fresh:
             refresh_runs()
@@ -422,7 +422,7 @@ def check_csd3() -> None:
 
 
 def csd3(fresh: bool = False) -> dict:
-    """How CSD3 stands, at most 20 s old: a check takes up to half a minute while RDS or Slurm hangs."""
+    """CSD3's state, at most 20 s old: a check takes up to 30 s while RDS or Slurm hangs."""
     if (fresh or time.time() - csd3_cache["at"] > 20) and csd3_lock.acquire(blocking=False):
         if fresh:
             check_csd3()

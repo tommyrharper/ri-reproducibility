@@ -53,8 +53,8 @@ FAILURE_OBJECTIVE = 100.0
 # Worker died mid-request; negative keeps it distinct from real exit statuses.
 WORKER_DIED = -1
 
-# 128 + SIGKILL: only the OOM killer sends it, which says nothing about the parameters, so it
-# is not scored (docs/robustness.md). Imager crashes (SIGSEGV) are.
+# 128 + SIGKILL: only the OOM killer sends it, so it is not scored (docs/robustness.md); imager
+# crashes (SIGSEGV) are.
 OOM_KILLED = 128 + 9
 
 
@@ -78,8 +78,7 @@ def worker_attempts() -> Any:
 # NTimes (9 by default, up to 1200 in `integration_seconds` searches); docs/robustness.md.
 PREDICT_BASE_SECONDS = 3.0
 PREDICT_SECONDS_PER_TIME_SAMPLE = 0.0015
-# The predict shares its host with 19 ranks and an imager; lower this and a
-# loaded host reports healthy predicts as deaths.
+# The host also runs 19 ranks and an imager; lower, and healthy predicts read as deaths.
 PREDICT_CONTENTION_MARGIN = 10.0
 # Outside the predict. 30s because searches over `declination_deg`/`integration_seconds` miss
 # the skeleton cache every draw.
@@ -103,15 +102,15 @@ def predict_wait_seconds(n_times: int = 0) -> float:
 
 @cache
 def observation_horizon_minutes() -> float:
-    """The longest observation the search can draw, 0.0 when that is pinned:
-    the length the simulator caches an unseen observation at."""
+    """The longest observation the search can draw, 0.0 when pinned: unseen ones are cached at
+    this length."""
     spec = next((spec for spec in load_parameter_space() if spec["name"] == "observation_minutes"), None)
     return float(spec["max"]) if spec else 0.0
 
 
 def simulate_reply_timeout(n_times: int = 0) -> float:
-    """How long the rank waits on the worker: its two predict attempts, and the rest. R2D2
-    convert requests have no predict and use the default `n_times`."""
+    """The rank's wait on the worker: two predict attempts, and the rest. R2D2 converts have no
+    predict and use the default `n_times`."""
     return (
         SIMULATE_BASE_SECONDS
         + WORKER_PREDICT_ATTEMPTS * predict_wait_seconds(n_times)
@@ -157,8 +156,8 @@ def abort_run(message: str) -> None:
 
 
 def abort_on_exception(main: Any) -> None:
-    """Run a rank's main(), aborting the job if it raises: a rank that just exits leaves the
-    others in a collective until the job's timeout (round 348)."""
+    """Run a rank's main(), aborting the job if it raises: else the other ranks wait in a
+    collective until the timeout (round 348)."""
     try:
         main()
     except SystemExit as error:
@@ -169,8 +168,8 @@ def abort_on_exception(main: Any) -> None:
         abort_run(traceback.format_exc())
 
 
-# At 100, four evaluations in five stopped on it rather than on the threshold, scoring an
-# unconverged residual; see each record's `clean_stop_reason`.
+# At 100, four evaluations in five hit it before the threshold, scoring an unconverged residual
+# (`clean_stop_reason`).
 DEFAULT_WSCLEAN_NITER = int(os.environ.get("NS_WSCLEAN_NITER") or 1000)
 DEFAULT_WSCLEAN_AUTO_THRESHOLD = 3.0
 
@@ -198,10 +197,8 @@ def image_pixel_size_arcsec(
 
 
 def nominal_pixel_size_arcsec(start_frequency_hz: float) -> float:
-    """Image scale the source position is placed against.
-
-    Uses VLA-A's nominal max baseline: the position is needed before the MS exists.
-    """
+    """Image scale the source position is placed against, from VLA-A's nominal max baseline: no
+    MS exists yet."""
     return image_pixel_size_arcsec(VLA_A_MAX_BASELINE_M * start_frequency_hz / SPEED_OF_LIGHT_M_S)
 
 
@@ -229,11 +226,7 @@ def load_defaults() -> dict[str, Any]:
 
 @cache
 def image_dim() -> int:
-    """Pixels on a side of the image both imagers make.
-
-    defaults.toml is the single source; `NS_IMAGE_DIM` overrides it like every
-    other default (scripts/lib/defaults.sh).
-    """
+    """Pixels on a side of both imagers' images: defaults.toml, or `NS_IMAGE_DIM`."""
     defaults = load_defaults()
     if "NS_IMAGE_DIM" not in defaults:
         raise SystemExit("FATAL: defaults.toml defines no NS_IMAGE_DIM, so there is no image size")
@@ -318,8 +311,8 @@ def check_channel_box_against_bands(specs: list[dict[str, Any]]) -> None:
         )
 
 
-# Redraw invalid starts by golden-ratio steps: they spread tries across bands
-# while keeping the prior transform a pure function of the PolyChord cube.
+# Golden-ratio steps spread redraws across bands and keep the prior a pure function of the
+# PolyChord cube.
 START_REDRAW_STEP = 0.6180339887498949
 MAX_START_REDRAWS = 64
 
@@ -490,7 +483,7 @@ def r2d2_thread_count() -> int:
     override = os.environ.get("R2D2_OMP_THREADS")
     base = max(1, int(override)) if override else os.cpu_count() or 1
     # Spread the job's CPUs over the evaluations in flight: else a run's final chain images on
-    # one thread, ~30 of 289 minutes (docs/csd3-speed.md, round 9).
+    # one thread (docs/csd3-speed.md, round 9).
     ceiling = int(os.environ.get("R2D2_MAX_THREADS") or 0)
     busy_dir = _busy_dir()
     if ceiling <= base or busy_dir is None:
@@ -532,8 +525,8 @@ def cube_to_params(cube: np.ndarray, track: bool = False) -> dict[str, Any]:
     raw["dynamic_range"] = 10.0 ** raw.pop("log10_dynamic_range")
     raw["vla_config"] = "VLA.A"
     raw["source_flux_jy"] = 1.0
-    # Keep the offset dimensions for prior_vector()'s round-trip check. Polar
-    # and cartesian offsets add; each is zero at its own default.
+    # Offset dimensions stay for prior_vector()'s round-trip check. Polar and cartesian add;
+    # each defaults to zero.
     pixel_arcsec = nominal_pixel_size_arcsec(raw["start_frequency_hz"])
     offset_l, offset_m = source_offset_to_lm(
         raw["source_offset_fraction"], raw["start_frequency_hz"]
@@ -550,8 +543,8 @@ EXTRA_SOURCE_REACH = 0.8
 
 
 def extra_sources(params: dict[str, Any]) -> list[tuple[float, float, float]]:
-    """(l arcsec, m arcsec, flux Jy) of every source after the first, which the
-    position dimensions place and is the strongest."""
+    """(l arcsec, m arcsec, flux Jy) of every source after the first, the strongest, which has
+    its own dimensions."""
     count = int(params["source_count"]) - 1
     if count <= 0:
         return []
@@ -567,8 +560,8 @@ def extra_sources(params: dict[str, Any]) -> list[tuple[float, float, float]]:
 
 
 def flux_exponent(index: int) -> float:
-    """1 for the first extra source, the weakest, then 1/2, 1/4, 3/4, 1/8, ... (van der
-    Corput): another source never moves the others' fluxes."""
+    """1, 1/2, 1/4, 3/4, 1/8, ... (van der Corput), weakest extra source first: adding one
+    never moves the others' fluxes."""
     if index == 0:
         return 1.0
     bits = f"{index:b}"
@@ -779,7 +772,7 @@ def common_beam_rms(
 @lru_cache(maxsize=64)
 def off_source_mask(shape: tuple[int, int], pixels: tuple[tuple[int, int], ...]) -> np.ndarray:
     """Pixels more than 5 px from every source, cached: building one costs more than the
-    reduction it feeds, and a search asks for a handful."""
+    reduction it feeds."""
     yy, xx = np.ogrid[:shape[0], :shape[1]]
     mask = np.ones(shape, dtype=bool)
     for sx, sy in pixels:
@@ -846,8 +839,8 @@ def compute_image_metrics(
     # The worst-recovered source, which is the only one there is at one source.
     peak_flux_error = max(abs(float(image[sy, sx]) - flux) for (sx, sy), flux in truth.items())
 
-    # The residual differs at the source pixels only. Mutate the already-owned
-    # float64 array for the two residual reductions, avoiding a full-image copy.
+    # The residual differs only at source pixels: mutate the owned array instead of copying the
+    # image.
     source_values = {(sx, sy): image[sy, sx] for sx, sy in truth}
     try:
         for (sx, sy), flux in truth.items():
@@ -985,8 +978,8 @@ def start_gaps(records: Any) -> tuple[float, float, float] | None:
 
 
 def first_request(records: Any) -> float | None:
-    """Median seconds of the evaluations started within 1s of the first: the start-up figure
-    when a cold first request is too short for start_gaps() (docs/csd3-speed.md, round 259)."""
+    """Median seconds of the evaluations started within 1s of the first, for when start_gaps()
+    cannot see a short cold start (docs/csd3-speed.md, round 259)."""
     starts = [(float(t["started_epoch"]), float(t["ended_epoch"]))
               for t in ((record.get("timing") or {}) for record in records)
               if t.get("started_epoch") is not None and t.get("ended_epoch") is not None]
@@ -1005,8 +998,8 @@ def mean_r2d2_iterations(records: Any) -> float | None:
 
 
 def record_digest(records: Any) -> dict[str, Any]:
-    """What `./ri bench` wants from every record, kept in the summary: parsing them all took 7s
-    on a 1.1 GB one (round 349)."""
+    """What `./ri bench` needs from every record, kept in the summary: parsing a 1.1 GB one
+    took 7s (round 349)."""
     gaps = start_gaps(records)
     timed = [t for t in ((record.get("timing") or {}) for record in records)
              if t.get("started_epoch") is not None and t.get("ended_epoch") is not None]
@@ -1186,8 +1179,8 @@ def profiling_breakdown(profiling: dict[str, Any], algorithm: str | None = None)
 
     workers = worker_procs(mpi_procs)
     budget = None if total_wall is None else total_wall * workers
-    # A budget below accounted time (oversubscribed host, clock jump) would push
-    # shares over 100%, so fall back to the accounted total.
+    # A budget below accounted time (oversubscribed host, clock jump) would push shares over
+    # 100%.
     denominator = accounted if budget is None else max(budget, accounted)
     denominator = denominator or None
 
@@ -1219,8 +1212,8 @@ def profiling_breakdown(profiling: dict[str, Any], algorithm: str | None = None)
     busy_wall = profiling.get("busy_wall_seconds")
 
     if unaccounted and busy_worker is not None and busy_wall is not None and total_wall is not None:
-        # Worker-seconds in a likelihood call outside every timed stage: this repo's
-        # Python between subprocess calls. Listed as a stage, above the sum.
+        # Worker-seconds in a likelihood call outside every timed stage: this repo's own
+        # Python.
         harness = max(0.0, min(float(busy_worker), denominator) - accounted)
         if profiling.get("busy_seconds_reconstructed"):
             # Reconstructed intervals are the stages themselves; the remainder is
@@ -1237,8 +1230,8 @@ def profiling_breakdown(profiling: dict[str, Any], algorithm: str | None = None)
                 "is_sub": False,
             })
         evaluating = accounted + harness
-        # Wall clock with no rank evaluating, charged to every worker. Capped so a
-        # clock jump cannot push rows past 100%.
+        # Wall clock with no rank evaluating, charged to every worker; capped against clock
+        # jumps.
         polychord = min(denominator - evaluating,
                         max(0.0, total_wall - float(busy_wall)) * workers)
         idle = max(0.0, denominator - evaluating - polychord)
@@ -1327,8 +1320,8 @@ def resolve_metric(metric_spec: str) -> tuple[Callable[[dict[str, float]], float
 
 
 def mpi_rank() -> int:
-    # Launcher env first: `import mpi4py` initialises MPI (0.24s per rank with
-    # eight at once), and prewarm() asks for the rank before MPI is touched.
+    # Launcher env first: `import mpi4py` initialises MPI (0.24s a rank), and prewarm() asks
+    # before that.
     launcher_rank = os.environ.get("OMPI_COMM_WORLD_RANK")
     if launcher_rank is not None:
         return int(launcher_rank)
@@ -1344,8 +1337,8 @@ def worker_procs(mpi_procs: int) -> int:
     return mpi_procs - 1 if mpi_procs > 1 else 1
 
 
-# One file per record, eval-NNNN-xxx.json, beside its dir: the file quota capped a run (round
-# 91). Before round 92 it was eval-NNNN-xxx/metrics.json, still read.
+# One file per record beside its dir: the file quota capped a run (round 91). Older
+# eval-NNNN-xxx/metrics.json is still read.
 RECORD_SUFFIX = ".json"
 
 
@@ -1455,8 +1448,8 @@ def _record_reader(evaluations_dir: Path) -> tuple[list[str], Any, dict[str, Pat
 
 
 def _read_records(names: list[str], read: Any, files: dict[str, Path]) -> list[dict[str, Any] | None]:
-    """read() of each name. Only names with a record file use the pool: a packed one is a
-    json.loads, which holds the GIL (round 268)."""
+    """read() of each name. Packed names skip the pool: json.loads holds the GIL (round
+    268)."""
     from concurrent.futures import ThreadPoolExecutor
 
     on_disk = [name for name in names if name in files]
@@ -1502,8 +1495,7 @@ def pack_evaluation_records(evaluations_dir: Path, known: dict[str, dict[str, An
             if name in moving or name in on_nodes or text != texts.get(name):
                 lines[name] = text  # the last line of a name is its record
         lap("encode")
-        # A torn last line from a killed packer, or a killed rank's append,
-        # which the next append would otherwise run on into.
+        # A line torn by a killed packer or rank, which the next append would run on into.
         if whole < os.fstat(pack.fileno()).st_size:
             pack.truncate(whole)
         if lines:
@@ -1524,8 +1516,8 @@ def pack_evaluation_records(evaluations_dir: Path, known: dict[str, dict[str, An
             except OSError:
                 pass  # it keeps something
 
-    # Off rank 0's pinned CPU: pinned, a thread holding the directory's lock waits for the
-    # core, ~6ms an unlink against ~0.2ms (rounds 54 and 93).
+    # Off rank 0's pinned CPU, where a thread holding the directory's lock waits for the core:
+    # ~6ms an unlink, not ~0.2ms (rounds 54 and 93).
     with ThreadPoolExecutor(RECORD_READ_THREADS, initializer=_unpin_thread) as pool:
         list(pool.map(unlink, moving))
     lap("unlink")
@@ -1550,8 +1542,8 @@ def pack_flat_records(evaluations_dir: Path) -> int:
     flat = [path for path in evaluation_record_paths(evaluations_dir).values()
             if path.parent == evaluations_dir]
     if not flat:
-        # A run appending its records (round 240): no pass may hold the pack's
-        # lock, which every rank's next append then waits on, for nothing.
+        # An appending run (round 240): a pass would hold the pack's lock, and every rank's
+        # append, for nothing.
         return 0
     with ThreadPoolExecutor(RECORD_READ_THREADS) as pool:
         records = dict(zip((path.name.removesuffix(RECORD_SUFFIX) for path in flat),
@@ -1597,8 +1589,7 @@ def read_evaluation_record(metrics_path: Path) -> dict[str, Any] | None:
     try:
         record = json.loads(metrics_path.read_text())
     except (FileNotFoundError, NotADirectoryError):
-        # An evaluation that was still in flight (or a stray eval-* file).
-        # The ordinary case on every resume, and not worth a word.
+        # Still in flight, or a stray eval-* file: ordinary on every resume.
         return None
     except (OSError, ValueError):
         record = None
@@ -1608,8 +1599,8 @@ def read_evaluation_record(metrics_path: Path) -> dict[str, Any] | None:
     return record
 
 
-# A cold metrics.json read is ~86ms on CSD3's Lustre, ~2h for 71k evaluations serially; 32
-# threads read one every ~2ms.
+# A cold read is ~86ms on CSD3's Lustre, ~2h for 71k evaluations serially; 32 threads read one
+# every ~2ms.
 RECORD_READ_THREADS = 32
 
 
@@ -1884,26 +1875,25 @@ def finished_run_records(evaluations_dir: Path) -> list[dict[str, Any]] | None:
     Each rank holds ~40 extremes, of which only the run's 40 survive prune_run_artefacts();
     flushing all cost ~30s on Lustre (csd3-speed.md, round 51). So rank 0 decides first what
     the run keeps, and the ranks publish only that."""
-    # All allocated from here stays live, so a cyclic collection walks it for nothing: ~60% of
+    # All allocated from here stays live, so collections walk it for nothing: ~60% of
     # unpickling 128k records (csd3-speed.md, round 342).
     gc.disable()
     POST_RUN_SECONDS.clear()
     POST_RUN_BACKLOG.clear()
     started = time.monotonic()
-    # This rank's own backlog and drain, apart from the barrier's wait for
-    # the slowest: round 233's 60s drain was one of the two (round 234).
+    # Separates this rank's backlog and drain from the barrier's wait for the slowest (round
+    # 234).
     queued = [future.kind for future in _RECORD_WRITES if not future.done() and future.kind != "record"]
     with _PENDING_LOCK:
         lines = len(_PENDING_LINES)
     queued += ["record"] * (lines or sum(future.kind == "record" for future in _RECORD_WRITES
                                          if not future.done()))
-    # Rank 0 gathers queued records from _WRITTEN_RECORDS into the pack, so writing their files
-    # is wasted: up to 400 jobs a rank (round 234).
+    # Rank 0 gathers queued records from _WRITTEN_RECORDS into the pack, so skip writing their
+    # files (round 234).
     for future in _RECORD_WRITES:
         if future.kind == "record":
             future.cancel()
-    # A queued publish goes back to held, so the keep-filtered flush below drops it in tmpfs
-    # unless the run keeps it.
+    # Back to held, so the flush below drops it in tmpfs unless the run keeps it.
     for name in list(_PUBLISHING):
         cancelled = _cancel_held_publish(name)
         if cancelled is not None:
@@ -1932,13 +1922,13 @@ def finished_run_records(evaluations_dir: Path) -> list[dict[str, Any]] | None:
         busy = [spent for _, _, spent in backlogs]
         POST_RUN_BACKLOG.update({f"{kind}_s": sum(b.get(kind, 0.0) for b in busy)
                                  for kind in sorted({k for b in busy for k in b})})
-    # Each rank hands rank 0 its own records, ~4KB each, so it reads from Lustre only an
-    # earlier segment's: re-reading 43k took 7.5s (round 52).
+    # Each rank hands rank 0 its own records, leaving only earlier segments' to read from
+    # Lustre: 43k took 7.5s (round 52).
     here = os.path.abspath(evaluations_dir)
     mine = [(os.path.basename(path), json.loads(text)) for path, text in _WRITTEN_RECORDS.items()
             if os.path.dirname(path) == here]
-    # The compact text too, which rank 0 alone took ~3s to encode at 128k
-    # evaluations. Not for a record prune_run_artefacts() may edit (~22% at 128k).
+    # Encoded here because rank 0 alone took ~3s at 128k evaluations; not for a record
+    # prune_run_artefacts() may edit.
     mine = [(name, record, None if _names_image(record) else json.dumps(record)) for name, record in mine]
     gathered = gather_large(comm, mine) if comm is not None else [mine]
     records = None
@@ -1962,7 +1952,7 @@ def finished_run_records(evaluations_dir: Path) -> list[dict[str, Any]] | None:
 
 
 # Seconds per step between run_polychord() returning and the summary landing, which `./ri
-# bench` never sees: 13.5% of a production run in round 51.
+# bench` never sees.
 POST_RUN_SECONDS: dict[str, float] = {}
 # Rank 0's view of every rank's record-writer backlog when the run ended.
 POST_RUN_BACKLOG: dict[str, float] = {}
@@ -2041,8 +2031,8 @@ def adopt_completed_evaluations(
     # Collective, and before the pack: no rank reads a flat record after it.
     if comm is not None:
         comm.bcast((adopted, keys), root=0)
-    # An appending run leaves no flat records, so a torn last line alone must still reach the
-    # pack writer (round 348).
+    # An appending run leaves no flat records, so a torn last line must still reach the pack
+    # writer (round 348).
     if good or node_packs(evaluations_dir) or _pack_is_torn(evaluations_dir):
         started = time.monotonic()
         packed = pack_evaluation_records(evaluations_dir, good)
@@ -2083,8 +2073,8 @@ def self_check_resume_adoption() -> None:
         assert [r["eval_id"] for r in finished_run_records(evaluations_dir)] == [1, 2]
 
     with tempfile.TemporaryDirectory() as tmp:
-        # An in-flight evaluation has a directory but no metrics.json. It must go:
-        # simulate_measurement_set() uses exist_ok=False, so a re-proposal would crash.
+        # An in-flight evaluation's directory must go: a re-proposal's
+        # simulate_measurement_set() uses exist_ok=False.
         evaluations_dir = Path(tmp)
         finished = evaluations_dir / "eval-0001-abc"
         finished.mkdir()
@@ -2123,8 +2113,7 @@ def self_check_resume_adoption() -> None:
         assert not half.exists()
 
     with tempfile.TemporaryDirectory() as tmp:
-        # Renamed into place, so a rank killed mid-write leaves no half record. A rename gives
-        # a new inode; an in-place write does not.
+        # A rename gives a new inode; an in-place write, which a kill can tear, does not.
         eval_dir = Path(tmp) / "eval-0001-abc"
         write_evaluation_record(eval_dir, {"eval_id": 1, "params": {"a": 1}, "objective": 0.5})
         first_inode = flat_record_path(eval_dir).stat().st_ino
@@ -2186,8 +2175,8 @@ def self_check_resume_adoption() -> None:
         assert sorted(p.name for p in evaluations_dir.iterdir()) == ["eval-0001-abc", RECORD_PACK]
         assert (evaluations_dir / RECORD_PACK).read_text().count("\n") == 4  # 1, 2, 2 again, 4
         assert load_evaluations_from_dir(evaluations_dir) == records
-        # The run's packer (round 199): flat records into the pack as they
-        # land, then the finish appends only what prune edited since.
+        # Flat records go into the pack as they land; the finish appends only what prune edited
+        # since (round 199).
         write_evaluation_record(evaluations_dir / "eval-0007-stu",
                                 {"eval_id": 7, "params": {"a": 7}, "objective": 0.2,
                                  "paths": {"image": "x"}})
@@ -2215,8 +2204,8 @@ def self_check_resume_adoption() -> None:
         assert sorted(p.name for p in evaluations_dir.iterdir()) == [
             "eval-0001-abc", "eval-0006-pqr", RECORD_PACK]
         assert [r["eval_id"] for r in load_evaluations_from_dir(evaluations_dir)] == [1, 2, 4, 5, 6, 7]
-        # A record still queued when the run ends goes into the pack, never
-        # to its own file (round 234), with the flat writer too.
+        # A record still queued at the end goes into the pack, never its own file (round 234),
+        # with the flat writer too.
         import threading
 
         _WRITTEN_RECORDS.clear()
@@ -2232,8 +2221,8 @@ def self_check_resume_adoption() -> None:
         assert not flat_record_path(queued).exists(), "a queued record was written"
         assert pack_finished_run(evaluations_dir) == 1
         assert load_evaluations_from_dir(evaluations_dir) == records
-        # A writer that fell behind appends its backlog to the pack in one
-        # write; one that keeps up writes a flat file (round 247).
+        # A writer that fell behind appends its backlog in one write; one that keeps up writes
+        # flat files (round 247).
         write_records_in_background()
         gate = threading.Event()
         _submit_record_job(gate.wait, "held")
@@ -2284,8 +2273,8 @@ def self_check_resume_adoption() -> None:
         write_evaluation_record(evaluations_dir / "eval-0012-efg",
                                 {"eval_id": 12, "params": {"a": 12}, "objective": 0.6})
         drain_record_writes()
-        # A backlog goes in one append, in order, but never a line ahead of a queued publish of
-        # its evaluation's detail (round 296).
+        # A backlog goes in one append, in order, but never ahead of its evaluation's queued
+        # publish (round 296).
         os.environ["NS_RECORD_BATCH"] = "1"
         write_records_in_background()
         gate = threading.Event()
@@ -2383,8 +2372,7 @@ def read_summary_skeleton(path: Path) -> dict[str, Any] | None:
         size = handle.seek(0, os.SEEK_END)
         handle.seek(max(records_at, size - (1 << 20)))
         tail = handle.read()
-    # A record is one line, so the first such close is the array's. The record before it proves
-    # the read began inside the array.
+    # A record is one line, so the first such close is the array's.
     closed = tail.find(close)
     if closed < 0 or tail.rfind(b'\n    {"', 0, closed) < 0:
         return None
@@ -2550,8 +2538,8 @@ def _move_scratch(scratch: Path, eval_dir: Path, files_only: bool) -> None:
 
 
 def salvage_evaluation_logs(eval_dir: Path) -> None:
-    """Keep a dead evaluation's logs: its scratch goes with the job, and a dead
-    worker's stderr is the only record of why it died."""
+    """Keep a dead evaluation's logs, the only record of why it died: its scratch goes with the
+    job."""
     try:
         publish_evaluation_scratch(eval_dir, {}, kept=True, files_only=True)
     except OSError:
@@ -2614,16 +2602,12 @@ def clean_convergence_from(log_path: Path) -> dict[str, Any]:
 
 
 def evaluation_key(record: dict[str, Any]) -> str:
-    """Identify one evaluation by its directory name.
-
-    Not eval_id: PolyChord reuses it across parameter vectors; the directory
-    name carries the parameter hash and is unique.
-    """
+    """Identify an evaluation by its directory name, which carries the parameter hash;
+    PolyChord reuses eval_id."""
     eval_dir = (record.get("paths") or {}).get("eval_dir")
     if not eval_dir:
         return f"eval_id:{record.get('eval_id')}"
-    # Path().name, without building a Path: ~4 a record at the end of a run
-    # (round 269). Only a trailing "/" or "." needs Path's normalising.
+    # Path().name without building a Path (round 269); only a trailing "/" or "." needs Path.
     name = eval_dir.rpartition("/")[2] if isinstance(eval_dir, str) else ""
     return name if name not in ("", ".") else Path(eval_dir).name
 
@@ -2688,18 +2672,16 @@ def _names_image(record: dict[str, Any]) -> bool:
 
 
 def prune_run_artefacts(evaluations_dir: Path, records: list[dict[str, Any]]) -> int:
-    """Delete images and logs of evaluations the retention policy does not keep.
+    """Delete images and logs the retention policy does not keep, unless NS_KEEP_ALL_IMAGES=1.
 
-    Mutates `records` so a summary never names a deleted file.
-    NS_KEEP_ALL_IMAGES=1 keeps everything.
-    """
+    Mutates `records` so a summary never names a deleted file."""
     from concurrent.futures import ThreadPoolExecutor
 
     if os.environ.get("NS_KEEP_ALL_IMAGES", "0") != "0":
         return 0
     keep = evaluations_keeping_images(records)
-    # One listing: over half the records name images their stripped dir lost, and resolving
-    # those on Lustre was ~95% of prune (docs/csd3-speed.md, round 198).
+    # One listing: resolving the images stripped dirs lost was ~95% of prune on Lustre
+    # (docs/csd3-speed.md, round 198).
     try:
         listed = set(os.listdir(evaluations_dir))
     except FileNotFoundError:
@@ -2713,8 +2695,8 @@ def prune_run_artefacts(evaluations_dir: Path, records: list[dict[str, Any]]) ->
         retained = evaluation_key(record) in keep
         dir_name = Path(paths.get("eval_dir") or "").name
         gone = bool(dir_name) and dir_name not in listed
-        # A scored record naming no image was stripped as it was scored, so its dir needs no
-        # Lustre listing: 80% of records (round 52).
+        # A scored record naming no image was already stripped, so its dir needs no listing:
+        # 80% of records (round 52).
         named = any(paths.get(key) for key in RETAINED_IMAGE_KEYS)
         for key in RETAINED_IMAGE_KEYS:
             recorded = paths.get(key)
@@ -2827,8 +2809,8 @@ def self_check_evaluation_pruning() -> None:
             else:
                 os.environ["NS_KEEP_MEASUREMENT_SETS"] = saved
 
-        # With a scratch directory the MS is built outside the evaluation; a failed
-        # one gets its inputs moved back beside its record.
+        # With a scratch directory, a failed evaluation gets its inputs moved back beside its
+        # record.
         os.environ["NS_SCRATCH_DIR"] = str(root / "scratch")
         try:
             for name, extra in (("eval-0004-scored", {}), ("eval-0005-failed", {"error": "wsclean failed"})):
@@ -2858,8 +2840,8 @@ def self_check_evaluation_pruning() -> None:
     print("evaluation artefact pruning self-check passed")
 
 
-# Wall-clock start of the evaluation this rank is in, or None. Lets summarize_profiling() split
-# the unaccounted remainder by whether any worker was evaluating.
+# Start of the evaluation this rank is in, or None: lets summarize_profiling() split idle from
+# evaluating.
 _EVALUATION_STARTED_EPOCH: float | None = None
 
 
@@ -2918,8 +2900,8 @@ def self_check_image_retention() -> None:
             (failed_dir / name).write_text(name)
         made.append({"eval_id": 99, "objective": FAILURE_OBJECTIVE, "error": "wsclean failed",
                      "paths": {"eval_dir": str(failed_dir)}})
-        # A rank's extreme it later evicted: stripped, dir and all, but its
-        # record still names images. Mid-ranked, so the keep set is unchanged.
+        # An extreme later evicted: stripped, but its record still names images. Mid-ranked, so
+        # the keep set is unchanged.
         evicted = {"eval_id": 98, "objective": 0.505, "paths": {
             "eval_dir": str(evaluations / "eval-0098-x"),
             "image": str(evaluations / "eval-0098-x" / "wsclean" / "recon-image.fits")}}
@@ -3014,8 +2996,8 @@ def write_evaluation_record(eval_dir: Path, record: dict[str, Any]) -> dict[str,
     if kept and not keeping and not _always_retained(eval_dir, record):
         hold_evaluation_scratch(eval_dir, record)
     else:
-        # Publishing the 1 in NS_KEEP_DETAIL_EVERY kept whole takes ~0.2s; waiting on it cost
-        # ~2% of a 36-rank search (docs/csd3-speed.md, round 95).
+        # Publishing one takes ~0.2s; waiting on it cost ~2% of a 36-rank search
+        # (docs/csd3-speed.md, round 95).
         publish_evaluation_scratch(eval_dir, record, kept, defer=(
             (lambda job: published.append(_submit_record_job(job, "publish")))
             if _RECORD_WRITER is not None else None))
@@ -3141,14 +3123,14 @@ def _append_record(evaluations_dir: Path, line: bytes) -> None:
         fcntl.flock(fd, fcntl.LOCK_UN)
 
 
-# A record write costs ~50ms on Lustre, a fifth of a WSClean evaluation, so one thread per rank
-# does it; readers drain it first.
+# A record write costs ~50ms on Lustre, a fifth of a WSClean evaluation, so a thread does it;
+# readers drain it first.
 _RECORD_WRITER: Any = None
 _RECORD_WRITES: list[Any] = []
 # Every record this process wrote, by eval dir, for finished_run_records().
 _WRITTEN_RECORDS: dict[str, str] = {}
-# Seconds this rank's writer spent on each kind of job, for post_run_line(),
-# and as cancelled_held a count: the held publishes it was spared (round 235).
+# This rank's writer's seconds per kind of job, for post_run_line(); cancelled_held is a count
+# (round 235).
 _WRITER_SECONDS: dict[str, float] = {}
 
 
@@ -3254,11 +3236,10 @@ def retain_evaluation_detail(eval_dir: Path, record: dict[str, Any]) -> bool:
         if name in _HELD:
             shutil.rmtree(_HELD.pop(name)[0], ignore_errors=True)
         elif (cancelled := _cancel_held_publish(name)) is not None:
-            # Its copy to Lustre had not started, so nothing of it is there:
-            # dropped in tmpfs, with no publish or strip for the writer.
+            # Its copy to Lustre had not started, so there is nothing to publish or strip.
             shutil.rmtree(cancelled[0], ignore_errors=True)
-        # This evaluation's own dir is empty, or not made yet, while its
-        # output is still in scratch: no Lustre walk for it (round 14).
+        # Its own dir is empty or not made while output is in scratch: no Lustre walk (round
+        # 14).
         elif name != key or evaluation_scratch_dir(eval_dir) is None:
             # One already on Lustre: the record writer strips it. On the rank's thread a
             # metadata stall froze every rank, ~19% of a search (docs/csd3-speed.md, round
@@ -3278,8 +3259,8 @@ def retain_evaluation_detail(eval_dir: Path, record: dict[str, Any]) -> bool:
 # that dies loses at most that much of its extremes' images, never their records.
 _HELD: dict[str, tuple[Path, Path]] = {}
 _HELD_SINCE: float | None = None
-# Held extremes queued on the writer, by name. Most are evicted before it reaches them;
-# cancelling saves ~27% of its time (round 235).
+# Held extremes queued on the writer, by name; cancelling those evicted first saves ~27% of its
+# time (round 235).
 _PUBLISHING: dict[str, tuple[Any, Path, Path]] = {}
 
 
@@ -3325,8 +3306,8 @@ def flush_held_evaluations(force: bool = False, keep: set[str] | None = None) ->
         if keep is not None and name not in keep:
             shutil.rmtree(held, ignore_errors=True)
             continue
-        # The periodic flush is the record writer's (round 232); a forced
-        # one is the end of a run, whose readers need the files there.
+        # The periodic flush is the writer's (round 232); a forced one ends a run, whose
+        # readers need the files.
         publish = lambda held=held, eval_dir=eval_dir: _publish_held(held, eval_dir)  # noqa: E731
         if force or _RECORD_WRITER is None:
             publish()
@@ -3396,8 +3377,8 @@ def self_check_streaming_retention() -> None:
     IMAGE_KEEP_ENDS = 3
     os.environ["NS_KEEP_DETAIL_EVERY"] = "10"
     try:
-        # Same outcome whether an evaluation writes beside its record or in scratch, and
-        # whether records are written inline or by the writer.
+        # Same outcome with or without scratch, and with records written inline or by the
+        # writer.
         os.environ["NS_RETAIN_FLUSH_SECONDS"] = "1e9"
         for scratch_root, background in ((None, False), ("scratch", False), ("scratch", True)):
             _LOWEST.clear()
@@ -3503,9 +3484,8 @@ def self_check_streaming_retention() -> None:
                     assert not _HELD and (eval_dir / "wsclean").is_dir()
 
                 if background:
-                    # The periodic flush, and stripping an extreme it published,
-                    # are the writer's: with it stuck (a Lustre stall), the
-                    # rank's thread touches neither (round 232).
+                    # The periodic flush and stripping are the writer's: with it stuck (a
+                    # Lustre stall), the rank's thread touches neither (round 232).
                     import threading
 
                     names = [n for n in (f"eval-hi-{i}" for i in range(40)) if not _keeps_detail(n)]
@@ -3605,8 +3585,7 @@ _SIMULATE_WORKERS: dict[str, "FifoWorker"] = {}
 
 
 def _children_of(pid: int) -> list[int]:
-    """A /proc walk, not pgrep: polychord.sif has no procps, and Apptainer shares the host's
-    pid namespace. macOS has pgrep and no /proc."""
+    """/proc, not pgrep: polychord.sif has no procps. macOS has pgrep and no /proc."""
     if not os.path.isdir("/proc"):
         out = subprocess.run(["pgrep", "-P", str(pid)], capture_output=True, text=True).stdout
         return [int(child) for child in out.split()]
@@ -3675,8 +3654,7 @@ def _forget(workers: dict[str, "FifoWorker"], key: str) -> None:
 # a 112-rank CSD3 node all warm up at once, after every restart too: 60s was not enough (E5, E8
 # in docs/csd3-experiments.md), and a rank that gives up aborts the run.
 POOL_CONNECT_SECONDS = float(os.environ.get("NS_POOL_CONNECT_SECONDS", "300"))
-# Added to a new worker's first reply bound: the bounds below are for a warm worker on a quiet
-# node.
+# Added to a new worker's first reply bound: those below assume a warm one.
 WORKER_FIRST_REPLY_SLACK = float(os.environ.get("NS_WORKER_FIRST_REPLY_SLACK", "120"))
 # A reconnect gives up this soon once the pid file names a dead worker nothing has replaced: a
 # live pool rewrites it at once, so its pool is gone. Otherwise each rank waited the whole
@@ -3727,8 +3705,8 @@ def _connect_shell_started_worker(fifo_dir_var: str) -> FifoWorker | None:
         _CONNECTED_BASES.add(str(base))
         os.set_blocking(write_fd, True)
         if _PINNED_CPU is not None:
-            # The pool loop writes the pid at spawn, before the worker's warm-up
-            # opens the FIFO, so it is this worker's. Forks inherit it.
+            # The pool loop writes the pid before the worker opens the FIFO, so it is this
+            # worker's.
             try:
                 os.sched_setaffinity(int(Path(f"{base}.pid").read_text()), {_PINNED_CPU})
             except (OSError, ValueError):
@@ -3869,8 +3847,8 @@ def run_r2d2_imaging(
             )
         if reply is None:
             worker.kill()
-        # The worker died or went silent mid-request; drop it so the next
-        # attempt reconnects to the one the pool starts in its place.
+        # The worker died or went silent: drop it so the next attempt connects to its
+        # replacement.
         _forget(_R2D2_WORKERS, r2d2_image)
     stderr_path.write_text(
         f"FATAL: r2d2 worker gave no reply, {len(WORKER_RETRY_DELAYS)} times\n"
@@ -3916,8 +3894,8 @@ def simulate_worker_request(
         if reply is None:
             worker.kill()
         _forget(_SIMULATE_WORKERS, meqtrees_image)
-    # Appended, not written: the last attempt's worker leaves its traceback in this file, the
-    # only record of why it died.
+    # Appended: the last attempt's worker leaves its traceback here, the only record of why it
+    # died.
     with stderr_path.open("a") as note:
         note.write(f"FATAL: simulate worker gave no reply, {len(WORKER_RETRY_DELAYS)} times\n")
     return WORKER_DIED
@@ -3980,16 +3958,15 @@ def simulate_measurement_set(
         str(params["dynamic_range"]),
         "--seed",
         str(params["noise_seed"]),
-        # Only the rank knows the contention and the job size, so it sizes the
-        # bounds and the ladder holds by construction.
+        # Only the rank knows the contention and the job size, so it sizes the bounds.
         "--predict-wait-seconds",
         str(predict_wait_seconds(n_times)),
         "--observation-horizon-minutes",
         str(observation_horizon_minutes()),
     ]
     if r2d2_mat:
-        # Written by the simulate request itself, beside the MS: a separate
-        # convert request re-read the MS for 25ms typical, 170ms heavy (round 13).
+        # Written by the simulate request: a separate convert re-read the MS for 25-170ms
+        # (round 13).
         sim_cmd += ["--mat-path", str(work / "r2d2_data.mat")]
         # R2D2 reads only the .mat, so no MS is built unless kept (round 21: -25ms of a 75ms
         # stage).
@@ -4135,8 +4112,8 @@ def self_check_worker_timeout() -> None:
             assert not stderr_path.exists()
         assert len(workers) == 1 and not workers[0].killed
 
-        # A worker killed between evaluations (OOM taking an idle R2D2 worker) fails
-        # the write; that must retry like a mid-request death, not MPI_Abort the run.
+        # An idle worker killed by the OOM killer fails the write; retry like a mid-request
+        # death, not MPI_Abort.
         workers.clear()
 
         def spawn_broken_then_answering(*_args: Any, **_kwargs: Any) -> Worker:
@@ -4170,8 +4147,8 @@ def self_check_worker_pool_connect() -> None:
         os.mkfifo(f"{base}.out")
         # O_RDWR never blocks on a FIFO and gives the ends a live worker would.
         ends = [os.open(f"{base}.in", os.O_RDWR), os.open(f"{base}.out", os.O_RDWR)]
-        # A stand-in for the pooled worker and the meqserver it drives, so the
-        # kill path can be seen to take both.
+        # Stands in for the pooled worker and its meqserver, so the kill can be seen to take
+        # both.
         stand_in = subprocess.Popen(["sh", "-c", "sleep 30 & wait"])
         Path(f"{base}.pid").write_text(f"{stand_in.pid}\n")
         original = dict(os.environ)
@@ -4200,8 +4177,8 @@ def self_check_worker_pool_connect() -> None:
                         os.kill(child, 0)
                     except ProcessLookupError:
                         break
-                    # Killed but not yet reaped: a zombie counts as dead. Without /proc (macOS)
-                    # launchd reaps it and the kill above fails.
+                    # A zombie counts as dead. Without /proc (macOS) launchd reaps it and the
+                    # kill above fails.
                     try:
                         if Path(f"/proc/{child}/stat").read_text().rsplit(")", 1)[1].split()[0] == "Z":
                             break
@@ -4209,8 +4186,8 @@ def self_check_worker_pool_connect() -> None:
                         pass
                     assert time.monotonic() < deadline, "the worker's child survived kill()"
                     time.sleep(0.02)
-            # The pool gone with it: a reconnect gives up once the dead pid has
-            # gone unreplaced for POOL_GONE_SECONDS, not POOL_CONNECT_SECONDS.
+            # With the pool gone, a reconnect gives up after POOL_GONE_SECONDS, not
+            # POOL_CONNECT_SECONDS.
             for worker in workers:
                 worker.terminate()
             for fd in ends:
@@ -4269,8 +4246,8 @@ def self_check_cpu_pinning() -> None:
             ends = [os.open(f"{base}.in", os.O_RDWR), os.open(f"{base}.out", os.O_RDWR)]
             Path(f"{base}.pid").write_text(f"{stand_in.pid}\n")
             os.environ.update(OMPI_COMM_WORLD_RANK="0", OMPI_COMM_WORLD_SIZE="2", NS_SIMULATE_FIFO_DIR=tmp)
-            # Two claims from one process are two lock holders, as two ranks
-            # are: the second must not take the first one's CPU.
+            # Two claims are two lock holders, as two ranks are: the second must not take the
+            # first's CPU.
             for _ in range(2):
                 _PINNED_CPU = None
                 os.sched_setaffinity(0, allowed)
@@ -4357,8 +4334,8 @@ def self_check_parameter_space() -> None:
         assert spec["name"] in PARAMETER_TEX_LABELS, spec
         assert float(spec["min"]) < float(spec["max"]), spec
         assert spec.get("kind") != "log" or float(spec["min"]) > 0.0, spec
-    # TOML keeps int and float apart and cube_to_params rounds this one. Checked by
-    # shape, not value: defaults.toml ranges get retuned.
+    # TOML keeps int and float apart. Checked by shape, not value: defaults.toml ranges get
+    # retuned.
     channel_count = next(spec for spec in specs if spec["name"] == "channel_count")
     assert channel_count["kind"] == "integer", channel_count
     assert isinstance(channel_count["min"], int) and isinstance(channel_count["max"], int), channel_count
@@ -4413,8 +4390,7 @@ def self_check_image_dim() -> None:
         image_dim.cache_clear()
         assert image_dim() == 64, "NS_IMAGE_DIM has to win, or --interleave measures nothing"
 
-        # defaults.toml is the only source of the size, so its absence must stop
-        # the run rather than let callers pick different numbers.
+        # Without defaults.toml, the only source of the size, the run must stop.
         del os.environ["NS_IMAGE_DIM"]
         with tempfile.TemporaryDirectory() as tmp:
             (Path(tmp) / "defaults.toml").write_text("NS_NLIVE = 8\n")
@@ -4471,8 +4447,7 @@ def self_check_source_offset() -> None:
 
     from astropy.io import fits
 
-    # 128 is the recording's width, not this run's: with no CRPIX the centre comes
-    # from the array shape, so another width breaks these expectations.
+    # 128 is the recording's width: with no CRPIX the centre comes from the array shape.
     for l_as, m_as, max_proj_baseline_lambda, expected in (
         (20.529971838368628, 35.5589543020127, 32152.12622557544, (54, 81)),
         (12.833132485007466, 22.22763748429558, 57746.84392542726, (53, 83)),
@@ -4505,8 +4480,8 @@ def self_check_source_offset() -> None:
             else:
                 raise AssertionError("a header-less image with no pixel_size_arcsec must raise")
 
-    # Extra sources: none at one source, a prefix of the next count's sky, each scored where it
-    # was placed at its own flux.
+    # Extra sources: none at one source, else a prefix of the next count's sky, each scored
+    # where placed.
     at = {"start_frequency_hz": 1.4e9, "source_flux_jy": 1.0, "flux_ratio": 16.0}
     assert extra_sources({**at, "source_count": 1}) == []
     three = extra_sources({**at, "source_count": 4})
@@ -4526,8 +4501,8 @@ def self_check_source_offset() -> None:
         assert missed["peak_flux_abs_error_jy"] == 1 / 2, missed
         assert missed["common_beam_rms_jy"] > perfect["common_beam_rms_jy"], (missed, perfect)
 
-    # A spike on its source is a perfect model at any resolution; half a pixel
-    # off is not, and total_rms_jy's rounding cannot see that.
+    # A spike on its source is a perfect model; half a pixel off is not, which total_rms_jy's
+    # rounding cannot see.
     spike = np.zeros((32, 32))
     spike[20, 9] = 2.0
     assert common_beam_rms(spike, [(9.0, 20.0, 2.0)], 3.0) < 1e-7
@@ -4639,8 +4614,8 @@ def self_check_spectral_window() -> None:
         # Fitting only narrows or drops channels, never past the parameter-space floors.
         assert width_min <= width <= float(width_spec["max"]), params
         assert count_min <= count <= int(count_spec["max"]), params
-        # A fitted window must be a fixed point of theta -> cube -> params, or the
-        # likelihood would see different parameters from PolyChord's.
+        # A fitted window must survive theta -> cube -> params, or the likelihood sees other
+        # parameters than PolyChord.
         theta = prior_vector(cube, params)
         again = cube_to_params(cube_like_from_theta(theta))
         assert again.keys() == params.keys()
@@ -4657,8 +4632,7 @@ def self_check_spectral_window() -> None:
     assert counted["redraws"] >= counted["redrawn_draws"], counted
     assert counted["seconds"] > 0.0, counted
 
-    # Cube bottom is the lowest band's bottom, where a window fits; the top fits
-    # nowhere, so it is redrawn into a band with room.
+    # A window fits at the cube's bottom (lowest band); at the top none does, so it is redrawn.
     edges = np.zeros(len(specs))
     assert cube_to_params(edges)["start_frequency_hz"] == float(bands[0]["min"])
     edges[index] = 1.0
@@ -4899,8 +4873,8 @@ def self_check_backfilled_intervals() -> None:
             },
         }
 
-    # Two workers, four 1s evaluations in the last 4s of a 10s run: of 20s, 4 evaluating, 12
-    # idle across both, 4 one waiting on the other.
+    # Two workers, four 1s evaluations in the last 4s of 10s: of 20s, 4 evaluating, 12 idle, 4
+    # waiting on the other.
     with tempfile.TemporaryDirectory() as raw:
         summary = run_dir(Path(raw), [1006.0, 1007.0, 1009.0, 1010.0])
         filled = backfill_busy_seconds(summary)
@@ -4913,8 +4887,7 @@ def self_check_backfilled_intervals() -> None:
         assert "harness" not in [row["key"] for row in split["rows"]], split["rows"]
         assert PROFILING_UNSPLIT_NOTE not in split["note"]
 
-    # Copied directories share the copy's mtime, so no timeline can be read
-    # (4 worker-seconds cannot fit in 0.01s). Left unsplit.
+    # Copied directories share one mtime, so there is no timeline: left unsplit.
     with tempfile.TemporaryDirectory() as raw:
         summary = run_dir(Path(raw), [1010.0, 1010.0, 1010.005, 1010.01])
         filled = backfill_busy_seconds(summary)

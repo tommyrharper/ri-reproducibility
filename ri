@@ -21,8 +21,8 @@ if sys.version_info < (3, 9):
              "or `module load` a newer python first.")
 
 IMAGES = ("wsclean", "r2d2", "meqtrees", "polychord")
-# Built only on request (`./ri build r2d2-cuda`), not by `all`: 2.5GB more of
-# CUDA libraries that only an R2D2_DEVICE=cuda run uses.
+# Built only by `./ri build r2d2-cuda`, not `all`: 2.5GB of CUDA libraries only
+# R2D2_DEVICE=cuda uses.
 OPTIONAL_IMAGES = ("r2d2-cuda",)
 
 SEARCH_SCRIPT = {
@@ -54,8 +54,7 @@ SEARCH_ENV = (
     ("rescore", "NS_RESCORE"),
 )
 
-# Scheduler flags, on search and resume: the site's submit hook reads them
-# (sites/CONTRACT.md), and a site with no scheduler ignores them.
+# Scheduler flags for search and resume, read by the site's submit hook (sites/CONTRACT.md).
 JOB_ENV = (
     ("account", "RI_JOB_ACCOUNT"),
     ("partition", "RI_JOB_PARTITION"),
@@ -101,8 +100,8 @@ def do_images(args):
     return {}, [[script, *([] if script != "scripts/images.sh" else [args.action]), *args.dir]]
 
 
-# The link to another site. scripts/link.py parses these itself: what follows
-# `remote --` and `try BRANCH --` is another ./ri command line.
+# scripts/link.py parses these: what follows `remote --` and `try BRANCH --` is another ./ri
+# command line.
 LINK_COMMANDS = {
     "status": "this checkout's site, commit and runs (--json for a program)",
     "remote": "run ./ri at another site: ./ri remote [--site S] -- <ri args>",
@@ -154,12 +153,12 @@ def do_search(args):
         env["NS_DISABLE_PARAMS"] = ",".join(args.disable_param)
     if args.rescore:  # scores what it is given once: nothing to retry or benchmark
         env.update(NS_RETRIES="0", NS_BENCH_RECORD="0")
-    # No build step here: the run script makes a missing SIF where the site
-    # builds its own, and refuses to start without one elsewhere.
+    # No build step: the run script makes a missing SIF where the site builds its own, else
+    # refuses to start.
     commands = [[SEARCH_SCRIPT[args.imager]]]
     if args.then:
-        # Runs only if the first search succeeded. OUTPUT_DIR is cleared so the
-        # second search claims its own directory; reusing the first's is refused.
+        # OUTPUT_DIR is cleared so the second search claims its own directory; reusing the
+        # first's is refused.
         commands.append(["env", "OUTPUT_DIR=", SEARCH_SCRIPT[args.then]])
     # Reached only if every search succeeded. --plot first so the report
     # includes the new figure.
@@ -244,8 +243,8 @@ def do_report(args):
     if not args.live:
         return env, [["scripts/generate-report.sh"]]
     env["LIVE"] = "1"
-    # Live runs are found via the host's process table, which the report's
-    # container lacks, so write their summaries on the host first.
+    # The report's container cannot see the host's process table, so summarise live runs here
+    # first.
     return env, [uv("scripts/live_runs.py"), ["scripts/generate-report.sh"]]
 
 
@@ -382,8 +381,7 @@ def build_parser():
         description = kwargs.pop("description", help_text)
         sub = subs.add_parser(
             name, help=help_text, description=description, parents=[dry_run, *parents],
-            # Prose is wrapped to the terminal; anything already laid out by
-            # hand (the examples above, the search command below) is not.
+            # Wraps prose to the terminal, leaving hand-laid-out text alone.
             formatter_class=(
                 argparse.RawDescriptionHelpFormatter if "\n" in description
                 else argparse.HelpFormatter
@@ -956,8 +954,8 @@ def main(argv=None):
         return 0
 
     child_env = {**os.environ, **env}
-    # Where the site submits, search only queues its job: a second would run alongside it, and
-    # plot and report would read a run not started.
+    # Where the site submits, search only queues: a second would run alongside it, and plot and
+    # report would find no run.
     if args.handler is do_search and len(commands) > 1 and site_submits(child_env):
         print("ERROR: --then, --plot and --report cannot follow a search submitted "
               "as a job; run them after the job ends, or chain them inside an "

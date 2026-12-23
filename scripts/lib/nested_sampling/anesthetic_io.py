@@ -189,8 +189,8 @@ def _mathtext_label(tex: str) -> str:
     return f"${tex}$"
 
 
-# Raw Hz makes matplotlib add a 1e10 offset text over the axis label. A log-uniform parameter
-# is flat only in its logarithm.
+# Raw Hz draws a 1e10 offset over the axis label. A log-uniform parameter is flat only in its
+# logarithm.
 PLOT_UNITS = {
     "start_frequency_hz": (lambda hz: hz / 1e9, r"\nu_{\mathrm{start}}\,[\mathrm{GHz}]"),
     "channel_width_hz": (lambda hz: hz / 1e6, r"\Delta\nu\,[\mathrm{MHz}]"),
@@ -244,8 +244,8 @@ def weight_by_likelihood(samples):
     return samples.set_weights(weights)
 
 
-# anesthetic's MaxNLocator(prune='both') still keeps ticks hugging a panel
-# edge (+-15 on a +-16 range), whose labels then collide with the neighbour's.
+# MaxNLocator(prune='both') still keeps ticks hugging a panel edge, whose labels collide with
+# the neighbour's.
 def keep_ticks_off_panel_edges(grid, margin=0.05):
     from matplotlib.axes import Axes
     from matplotlib.ticker import FixedLocator, MaxNLocator
@@ -260,8 +260,8 @@ def keep_ticks_off_panel_edges(grid, margin=0.05):
 
 
 def spread_integers(samples, parameter_space: list[dict[str, Any]]):
-    """Spread integer parameters over the interval cube_to_params() rounded to each: a KDE of
-    bare integers is a comb with spikes at both ends."""
+    """Spread integer parameters over the interval rounded to each: a KDE of bare integers is a
+    spiky comb."""
     import numpy as np
 
     samples = samples.copy()

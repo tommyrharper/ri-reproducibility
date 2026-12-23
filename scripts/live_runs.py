@@ -31,8 +31,8 @@ from common import (  # noqa: E402
 
 
 def _load_runs_module():
-    """`nested-sampling-runs.py` already knows how to read a run directory, and
-    its name cannot be imported - dashes - so load it by path."""
+    """`nested-sampling-runs.py` can read a run directory, but its dashes stop an import, so
+    load it by path."""
     path = REPO_ROOT / "scripts" / "nested-sampling-runs.py"
     loader = importlib.machinery.SourceFileLoader("ns_runs", str(path))
     spec = importlib.util.spec_from_loader(loader.name, loader)
@@ -75,8 +75,8 @@ def build_live_summary(run_dir: Path, now: float | None = None) -> dict[str, Any
     # Wall clock since the run id's stamp, as in the finished summary, not summed evaluation
     # time.
     wall_seconds = max(0.0, now - started)
-    # Per node in run.env, with NS_NODES only when above 1 (round 288); the
-    # finished summary counts every node's ranks, so this does too.
+    # Per node in run.env, with NS_NODES only when above 1 (round 288); the finished summary
+    # counts every node's ranks.
     mpi_procs = int(settings.get("NS_MPI_PROCS") or 1) * int(settings.get("NS_NODES") or 1)
 
     def number(name: str) -> int | None:
@@ -118,8 +118,7 @@ def write_live_summary(run_dir: Path, now: float | None = None) -> Path:
 
 
 def drop_stale_live_summaries(live: set[Path]) -> list[Path]:
-    """Remove live summaries for runs that have since written a real one. A run that stopped
-    without finishing keeps its last."""
+    """Remove live summaries of runs that have since written a real one."""
     dropped = []
     if not NESTED_SAMPLING_DIR.is_dir():
         return dropped
