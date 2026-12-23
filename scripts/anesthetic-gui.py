@@ -196,8 +196,7 @@ def self_check() -> None:
         assert (snapshot / "chains" / "root.stats").read_bytes() == b"log(Z) = -1\n"
         assert load_parameter_space(snapshot) == [{"name": "channel_count"}]
 
-        # The run itself is never written to: the GUI's .paramnames lands in
-        # the copy, beside chains PolyChord is not appending to.
+        # Written to the copy: PolyChord may still be appending to the run.
         write_paramnames(snapshot / "chains" / "root", load_parameter_space(snapshot))
         assert (snapshot / "chains" / "root.paramnames").is_file()
         assert not (run_dir / "chains" / "root.paramnames").exists()

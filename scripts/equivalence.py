@@ -27,8 +27,8 @@ def run_dir(name: str) -> Path:
 
 
 def pick(evaluations: list[dict], count: int) -> list[dict]:
-    """`count` of them, evenly through the run: early points span the prior,
-    late ones crowd the worst region, and a check wants both."""
+    """`count` of them, evenly through the run: early points span the prior, late ones crowd
+    the worst region."""
     if count >= len(evaluations):
         return evaluations
     step = (len(evaluations) - 1) / max(count - 1, 1)
@@ -47,8 +47,7 @@ def record(args) -> int:
     out.write_text("".join(json.dumps({"params": e["params"], "objective": e["objective"]}) + "\n"
                            for e in chosen))
     print(f"{len(chosen)} of {len(summary['evaluations'])} evaluations -> {out}")
-    # The settings an evaluation depends on besides its parameters are the
-    # run's to say; the metric is the one a rescore must be told.
+    # A rescore takes every setting but the metric from the run.
     print(f"rescore: ./ri search {summary['algorithm']} --metric={summary['metric']} "
           f"--rescore {out}   (same NS_IMAGE_DIM, mgain and niter as {run.name}/run.env)")
     return 0

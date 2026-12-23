@@ -81,8 +81,7 @@ jobs:
         env:
           NESTED_SAMPLING_HEALTH_SELF_CHECK: "1"
 
-      # Also shells out to `ps`, through the listing above, and builds the
-      # summary a run in progress has no summary.json for.
+      # Needs `ps`, via the listing above, and summarises a run that has no summary.json yet.
       - name: Check the live-run summaries
         run: uv run --no-project python3 scripts/live_runs.py
         env:

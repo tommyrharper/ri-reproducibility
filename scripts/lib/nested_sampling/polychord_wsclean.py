@@ -442,8 +442,8 @@ def evaluate(
         "timing": timing,
     }
     if tune:
-        # The winner, and what every run scored in order (null: it failed), so
-        # the budget can be judged from the records (docs/wsclean-tuning.md).
+        # The winner, and every run's score in order (null: it failed), to judge the budget by
+        # (docs/wsclean-tuning.md).
         record["tuning"] = {"settings": best["settings"], "objectives": objectives}
     return write_evaluation_record(eval_dir, record)
 
@@ -607,8 +607,7 @@ def main() -> None:
     output_dir.mkdir(parents=True, exist_ok=True)
     evaluations_dir = output_dir / "evaluations"
     evaluations_dir.mkdir(exist_ok=True)
-    # Before warm-up, where runs most often die, so a dead run still records
-    # its box. Rank 0 only, or every rank races on the file.
+    # Before warm-up, where runs most often die, so a dead run still records its box.
     if mpi_rank() == 0:
         write_json_atomic(output_dir / "parameter-space.json", load_parameter_space())
 
@@ -640,8 +639,8 @@ def main() -> None:
         nonlocal scored
         if finish.finished():
             return finish.discarded(), []
-        # ponytail: rounds theta back to the documented parameter space; a science run should
-        # handle discrete parameters in one sampler-aware transform.
+        # ponytail: rounds theta back to the parameter space; a science run should handle
+        # discrete parameters in the sampler.
         params = cube_to_params(cube_like_from_theta(theta))
         key = params_key(params)
         params["noise_seed"] = stable_seed(args.seed, key)
@@ -653,13 +652,13 @@ def main() -> None:
             try:
                 record = evaluate(params, args, eval_dir, eval_id, objective_from_metrics)
             except WorkerDied as exc:
-                # No honest likelihood exists for an evaluation the host never
-                # ran, and any value invented here would steer the sampler.
+                # The host never ran this evaluation, and an invented likelihood would steer
+                # the sampler.
                 salvage_evaluation_logs(eval_dir)
                 abort_run(str(exc))
             except (Exception, SystemExit):
-                # Anything else is a bug here. PolyChord calls from Fortran, so a traceback
-                # unwinds this rank only and the others wait forever: abort.
+                # A bug here. PolyChord calls from Fortran, so a traceback unwinds this rank
+                # only and the others wait forever: abort.
                 salvage_evaluation_logs(eval_dir)
                 abort_run(traceback.format_exc())
             cache[key] = float(record["objective"])
@@ -752,14 +751,13 @@ def main() -> None:
             "profiling": summarize_profiling(all_evaluations, total_wall_seconds, mpi_procs, run_started_epoch),
             "spectral_window_fitting": window_fit_stats,
         }
-        # Ranks by objective, so only once every evaluation is scored. Mutates the records the
-        # summary embeds: it never names a deleted image.
+        # Ranks by objective, so only once all are scored. Mutates the records the summary
+        # embeds.
         started = time.monotonic()
         prune_run_artefacts(evaluations_dir, all_evaluations)
         started = post_run_phase("prune", started)
         summary_path = output_dir / "summary.json"
-        # Atomic: readers take a summary.json for a finished run, so half of one cannot be
-        # reported on, merged or resumed.
+        # Atomic: readers take a summary.json for a finished run.
         encoded = encode_finished_records()
         write_json_atomic(summary_path, summary, list(encoded.values()))
         started = post_run_phase("summary", started)

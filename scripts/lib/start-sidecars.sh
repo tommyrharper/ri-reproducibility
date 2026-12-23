@@ -10,16 +10,16 @@ SIDECAR_PIDS=()
 _SIDECAR_COMMANDS=()
 _SIDECAR_LOGS=()
 
-# One host /dev/shm directory for every in-flight Measurement Set; bound into
-# every pool and the ranks. Disabled when host /dev/shm is unavailable.
+# One host /dev/shm directory for every in-flight Measurement Set, bound into every pool and
+# the ranks.
 if [ -z "${NS_SCRATCH_DIR:-}" ] && [ -w /dev/shm ]; then
   NS_SCRATCH_DIR="/dev/shm/ri-ns-scratch-$$"
   mkdir -p "${NS_SCRATCH_DIR}"
 fi
 export NS_SCRATCH_DIR="${NS_SCRATCH_DIR:-}"
 
-# Beside job-env.sh's XDG_CACHE_HOME (RI_WORK_DIR, else the repo's parent: hpc-work on CSD3),
-# in the job environment or not - never /home (docs/cluster.md).
+# Beside job-env.sh's XDG_CACHE_HOME (hpc-work on CSD3), in the job environment or not; never
+# /home (docs/cluster.md).
 _ri_cache="${RI_WORK_DIR:-$(dirname "$(cd "${REPO_ROOT}" && pwd -P)")}/.cache/ri"
 
 # makems observations kept across runs (load_observation() in
@@ -105,8 +105,8 @@ sidecar_binds() {
 }
 
 _sidecar_start() {
-  # `$!` is the process group only because a non-interactive bash gives a background job its
-  # own group and setsid then execs; asserted below.
+  # `$!` is the process group only because non-interactive bash gives a background job its own
+  # and setsid execs; asserted below.
   if command -v setsid >/dev/null 2>&1; then
     setsid "$@" </dev/null &
   else
@@ -114,8 +114,7 @@ _sidecar_start() {
     python3 -c 'import os, sys; os.setsid(); os.execvp(sys.argv[1], sys.argv[1:])' "$@" </dev/null &
   fi
   SIDECAR_PIDS+=("$!")
-  # Not a job this shell reports on or waits for; the pools outlive every
-  # command it runs and are killed as groups.
+  # Not this shell's to report on or wait for; pools are killed as groups.
   disown "$!"
 }
 
@@ -157,8 +156,7 @@ sidecar_launch() {
   local log="${OUTPUT_DIR:-${TMPDIR:-/tmp}}/workers-${name}.log"
   _SIDECAR_LOGS+=("${log}")
   _sidecar_start "${run[@]}" >>"${log}" 2>&1
-  # INT and TERM too: bash runs no EXIT trap when an uncaught signal kills it, leaving pools
-  # running, ~3.4GB a rank for R2D2.
+  # INT and TERM too: bash runs no EXIT trap on an uncaught signal, leaving pools running.
   trap '_sidecar_remove' EXIT
   trap '_sidecar_remove; exit 130' INT
   trap '_sidecar_remove; exit 143' TERM

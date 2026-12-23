@@ -90,8 +90,8 @@ write_run_config() {
   } >"${output_dir}/run.env"
 }
 
-# Print a freshly created `<prefix><stamp>` dir. Bare `mkdir` stops same-second
-# searches sharing a dir; bounded retry so an unwritable parent fails.
+# Print a fresh `<prefix><stamp>` dir. Bare `mkdir` stops same-second searches sharing one;
+# retries are bounded for an unwritable parent.
 
 ns_claim_run_dir() {
   local parent="$1" prefix="$2" stamp="${RUN_ID:-$(date -u +%Y%m%dT%H%M%SZ)}" dir
@@ -110,8 +110,8 @@ ns_claim_run_dir() {
   return 1
 }
 
-# A second search into a live run's `--output-dir` clobbers its FIFOs and
-# checkpoint. Refuse rather than rename: the caller meant that directory.
+# A second search into a live run's `--output-dir` clobbers its FIFOs and checkpoint. Refuse,
+# not rename: the caller meant it.
 
 ns_refuse_live_run() {
   ns_run_is_live "$1" || return 0
@@ -150,8 +150,8 @@ ns_refuse_missing_checkpoints() {
   exit 1
 }
 
-# Containers only mount REPO_ROOT, so outputs outside it are lost inside them.
-# Compares the path as spelled, as the mount does; callers collapse `..`.
+# Containers only mount REPO_ROOT, so outputs outside it are lost. Compares the path as
+# spelled, as the mount does.
 ns_refuse_unmounted_run() {
   case "$1/" in
     "${REPO_ROOT}/"*) return 0 ;;
@@ -175,8 +175,8 @@ ns_refuse_unmounted_run() {
 ns_warn_file_quota() {
   local project ndead need free
   command -v "${LFS:-lfs}" >/dev/null 2>&1 || return 0
-  # `|| true`: off Lustre (a /dev/shm tree) lfs fails, and under the run
-  # scripts' `set -e -o pipefail` that failure ended the search (round 149).
+  # `|| true`: off Lustre lfs fails, which under `set -e -o pipefail` ended the search (round
+  # 149).
   project="$("${LFS:-lfs}" project -d "$1" 2>/dev/null | awk '{ print $1 }' || true)"
   [ "${project:-0}" -gt 0 ] 2>/dev/null || return 0
   ndead="$4"

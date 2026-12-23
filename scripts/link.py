@@ -32,8 +32,8 @@ RUNS = "results/nested-sampling"
 ENTER = 'cd {repo} && PATH="$PWD/../.local/bin:$PATH"'
 
 
-# Over https whatever the checkout's origin says: the repository is public, and
-# a cluster's ssh key need not be known to GitHub.
+# Https whatever origin says: the repository is public, and a cluster's ssh key may be unknown
+# to GitHub.
 FETCH = "git -c url.https://github.com/.insteadOf=git@github.com: fetch --quiet origin"
 
 
@@ -196,8 +196,7 @@ def main(argv: list[str]) -> int:
 
 
 def self_check() -> None:
-    """Both ends on this host: a fake ssh that runs the command here, against
-    clones standing in for the two checkouts."""
+    """Both ends on this host: a fake ssh running commands here, against two clones."""
     import tempfile
 
     global REPO_ROOT

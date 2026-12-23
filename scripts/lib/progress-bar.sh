@@ -84,8 +84,8 @@ run_with_retries() {
     started="$(date +%s)"
     run_with_progress "${args[@]}" || status=$?
     if [ "${status}" -eq 0 ]; then
-      # PolyChord's nfail guard ends the search with exit 0 and a normal-looking
-      # log(Z); only this line says it never converged (round 337).
+      # PolyChord's nfail guard exits 0 with a normal-looking log(Z); only this line says it
+      # never converged (round 337).
       if _ns_attempt_output "${output_dir}" "${log_before}" | grep -q 'unable to proceed after'; then
         _ns_retry_say "${output_dir}" \
           "WARNING: PolyChord stopped early (\"unable to proceed after N: failed spawn" \
@@ -152,8 +152,8 @@ run_with_retries() {
       done
       args=("${rescaled[@]}")
     fi
-    # Both hooks are optional for fixtures; log failures, then let the next
-    # attempt's progress guard stop if the pool remains unavailable.
+    # Both hooks are optional; log failures and let the next attempt's progress guard stop the
+    # run.
     if declare -F sidecar_reset_workers >/dev/null; then
       sidecar_reset_workers 2>&1 | tee -a "${output_dir}/run.log" >&2 || true
     fi
@@ -176,8 +176,7 @@ run_with_retries() {
   return "${status}"
 }
 
-# Return a lower rank count, 0 when one rank does not fit, or nothing when the
-# command is not an MPI search.
+# A lower rank count, 0 when one rank does not fit, or nothing for a non-MPI command.
 _ns_retry_rank_count() {
   local arg prev='' current='' mb='' label='' ranks
   for arg in "$@"; do
@@ -217,8 +216,8 @@ _ns_completed_evals() {
   } | sort -u | wc -l | tr -d ' '
 }
 
-# The names in a run's record packs, one a line: `name<TAB>record` lines, in
-# records.jsonl and a multi-node run's records.<host>.jsonl (round 290).
+# The names in a run's record packs (`name<TAB>record` lines), including a multi-node run's
+# records.<host>.jsonl (round 290).
 _ns_packed_names() {
   local pack
   for pack in "$1"/records.jsonl "$1"/records.*.jsonl; do
@@ -287,8 +286,8 @@ _ns_stall_watchdog() {
         return 0
       fi
     fi
-    # The scan is O(evaluations) (~5s at 270k), so back off. The 600s cap keeps quiet time
-    # within a tenth of the 7200s default.
+    # The scan is O(evaluations) (~5s at 270k), so back off; 600s is within a tenth of the
+    # 7200s default.
     poll="$(_ns_backoff_interval "${scanned}" "${floor}" 600)"
   done
 }
@@ -313,8 +312,8 @@ _ns_add_trap() {
 
 _ns_pin_active=0
 
-# ponytail: scroll region sized once, not on SIGWINCH; a mid-run resize can
-# misplace the reserved line. Trap WINCH if that bites.
+# ponytail: scroll region sized once; a mid-run resize can misplace the reserved line. Trap
+# WINCH if that bites.
 _ns_pin_setup() {
   local rows
   rows="$(tput lines 2>/dev/null)" || return 1
@@ -339,8 +338,8 @@ _ns_pin_draw() {
   printf '\e7\e[%d;1H\e[2K%s\e8' "${rows}" "$(_ns_truncate_pad "$1")"
 }
 
-# Clamp to terminal width: a wrapped line lands in the scroll region and
-# scrolls away. Pad so a shorter redraw clears the previous tail.
+# Clamp to the terminal: a wrapped line scrolls away. Pad so a shorter redraw clears the
+# previous tail.
 _ns_truncate_pad() {
   local text="$1" cols width
   cols="$(tput cols 2>/dev/null)" || cols=80
@@ -376,8 +375,7 @@ _ns_count_evals() {
   local dir="$1" reference="${2:-}" total since=0
   # GNU find does both counts in one walk; BSD find (macOS CI) needs two.
   if find "${dir}" -maxdepth 0 -printf '' >/dev/null 2>&1; then
-    # One evaluation can be two entries: its record, eval-*.json, and the
-    # dir beside it holding what it keeps (round 92). Counted once, by name.
+    # One evaluation can be a record and the dir beside it (round 92): count it once, by name.
     if [ -n "${reference}" ] && [ -e "${reference}" ]; then
       read -r total since < <(
         find "${dir}" -maxdepth 1 -name 'eval-*' ! -name '*.partial' \
@@ -404,8 +402,8 @@ _ns_count_evals() {
   echo "${total} ${since}"
 }
 
-# Dead points now, not at the last checkpoint (hours apart): evaluations per dead point are
-# near-constant, so those since convert. Same estimate as `./ri health`.
+# Dead points now, not at the last checkpoint: evaluations per dead point are near-constant.
+# Same estimate as `./ri health`.
 _ns_dead_now() {
   local dead="$1" since="$3" banked=$(($2 - $3))
   if [ "${dead}" -le 0 ] || [ "${banked}" -le 0 ] || [ "${since}" -le 0 ]; then
@@ -618,8 +616,8 @@ self_check() {
   }
   [ "$(_ns_count_lines "${tmp}/chains/wsclean_vlaa_dead-birth.txt")" = "3" ] || { echo "FAIL: dead-birth line count"; exit 1; }
 
-  # Both layouts (round 92): eval-0003-c is a record with its dir, eval-0004-d a record alone;
-  # a .partial is not a record.
+  # Both layouts (round 92): 0003-c is a record with its dir, 0004-d a record alone; a .partial
+  # is not one.
   mkdir "${tmp}/evaluations/eval-0001-a" "${tmp}/evaluations/eval-0002-b" \
     "${tmp}/evaluations/eval-0003-c"
   echo '{}' >"${tmp}/evaluations/eval-0003-c.json"
@@ -641,8 +639,8 @@ self_check() {
   [ "$(_ns_count_evals "${tmp}/evaluations" "${tmp}/chains/absent")" = "4 0" ] || {
     echo "FAIL: missing reference must not split"; exit 1
   }
-  # Packed records (round 93) count once by name: one still a file too (eval-0004-d), one
-  # packed only (eval-0006-f). So does a multi-node run's node pack (round 290).
+  # Packed records (round 93) count once by name, also when still a file (0004-d), and so does
+  # a multi-node run's node pack (round 290).
   printf 'eval-0004-d\t{}\n' >"${tmp}/evaluations/records.jsonl"
   printf 'eval-0006-f\t{}\n' >"${tmp}/evaluations/records.node-b.jsonl"
   [ "$(_ns_count_evals "${tmp}/evaluations" "${dead_file}")" = "5 2" ] || {
@@ -754,8 +752,8 @@ self_check() {
   [ "$(_ns_bar_pos "$(_ns_unbounded_line 0 0 30)")" = "28" ] || { echo "FAIL: bounce at t=30 (reversed)"; exit 1; }
   [ "$(_ns_bar_pos "$(_ns_unbounded_line 0 0 58)")" = "0" ] || { echo "FAIL: bounce at t=58 (full period)"; exit 1; }
 
-  # With chains files, uncapped switches to an estimate. nlive=2, ndead=10,
-  # loglikes 0, log(Z)=0: live_logZ = -5, 4.03 nats to ln(1.2e-4), so 8 more = 18.
+  # Chains files give an estimate: nlive=2, ndead=10, loglikes 0, log(Z)=0: live_logZ = -5,
+  # 4.03 nats to ln(1.2e-4), so 8 more = 18.
   printf 'log(Z)       =   0.0 +/-   0.1\n' >"${tmp}/chains/wsclean_vlaa.stats"
   printf '0.1 0.2 0.0\n0.3 0.4 0.0\n' >"${tmp}/chains/wsclean_vlaa_phys_live.txt"
   [ "$(_ns_evidence_total "${tmp}/chains" 10 2)" = "18" ] || {
@@ -801,9 +799,8 @@ self_check() {
     }
   fi
 
-  # _ns_add_trap must append to an existing trap, not replace it - a naive
-  # `trap ... EXIT` here would silently disable start-sidecars.sh's pool
-  # cleanup on exit/Ctrl-C.
+  # _ns_add_trap must append to an existing trap: replacing it would disable
+  # start-sidecars.sh's pool cleanup.
   (
     log="${tmp}/trap.log"
     # shellcheck disable=SC2064  # ${log} must expand before the subshell exits
@@ -846,8 +843,8 @@ self_check() {
   [ $(($(date +%s) - piped_start)) -lt 15 ] \
     || { echo "FAIL: a piped run waited on the stall watchdog's sleep"; exit 1; }
 
-  # run_with_retries: progress earns a retry. No dead points on purpose: a run
-  # killed inside the checkpoint interval after real work still made progress.
+  # Progress earns a retry. No dead points on purpose: a run killed inside the checkpoint
+  # interval still made progress.
   local retry_dir="${tmp}/retry"
   mkdir -p "${retry_dir}/chains"
   # $0 is the child `sh`'s directory argument.
@@ -904,8 +901,8 @@ self_check() {
   }
   [ ! -e "${stuck_dir}/restarts.log" ] || { echo "FAIL: restart logged without a retry"; exit 1; }
 
-  # A truncated checkpoint fails every resume in Fortran before scoring: move
-  # it aside and retry. The fixture prints the real gfortran error.
+  # A truncated checkpoint fails every resume in Fortran: move it aside and retry. Prints the
+  # real gfortran error.
   local torn_dir="${tmp}/torn"
   mkdir -p "${torn_dir}/chains"
   echo truncated >"${torn_dir}/chains/r.resume"
@@ -961,8 +958,8 @@ self_check() {
     echo "FAIL: good checkpoint moved aside for an unrelated failure"; exit 1
   }
 
-  # Evidence must come from the failing attempt, not anywhere in the appended
-  # run.log: attempt 1 hits the error, attempt 2 fails for another reason.
+  # Evidence must come from the failing attempt, not all of run.log: attempt 2 fails for
+  # another reason.
   local stale_dir="${tmp}/stale"
   mkdir -p "${stale_dir}/chains"
   echo fine >"${stale_dir}/chains/r.resume"
@@ -1098,8 +1095,8 @@ self_check() {
     echo "FAIL: early stop not flagged"; exit 1
   }
 
-  # A long attempt resets the retry budget. Fails 3x then succeeds, budget 1: reset off gives 2
-  # attempts/exit 5, forced (window 0) 4/exit 0.
+  # A long attempt resets the retry budget. Fails 3x, budget 1: reset off gives 2 attempts/exit
+  # 5, forced (window 0) 4/exit 0.
   local reset_dir="${tmp}/reset"
   mkdir -p "${reset_dir}/chains"
   # shellcheck disable=SC2016
@@ -1142,8 +1139,8 @@ self_check() {
     echo "FAIL: retries=0 retried under the reset"; exit 1
   }
 
-  # _ns_stall_watchdog kills a hung run, spares a scoring one. Fixtures use a
-  # rank's argv since the kill matches by command line.
+  # _ns_stall_watchdog kills a hung run, spares a scoring one. Fixtures use a rank's argv: the
+  # kill matches by it.
   cat >"${tmp}/polychord_stall.py" <<'PY'
 import os, sys, time
 run = sys.argv[sys.argv.index("--output-dir") + 1]
@@ -1158,8 +1155,8 @@ if os.environ.get("STALL_FIXTURE_HANGS"):
     # Bounded, so a watchdog that never fires fails this check rather than hanging it.
     time.sleep(25)
 else:
-    # Slower than the poll and faster than the timeout, for longer than the timeout: the next
-    # evaluation must forgive each quiet poll window.
+    # Slower than the poll, faster than the timeout, for longer than it: each evaluation must
+    # forgive the quiet polls.
     for i in range(8):
         time.sleep(1.5)
         step = os.path.join(evals, "eval-live-%d" % i)
@@ -1214,8 +1211,8 @@ PY
     >/dev/null 2>&1 &
   local term_pid=$!
   sleep 3
-  # By pid, not count: bug and fix both leave one process. As the run shell's
-  # child, so other processes carrying the marker do not match.
+  # By pid: bug and fix both leave one process. By parent, so other processes carrying the
+  # marker do not match.
   watchdog="$(pgrep -P "${term_pid}" -f ns-watchdog-signal | head -1)"
   [ -n "${watchdog}" ] || {
     echo "FAIL: no stall watchdog was started to leak"
@@ -1239,8 +1236,8 @@ PY
   local off_dir="${tmp}/off"
   mkdir -p "${off_dir}/chains"
   export NS_STALL_TIMEOUT=0
-  # $0 must not be this file's path, or the bottom guard re-runs the whole
-  # self-check, hits the 8s timeout and passes vacuously.
+  # $0 must not be this file's path, or the bottom guard re-runs the self-check and passes
+  # vacuously on the timeout.
   export STALL_FIXTURE_HANGS=1
   status=0
   # shellcheck disable=SC2016  # $1..$3 are the sub-shell's, not ours
