@@ -70,8 +70,8 @@ ns_submit_run() {
     size=(--ntasks 1 --exclusive)
   fi
   export SBATCH_PARTITION="${SBATCH_PARTITION:-${NS_SLURM_PARTITION}}"
-  # CSD3's `intr` QoS starts at once but caps a job at one hour, and sbatch
-  # refuses the 12-hour default under it rather than trimming it.
+  # CSD3's `intr` QoS caps a job at one hour, and sbatch refuses the 12-hour default rather
+  # than trimming it.
   if [ "${SBATCH_QOS:-}" = intr ]; then
     export SBATCH_TIMELIMIT="${SBATCH_TIMELIMIT:-${NS_SLURM_INTR_TIME}}"
   else
@@ -190,8 +190,8 @@ if [ "${BASH_SOURCE[0]}" = "$0" ] && [ "${1:-}" = "--self-check" ]; then
   grep -q UNRELATED "${_run}/.job-settings.env" \
     && { echo "FAIL: only run settings may reach the job: $(cat "${_run}/.job-settings.env")"; exit 1; }
   unset UNRELATED
-  # An explicit rank count sizes the job (shared memory once, plus per rank); the caller's
-  # partition and time are left alone.
+  # An explicit rank count sizes the job (shared memory once, plus per rank); the partition and
+  # time stay.
   SBATCH_PARTITION=sapphire SBATCH_TIMELIMIT=01:00:00 NS_MPI_PROCS=4 \
     ns_submit_run "${_run}" 8000+600 scripts/run-nested-sampling-r2d2.sh >/dev/null
   _args="$(tr '\n' ' ' <"${_dir}/args")"
@@ -204,8 +204,8 @@ if [ "${BASH_SOURCE[0]}" = "$0" ] && [ "${1:-}" = "--self-check" ]; then
   esac
   [ "$(cat "${_dir}/env")" = "${_run} sapphire 01:00:00" ] \
     || { echo "FAIL: the caller's partition and time must win, got: $(cat "${_dir}/env")"; exit 1; }
-  # Two sockets: one task on each, the cores split between them (rounded
-  # up) and the shared memory counted per socket.
+  # Two sockets: one task on each, the cores split (rounded up), the shared memory counted per
+  # socket.
   NS_SLURM_SOCKETS=2 NS_MPI_PROCS=5 ns_submit_run "${_run}" 8000+600 x >/dev/null
   _args="$(tr '\n' ' ' <"${_dir}/args")"
   case "${_args}" in
@@ -239,8 +239,8 @@ if [ "${BASH_SOURCE[0]}" = "$0" ] && [ "${1:-}" = "--self-check" ]; then
   [ "$(tr '\n' ' ' <"${_dir}/entered")" = "${_run}/.job-settings.env scripts/run-nested-sampling.sh " ] \
     || { echo "FAIL: sintr must re-enter the run under job-env.sh, got: $(cat "${_dir}/entered" 2>/dev/null)"; exit 1; }
 
-  # A GPU run asks for its GPU and the cores that come with it on ampere; a -CPU project is
-  # refused before anything is written.
+  # A GPU run asks for its GPU and its cores on ampere; a -CPU project is refused before
+  # anything is written.
   unset SBATCH_PARTITION SBATCH_TIMELIMIT SBATCH_QOS NS_MPI_PROCS
   SBATCH_ACCOUNT=PROJ-GPU NS_SLURM_GPUS=1 ns_submit_run "${_run}" 3500 scripts/run-nested-sampling-r2d2.sh >/dev/null
   _args="$(tr '\n' ' ' <"${_dir}/args")"

@@ -45,8 +45,7 @@ if [ "${1:-}" = "--self-check" ]; then
   SHORT_RUN="${TMP}/wsclean-selfcheck"
   mkdir -p "${SHORT_RUN}"
   printf 'NS_ALGORITHM=wsclean\nNS_MPI_PROCS=8\n' >"${SHORT_RUN}/run.env"
-  # No SIFs there, so the run script stops at its image check instead of starting a search,
-  # whether or not this host has apptainer.
+  # No SIFs there, so the run script stops at its image check instead of starting a search.
   export SIF_DIR="${TMP}/no-images" APPTAINER=/bin/true NS_IMAGES_FROM_DOCKER=0
   export NS_RANK_BUDGET_DIR="${TMP}/budget"
 
@@ -143,8 +142,7 @@ else
   exit 1
 fi
 
-# A run `./ri pull` copied here: its search, and anything it has written
-# since, is at the site it came from.
+# A run `./ri pull` copied here: its search is at the site it came from.
 if [ -f "${RUN_DIR}/.pulled-from" ]; then
   read -r _from _ <"${RUN_DIR}/.pulled-from"
   echo "FATAL: ${RUN_DIR##*/} is a copy pulled from ${_from}; resume it there:" >&2
@@ -192,8 +190,7 @@ export OUTPUT_DIR="${RUN_DIR}"
 if ! grep -q '^NS_WSCLEAN_TUNE=' "${RUN_DIR}/run.env"; then
   export NS_WSCLEAN_TUNE=0
 fi
-# A run.env from before round 141 has no R2D2_RUNTIME and was torch; without
-# this it would resume under the newer onnx default.
+# A run.env without R2D2_RUNTIME (before round 141) was torch; the default is now onnx.
 if [ "${NS_ALGORITHM}" = r2d2 ] && ! grep -q '^R2D2_RUNTIME=' "${RUN_DIR}/run.env"; then
   export R2D2_RUNTIME="${R2D2_RUNTIME:-torch}"
 fi

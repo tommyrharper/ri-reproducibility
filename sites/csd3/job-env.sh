@@ -44,8 +44,8 @@ ns_write_job_settings() {
   done < <(compgen -e)
 }
 
-# BSD readlink (macOS, where CI also runs) has no -f and resolves nothing, which would let a
-# symlink into a forbidden tree look clean.
+# BSD readlink (macOS CI) has no -f, which would let a symlink into a forbidden tree look
+# clean.
 _ri_realpath() {
   local path="$1" dir base hops=0 resolved
   if resolved="$(readlink -f -- "${path}" 2>/dev/null)" && [ -n "${resolved}" ]; then
@@ -84,7 +84,7 @@ _ri_is_forbidden() {
 }
 
 # ri_job_env_check: every tool, search path, directory and value the job uses, against /home
-# and Nix stores. Returns 1 after listing every problem.
+# and Nix stores. Returns 1 after listing all problems.
 ri_job_env_check() {
   local bad=0 tool path real var entry required
   local -
@@ -161,8 +161,8 @@ _ri_job_env_build() {
   export XDG_CONFIG_HOME="${HOME}/.config" XDG_DATA_HOME="${HOME}/.local/share"
   export UV_CACHE_DIR="${XDG_CACHE_HOME}/uv"
   export UV_PYTHON_INSTALL_DIR="${work}/.local/share/uv/python"
-  # Only uv's own Pythons (the system python3 is 3.6), and never a download
-  # from a compute node: `uv python install` is a login-node step.
+  # Only uv's Pythons (the system python3 is 3.6), never downloaded on a compute node: `uv
+  # python install` is a login-node step.
   export UV_PYTHON_PREFERENCE=only-managed UV_PYTHON_DOWNLOADS=never
   export PYTHONNOUSERSITE=1
   export APPTAINER_CACHEDIR="${XDG_CACHE_HOME}/apptainer"
@@ -215,8 +215,7 @@ if [ "${BASH_SOURCE[0]}" = "$0" ]; then
   set -uo pipefail
   case "${1:-}" in
     --check)
-      # From a login node: the environment a job would get, with the settings
-      # this shell would hand it, checked the same way.
+      # The environment a job would get from this shell, checked the same way.
       _tmp="$(cd "$(mktemp -d)" && pwd -P)"
       trap 'rm -rf "${_tmp}"' EXIT
       ns_write_job_settings "${_tmp}/settings" || exit 1
@@ -224,15 +223,14 @@ if [ "${BASH_SOURCE[0]}" = "$0" ]; then
       ;;
     --self-check)
       set -e
-      # The environment here is a CSD3 job's, so a mac has nothing to check, and BSD's readlink
-      # and symlinked /var make it lie.
+      # A mac has nothing to check, and its BSD readlink and symlinked /var would mislead.
       if [ "$(uname -s)" != Linux ]; then
         echo "job-env self-check skipped: $(uname -s), and this is a Linux cluster environment"
         exit 0
       fi
       _tmp="$(mktemp -d)"
-      # Physical: macOS temporary directories are under /var, a symlink to /private/var, so a
-      # forbidden tree named logically would never match.
+      # Physical: macOS temporary directories are under /var, a symlink, so a forbidden tree
+      # would never match.
       _tmp="$(cd "${_tmp}" && pwd -P)"
       trap 'rm -rf "${_tmp}"' EXIT
       mkdir -p "${_tmp}/home/bin" "${_tmp}/ok/bin" "${_tmp}/work" "${_tmp}/run"

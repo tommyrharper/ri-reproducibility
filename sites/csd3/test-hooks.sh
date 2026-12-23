@@ -24,8 +24,8 @@ trap 'rm -rf "${_dir}"' EXIT
 _run="${_dir}/wsclean-vlaa-20260101T000001Z"
 mkdir -p "${_run}" "${_dir}/bin"
 
-# A Slurm job named after the run makes it live from the login node, where pgrep sees nothing;
-# the job is not its own rival.
+# A Slurm job named after the run makes it live where pgrep sees nothing; the job is not its
+# own rival.
 printf '#!/bin/sh\ncase "$*" in *"-n wsclean-vlaa-20260101T000001Z "*) echo 4242 ;; esac\n' >"${_dir}/bin/squeue"
 chmod +x "${_dir}/bin/squeue"
 PATH="${_dir}/bin:${PATH}" ns_run_is_live "${_run}" \
@@ -35,8 +35,8 @@ PATH="${_dir}/bin:${PATH}" ns_run_is_live "${_run}-other" \
 PATH="${_dir}/bin:${PATH}" SLURM_JOB_ID=4242 ns_run_is_live "${_run}" \
   && { echo "FAIL: the run's own job must not count as a rival"; exit 1; }
 
-# The kill spares the run's srun, which must live to end the step on the other nodes. Not
-# sleep: uutils' multi-call sleep refuses to run as `srun`.
+# The kill spares the run's srun, which must end the step on other nodes. Not sleep: uutils'
+# refuses to run as `srun`.
 ln -s "$(command -v bash)" "${_dir}/bin/srun"
 bash -c 'exec -a "polychord_r2d2.py --output-dir $1" sleep 60' sh "${_run}" &
 _rank_pid=$!

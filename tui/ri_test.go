@@ -218,8 +218,7 @@ func TestSearchArgsOmitsEmptyFields(t *testing.T) {
 	}
 }
 
-// --output-dir names the first search's directory only, so it has to stay
-// ahead of --then: the chained search claims its own.
+// --output-dir names the first search's directory only, so it must stay ahead of --then.
 func TestSearchArgsChainsTheSecondImager(t *testing.T) {
 	fields := []field{{flag: "nlive", input: textinput.New()}}
 	fields[0].input.SetValue("125")

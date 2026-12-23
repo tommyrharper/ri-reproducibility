@@ -15,8 +15,7 @@ source "${REPO_ROOT}/scripts/lib/r2d2-thread-env.sh"
 ns_require_sifs "${R2D2_SIF}"
 mkdir -p "${RESULTS_DIR}/smoke-test-r2d2" "${CHECKPOINTS_DIR}"
 
-# --pwd: the SIF does not keep the image's WORKDIR, and R2D2-RI imports from
-# its checkout (`src`, `data/`) relative to it.
+# --pwd: the SIF drops the image's WORKDIR, and R2D2-RI imports relative to its checkout.
 run() {
   "${APPTAINER}" exec --pwd /opt/r2d2/R2D2-RI \
     "${R2D2_ENV_FLAGS[@]}" \

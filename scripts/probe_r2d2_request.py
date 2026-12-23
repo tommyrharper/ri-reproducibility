@@ -22,8 +22,8 @@ walls = []
 for d in sorted(root.iterdir())[:n]:
     out = Path(os.environ.get("OUT_ROOT", d)) / d.name / "out"; out.mkdir(parents=True, exist_ok=True)
     cfg = d / "cfg.yaml"
-    # The run's own config writer: a hand-copied one without target_dynamic_range spent 83% of
-    # each request on an operator norm runs never compute (csd3-speed.md, round 97).
+    # The run's own config writer: a hand copy spent 83% of each request on a norm runs never
+    # compute (csd3-speed.md, round 97).
     os.environ["R2D2_OMP_THREADS"] = os.environ.get("NCPUS", os.environ.get("OMP_NUM_THREADS", "1"))
     pr.write_r2d2_config(cfg, str(d / "r2d2_data.mat"), str(out))
     if os.environ.get("EXTRA"):

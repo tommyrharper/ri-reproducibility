@@ -31,8 +31,7 @@ fi
 
 MANIFEST_PATH="${MANIFEST_DIR}/${TOOL}-$(date -u +%Y%m%dT%H%M%SZ).json"
 
-# Check status explicitly: failed commands can print partial output before
-# `|| fallback`, which would leak it into the command substitution.
+# Check status explicitly: a failed command's partial output would leak past `|| fallback`.
 REPO_GIT_REV="$(git -C "${REPO_ROOT}" rev-parse HEAD 2>/dev/null)" \
   || REPO_GIT_REV="unknown (no commits yet?)"
 REPO_GIT_DIRTY="$(git -C "${REPO_ROOT}" diff --quiet 2>/dev/null && echo false || echo true)"

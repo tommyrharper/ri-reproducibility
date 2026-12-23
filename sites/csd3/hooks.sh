@@ -21,8 +21,8 @@ site_submit() {
   if [ "${R2D2_DEVICE}" = cuda ]; then
     NS_SLURM_GPUS=1
   elif [ "${NS_MPI_PROCS:-0}" -ge 4 ]; then
-    # A sized CPU job spreads over both sockets, so the pool's per-socket
-    # copies switch on: +37% on sapphire (round 111), +26% on icelake (round 250).
+    # Spread over both sockets, so the pool's per-socket copies switch on: +37% on sapphire
+    # (round 111), +26% on icelake (round 250).
     export NS_SLURM_SOCKETS="${NS_SLURM_SOCKETS:-2}"
   fi
   # The job gets --mpi-procs CPUs; the root's rank goes on top (round 186).
@@ -59,8 +59,8 @@ site_job_json() {
     "${SLURM_JOB_ID}" "${SLURM_JOB_NODELIST:-}" "${SLURM_MEM_PER_NODE:-}"
 }
 
-# The login node cannot see the ranks, so a run is also live while a job named after it
-# (slurm.sh) is queued.
+# The login node cannot see the ranks, so a queued job named after the run (slurm.sh) makes it
+# live.
 site_run_queued() {
   command -v squeue >/dev/null 2>&1 || return 1
   squeue -h -u "${USER:-$(id -un)}" -n "${1##*/}" -o %i 2>/dev/null \
@@ -81,8 +81,8 @@ site_node_hosts() {
 
 _site_host_count() { tr ',' '\n' <<<"$1" | grep -c .; }
 
-# A step's CPUs are what it asks for, so each command asks for its node's share; the job's own
-# -c is dropped, as srun refuses two.
+# A step gets only the CPUs it asks for, so ask for the node's share; the job's -c is dropped,
+# as srun refuses two.
 site_on_nodes() {
   # shellcheck disable=SC2034  # read by the caller
   SITE_ON_NODES=(

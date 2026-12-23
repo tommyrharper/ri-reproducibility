@@ -10,8 +10,7 @@ source "${REPO_ROOT}/scripts/lib/defaults.sh"
 # shellcheck source=scripts/lib/progress-bar.sh
 source "${REPO_ROOT}/scripts/lib/progress-bar.sh"
 
-# R2D2_DEVICE=cuda runs the U-Net on a GPU: the CUDA image, `--nv` on its pool, and a GPU in
-# the submitted job.
+# cuda runs the U-Net on a GPU: the CUDA image, `--nv` on its pool, and a GPU in the job.
 case "${R2D2_DEVICE:=cpu}" in
   cpu) ;;
   cuda) R2D2_SIF="${R2D2_CUDA_SIF}" ;;
@@ -74,7 +73,7 @@ fi
 export OUTPUT_DIR
 site_launch "${OUTPUT_DIR}" r2d2 "${NS_R2D2_MB}" scripts/run-nested-sampling-r2d2.sh
 # Each launcher phase's end, then each rank phase's slowest and first rank (polychord_r2d2.py),
-# so `./ri bench` can split the time before the first evaluation.
+# for `./ri bench`.
 NS_PRE_RUN_TSV="${OUTPUT_DIR}/pre-run.tsv"
 ns_mark() {
   [ "${NS_NODE_ROLE:-}" = pools ] && return 0
@@ -88,8 +87,8 @@ ns_mark job
 # (csd3-speed.md, rounds 216 and 218).
 (sif_bytes="$(stat -c %s "${R2D2_SIF}")" && seq 0 $(((sif_bytes - 1) >> 26)) \
   | xargs -P 16 -I{} dd if="${R2D2_SIF}" of=/dev/null bs=64M skip={} count=1 status=none) &
-# Checked once, before anything starts: without a GPU every worker's first request fails, and a
-# failed evaluation is scored, not fatal.
+# Without a GPU every request fails, and a failed evaluation is scored, not fatal: check before
+# starting.
 if [ "${R2D2_DEVICE}" = cuda ]; then
   # Asked of the driver: a torch import through squashfuse is 14-20 s even warm (round 218). It
   # must run the image's CUDA major; anything unanswered falls back to torch's own check.
@@ -106,8 +105,8 @@ sys.exit(0 if cu.cuInit(0) == 0 and cu.cuDeviceGetCount(ctypes.byref(n)) == 0 an
     exit 1
   fi
   NS_R2D2_MAX_RANKS="${NS_R2D2_CUDA_MAX_RANKS}"
-  # A batching server's workers hold nothing on the card (round 325), so the CPUs are the cap,
-  # plus the root's rank as on a CPU (round 186).
+  # A batching server's workers hold nothing on the card (round 325), so CPUs are the cap, plus
+  # the root's rank (round 186).
   ns_gpu_batching=0
   if [ "${R2D2_RUNTIME}:${R2D2_TRT_SHARED:-0}" = trt:1 ] && [ "${R2D2_TRT_BATCH:-1}" -gt 1 ]; then
     ns_gpu_batching=1
@@ -145,22 +144,21 @@ if [ -z "${NS_MPI_PROCS:-}" ]; then
   if [ "${NS_MPI_PROCS}" -gt "${NS_R2D2_MAX_RANKS}" ]; then
     NS_MPI_PROCS="${NS_R2D2_MAX_RANKS}"
   fi
-  # PolyChord's root rank never evaluates, so one rank more than CPUs fills its idle one: +3.7%
-  # evals/s at 39 on 38 (csd3-speed.md, round 186).
+  # PolyChord's root rank never evaluates, so run one rank more than CPUs: +3.7% evals/s at 39
+  # on 38 (csd3-speed.md, round 186).
   if { [ "${R2D2_DEVICE}" = cpu ] || [ "${ns_gpu_batching:-0}" = 1 ]; } \
     && [ "${NS_MPI_PROCS}" = "${HOST_CPUS}" ]; then
     NS_MPI_PROCS="$((HOST_CPUS + 1))"
   fi
   NS_MPI_PROCS="$(ns_budget_ranks "${NS_MPI_PROCS}" "${NS_R2D2_MB}" r2d2)"
 else
-  # A job a site sized with --mpi-procs N has N CPUs, so N ranks would
-  # leave the root's CPU idle (round 186); NS_R2D2_ROOT_RANK_EXTRA=0 keeps N.
+  # --mpi-procs N gives a job N CPUs, so N ranks would idle the root's (round 186);
+  # NS_R2D2_ROOT_RANK_EXTRA=0 keeps N.
   if [ "${NS_R2D2_ROOT_RANK_EXTRA:-0}" = 1 ] && [ "${R2D2_DEVICE}" = cpu ] \
     && [ "${NS_MPI_PROCS}" = "${HOST_CPUS}" ]; then
     NS_MPI_PROCS="$((HOST_CPUS + 1))"
   fi
-  # Explicitly asked for, so it is honoured - but said out loud if it will
-  # not fit, because the way this run fails is silent.
+  # Asked for, so honoured, but warned about if it will not fit: this run fails silently.
   ns_budget_warn_if_over "${NS_MPI_PROCS}" "${NS_R2D2_MB}" r2d2
 fi
 # A multi-node search needs the nodes it asked for; the ranks above are per node.
@@ -359,8 +357,8 @@ case "${R2D2_DEVICE}:${R2D2_RUNTIME}" in
     ;;
   *) echo "FATAL: R2D2_RUNTIME must be torch or onnx on a CPU, torch or trt on a GPU; got '${R2D2_RUNTIME}' for R2D2_DEVICE=${R2D2_DEVICE}" >&2; exit 1 ;;
 esac
-# Eager torch holds every worker's weights on the card, which fits NS_R2D2_CUDA_MAX_RANKS: past
-# it the workers' CUDA OOMs would score as failures.
+# Eager torch holds every worker's weights on the card: past this, CUDA OOMs would score as
+# failures.
 if [ "${R2D2_DEVICE}:${R2D2_RUNTIME}" = cuda:torch ] && [ "${NS_MPI_PROCS}" -gt "${NS_R2D2_CUDA_MAX_RANKS}" ]; then
   echo "FATAL: ${NS_MPI_PROCS} eager-torch workers do not fit one GPU (NS_R2D2_CUDA_MAX_RANKS=${NS_R2D2_CUDA_MAX_RANKS}); set --mpi-procs ${NS_R2D2_CUDA_MAX_RANKS}" >&2
   exit 1
@@ -443,16 +441,16 @@ RUN_COMMAND=(
   # Opt-in: every N seconds each rank's Python stacks to <run>/stacks/ (round 324).
   NS_STACK_DUMP_S="${NS_STACK_DUMP_S:-}"
   NS_KEEP_MEASUREMENT_SETS="${NS_KEEP_MEASUREMENT_SETS}"
-  # This image's OpenBLAS busy-waits a thread per host CPU in every rank, for no gain: 8 ranks
-  # spent ~10 of 20 cores spinning.
+  # OpenBLAS busy-waits a thread per host CPU in every rank: 8 ranks spent ~10 of 20 cores
+  # spinning.
   OMP_NUM_THREADS=1
   OPENBLAS_NUM_THREADS=1
   # Open MPI's default selection has libfabric scan every provider, on every rank, for a job
   # that never leaves one node. Naming ob1, where it settles anyway, skips that: the slowest
   # rank's MPI import 0.25s -> 0.05s at 8 ranks.
   OMPI_MCA_pml=ob1
-  # mpirun forks every rank itself. Inside a Slurm job Open MPI would read the job's task count
-  # (one) as the slot count and refuse -np.
+  # mpirun forks every rank itself; in a Slurm job Open MPI would take the task count (one) as
+  # slots and refuse -np.
   OMPI_MCA_ras=^slurm
   OMPI_MCA_plm=^slurm
   R2D2_OMP_THREADS="${R2D2_OMP_THREADS}"
@@ -533,8 +531,8 @@ ns_mark searched
 uv run scripts/bench.py record "${OUTPUT_DIR}" || true
 ns_mark recorded
 
-# Pools first: once the ranks let go of the FIFOs their loops start workers again, which write
-# pid files into the directory being removed.
+# Pools first: once the ranks let go of the FIFOs, their loops write pid files into the
+# directory being removed.
 _sidecar_remove
 if [ "${NS_NODES}" -gt 1 ]; then
   kill "${ns_pools_srun}" 2>/dev/null || true

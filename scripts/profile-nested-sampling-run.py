@@ -31,8 +31,8 @@ NESTED_SAMPLING_DIR = Path(__file__).resolve().parents[1] / "results" / "nested-
 
 def resolve_run(raw: str) -> Path:
     target = Path(raw).expanduser()
-    # A bare run name is returned unresolved, as the other three resolvers do:
-    # on macOS resolve() rewrites the /var symlink and the name stops matching.
+    # A bare run name stays unresolved: on macOS resolve() rewrites the /var symlink and the
+    # name stops matching.
     if not target.exists() and (NESTED_SAMPLING_DIR / raw).is_dir():
         return NESTED_SAMPLING_DIR / raw
     return target.resolve()
@@ -66,8 +66,7 @@ def print_report(summary: dict[str, Any]) -> None:
             "predating profiler instrumentation; re-run it to get one."
         )
 
-    # backfill_busy_seconds first: a run archived before the evaluation epochs
-    # existed still has them, in the mtimes of its own metrics.json files.
+    # A run from before evaluation epochs still has them, in its metrics.json mtimes.
     breakdown = profiling_breakdown(backfill_busy_seconds(summary), summary.get("algorithm"))
     mpi_procs = breakdown["mpi_procs"]
     workers = breakdown["worker_procs"]
@@ -284,8 +283,8 @@ def print_over_time(run_dir: Path, buckets: int) -> None:
         load_evaluations_from_dir(run_dir / "evaluations"))
     source = "records"
     if not any(row[2] is not None for row in rows):
-        # A run from before records carried the visibility count: its logs,
-        # if every evaluation kept one, are the better view.
+        # From before records carried the visibility count: use the logs, if every evaluation
+        # kept one.
         logs = sorted(run_dir.glob("evaluations/*/wsclean.stdout.log"))
         timeline = evaluation_timeline(logs)
         if len(timeline) >= len(rows):
@@ -299,8 +298,8 @@ def print_over_time(run_dir: Path, buckets: int) -> None:
     print()
     print(f"{'t (s)':>7} {'evals/s':>9} {'ms/eval':>9} {'vis/eval':>9}")
     print("-" * 38)
-    # Boundaries, not a fixed stride, so the remainder joins the last bucket: alone, that
-    # handful draining as ranks stop reads as a collapse.
+    # Boundaries, not a stride, so the last bucket takes the remainder: alone it reads as a
+    # collapse.
     for index in range(buckets):
         chunk = rows[index * len(rows) // buckets:(index + 1) * len(rows) // buckets]
         if len(chunk) < 2:
