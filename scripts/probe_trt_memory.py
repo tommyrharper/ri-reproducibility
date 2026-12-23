@@ -1,25 +1,20 @@
-"""Device memory and request-shaped speed of 25 TensorRT engines in one worker (docs/csd3-speed.md, round 170).
+"""Device memory and request-shaped speed of 25 TensorRT engines in one worker
+(docs/csd3-speed.md, round 170).
 
-Round 169 left one question before TensorRT can replace eager in the GPU pool:
-each worker holds all 25 iterations' nets, and a plan is 213MB against 124MB
-of fp32 weights. This builds N1..N25.onnx (ONNX_DIR, r2d2_serve's export)
-into ENGDIR (fp32, TF32 off, 1x2x32x32) when missing, then in one process
-loads all 25 the way a worker would and prints the device memory each step
-took (cudaMemGetInfo, so run it alone for MEM numbers):
-    KIND=T  25 engines; SHARED=1 gives every context one user-managed
-            activation buffer instead of its own
-    KIND=E  25 checkpoints' weights on the card, as _CUDA_WEIGHTS holds them
-Then it times N forwards walking N1..N25 in turn, as a request does, each
-waiting on a blocking event as patch_cuda_network's does; START (epoch
-seconds) holds the timed loop so P copies under MPS overlap.
+Builds N1..N25.onnx (ONNX_DIR, r2d2_serve's export) into ENGDIR (fp32, TF32 off, 1x2x32x32)
+when missing, loads all 25 as a worker would, and prints the device memory each step took
+(cudaMemGetInfo, so run it alone for memory numbers):
 
-PREC=fp16 (round 175) builds fp16 engines instead: TensorRT 11 has no FP16
-builder flag, only strongly typed networks, so each checkpoint is exported
-afresh as a half-precision U-Net wrapped in float32 casts (input and output
-stay float32) into ENGDIR/N<i>.onnx. ACC=1 then prints, per net, the max
-abs difference of the engines in ENGDIR from torch eager float32 on the card
-(TF32 off), relative to the eager output's peak, for inputs at three scales.
-"""
+KIND=T  25 engines; SHARED=1 gives every context one activation buffer, not its own
+KIND=E  25 checkpoints' weights on the card, as _CUDA_WEIGHTS holds them
+
+Then times N forwards walking N1..N25, each waiting on a blocking event as patch_cuda_network's
+does; START (epoch seconds) holds the timed loop so P copies under MPS overlap.
+
+PREC=fp16 (round 175) builds fp16 engines. TensorRT 11 has no FP16 builder flag, so each
+checkpoint is exported afresh as a half-precision U-Net wrapped in float32 casts, into
+ENGDIR/N<i>.onnx. ACC=1 prints, per net, the engines' max abs difference from torch eager
+float32, relative to its peak, for inputs at three scales."""
 import glob, os, sys, time
 import numpy as np
 import torch

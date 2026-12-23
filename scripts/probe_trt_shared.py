@@ -1,21 +1,15 @@
-"""One process, 25 shared TensorRT engines, K execution contexts each (docs/csd3-speed.md, round 207).
+"""One process, 25 shared TensorRT engines, K execution contexts each (docs/csd3-speed.md,
+round 207).
 
-Round 181 closed per-worker refits; round 170 showed 25 engines cost 5.1 GB a
-worker, which caps an A100 at 12 TensorRT workers. TensorRT shares an engine's
-weights between the execution contexts of one process, and a context's
-activations are ~1.5 MB, so a forward server holding the 25 engines once could
-serve every rank. This times that server.
+25 engines cost 5.1GB a worker (round 170), but contexts in one process share an engine's
+weights and add ~1.5MB each, so one forward server could serve every rank. This times it.
 
-MODE=threads  K threads, each with its own 25 contexts, stream and buffers,
-              walking N1..N25 with a blocking sync per forward (upper bound)
-MODE=pipes    the same, but each thread serves a forked CPU-only client over a
-              pipe pair: client writes x (2x32x32 fp32), server copies it in,
-              runs the net, copies y back and replies (a rank's round trip)
-STAGGER=1     lane t starts at net t % 25 instead of every lane at N1, as a
-              search's workers are spread over the nets (round 211)
-Both print aggregate forwards/s, per-forward latency, device memory, and check
-that every thread's output equals one reference context's bit for bit.
-"""
+MODE=threads  K threads, each with its own 25 contexts, stream and buffers (upper bound)
+MODE=pipes    each thread serves a forked CPU-only client over a pipe pair, as a rank would
+STAGGER=1     lane t starts at net t % 25, not N1, as a search's workers are spread (round 211)
+
+Both walk N1..N25 with a blocking sync per forward, print aggregate forwards/s, latency and
+device memory, and check every thread's output equals a reference context's bit for bit."""
 import os, sys, threading, time
 import numpy as np
 

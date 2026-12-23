@@ -1,18 +1,15 @@
-"""One refittable TensorRT engine per worker, refitted from on-card weights before each forward (docs/csd3-speed.md, round 181).
+"""One refittable TensorRT engine per worker, refitted from on-card weights before each forward
+(docs/csd3-speed.md, round 181).
 
-Round 170 found 25 fp32 engines hold 5.1GB a worker (206MB each against 124MB
-of weights), so an A100 fits 12 TensorRT workers against eager's 19, and
-rounds 171-173 found that rank cap is what holds TensorRT's search gain to
-single digits. This asks whether one REFIT engine, refitted from the 25 nets'
-weights held on the card (TensorLocation.DEVICE) before each forward, keeps
-TensorRT's forward speed at eager's ~3.6GB a worker:
-    MODE=build  build ENGDIR/refit.plan from N1.onnx (fp32, TF32 off, 1x2x32x32)
-    MODE=acc    per net, max abs difference of the refitted engine from the
-                per-net plan in PLANDIR, relative to that plan's peak
-    MODE=time   N forwards walking N1..N25, each after a refit (REFIT=0: no
-                refit, the engine stays N1); START (epoch seconds) holds the
-                timed loop so P copies under MPS overlap. Prints device memory.
-"""
+25 fp32 engines hold 5.1GB a worker, so an A100 fits 12 workers against eager's 19 (round 170).
+Does one REFIT engine keep TensorRT's speed at eager's ~3.6GB a worker?
+
+MODE=build  build ENGDIR/refit.plan from N1.onnx (fp32, TF32 off, 1x2x32x32)
+MODE=acc    per net, max abs difference from the plan in PLANDIR, relative to its peak
+MODE=time   N forwards walking N1..N25, each after a refit (REFIT=0: none, stays N1)
+
+START (epoch seconds) holds the timed loop so P copies under MPS overlap. Prints device
+memory."""
 import os, sys, time
 import numpy as np
 import onnx

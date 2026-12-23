@@ -1,35 +1,24 @@
-# How a run executes on a plain machine: the execution defaults.
-#
-# sites/<site>/site.toml overrides these for one machine. Neither file may set
-# a key defaults.toml has, so no machine can change what is searched or
-# scored; scripts/lib/sites.py refuses a clash. Keys are environment
-# variables, and the environment wins, as in defaults.toml.
+# How a run executes on a plain machine; sites/<site>/site.toml overrides it for one machine.
+# Neither may set a key defaults.toml has, so no machine can change what is searched or scored
+# (scripts/lib/sites.py refuses a clash). Keys are environment variables, and the environment
+# wins.
 
-# Most concurrent R2D2 evaluations worth running on the CPU, before the memory
-# clamp in scripts/lib/rank-budget.sh has its say. One rank per CPU is fastest
-# on every CSD3 CPU node now: a whole icelake node does 47 evals/s at 76 x 1
-# against 38-41 at 56 x 2, and a whole sapphire node 83 at 112 x 1 against 66
-# at 56 x 2 (docs/csd3-speed.md, round 105). 112 is sapphire's core count, so
-# the cap no longer binds there; the old 56 (E4 in docs/csd3-experiments.md)
-# predated the speed rounds.
+# Most concurrent R2D2 evaluations worth running on the CPU, before the memory clamp in
+# scripts/lib/rank-budget.sh. One rank per CPU is fastest on every CSD3 CPU node
+# (docs/csd3-speed.md, round 105), and 112 is the largest node's core count.
 NS_R2D2_MAX_RANKS = 112
 
-# Where R2D2's U-Net runs: "cpu", or "cuda" for one A100 on CSD3's ampere
-# partition (`./ri search r2d2 --device cuda`; docs/cluster.md, "R2D2 on a
-# GPU"). Only the network moves: the measurement operator, simulation and
-# scoring stay on the CPU. Needs images/r2d2-cuda.sif.
+# Where R2D2's U-Net runs: "cpu", or "cuda" for one A100 on CSD3's ampere partition
+# (docs/cluster.md, "R2D2 on a GPU"). Everything else stays on the CPU. Needs
+# images/r2d2-cuda.sif.
 R2D2_DEVICE = "cpu"
-# NS_R2D2_MAX_RANKS for R2D2_DEVICE=cuda: the ranks share one A100 and the 32
-# cores CSD3 allows per GPU. 19 is all an 80GB card holds (see below); with
-# MPS and blocking sync, 19 ranks ran 43.9 evaluations/s against 41.1 for 16
-# (csd3-speed.md, round 124). The batching TensorRT server (the GPU default
-# since round 328) holds nothing per worker on the card, so it ignores this
-# and runs a rank per CPU plus the root's.
+# NS_R2D2_MAX_RANKS for R2D2_DEVICE=cuda: 19 is all an 80GB card holds, and ran 43.9
+# evaluations/s against 41.1 for 16 (csd3-speed.md, round 124). The default batching TensorRT
+# server ignores this: a rank per CPU plus the root's.
 NS_R2D2_CUDA_MAX_RANKS = 19
-# GPU memory one R2D2 worker takes: all 25 checkpoints plus its CUDA context,
-# measured 3.56GiB (docs/csd3-experiments.md, E3). The run clamps ranks to what
-# 95% of the card holds - 19 on an 80GB A100 - and refuses an explicit
-# --mpi-procs above it: past it workers die of CUDA OOM.
+# GPU memory one R2D2 worker takes: 25 checkpoints plus its CUDA context, measured 3.56GiB
+# (docs/csd3-experiments.md, E3). Ranks are clamped to 95% of the card, and a larger explicit
+# --mpi-procs is refused: past it workers die of CUDA OOM.
 NS_R2D2_CUDA_MB_PER_RANK = 4096
 # The same for R2D2_RUNTIME=trt: 25 TensorRT engines (206MB each) and a CUDA
 # context measured ~5.6GB, so 12 fit an 80GB A100 (csd3-speed.md, round 170).

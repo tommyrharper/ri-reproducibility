@@ -1,14 +1,9 @@
 """This user's Slurm jobs, asked of squeue at most once every two minutes.
 
-`./ri health` and `./ri runs` both ask squeue which runs are live, and
-`./ri tui` runs them every few seconds. CSD3's administrators ask that nothing
-calls a Slurm client command more often than every two minutes (a scheduling
-cycle takes minutes, so a fresher answer says nothing new), so every reader
-shares one cached answer per user, refreshed under a lock so two readers
-starting together make one call between them. `sites/csd3/slurm.sh` drops
-the cache after a submission, so a run just submitted is seen as queued at
-once. RI_SQUEUE_TTL overrides the two minutes; 0 always asks.
-"""
+CSD3's administrators ask that nothing calls a Slurm client command more often, and `./ri tui`
+runs `health` and `runs` every few seconds. So all readers share one cached answer per user,
+refreshed under a lock. `sites/csd3/slurm.sh` drops it after a submission, so a new run is seen
+as queued at once. RI_SQUEUE_TTL overrides the two minutes; 0 always asks."""
 from __future__ import annotations
 
 import fcntl

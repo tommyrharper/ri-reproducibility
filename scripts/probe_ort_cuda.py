@@ -1,19 +1,21 @@
-"""Time R2D2's U-Net forward through ONNX Runtime's CUDA EP, 32x32 (docs/csd3-speed.md, round 167).
+"""Time R2D2's U-Net forward through ONNX Runtime's CUDA EP, 32x32 (docs/csd3-speed.md, round
+167).
 
-No torch: the image's torch is CUDA 13 and onnxruntime-gpu is CUDA 12, and both
-load a libcudnn.so.9. ONNX is the exported net (r2d2_serve's models/<key>/N1.onnx),
-REF an .npz with x and y from the CPU session (production's path) to compare with.
-The CUDA 12 libraries come from pip wheels on PYTHONPATH (ort.preload_dlls()).
-ALGO is cudnn_conv_algo_search (EXHAUSTIVE, HEURISTIC, DEFAULT), GRAPH=1 enables
-the EP's CUDA graph, TF32=0 (default) computes float32 as r2d2_serve does.
-EP=trt (round 168) runs TensorRT's EP in front of the CUDA EP, fp32, its engine
-cached in TRT_CACHE (build it solo first); libnvinfer.so.10 and libnvonnxparser.so.10
-come from tensorrt-cu12-libs in TRT_LIBS (preloaded), and NVIDIA_TF32_OVERRIDE=0 keeps
-TensorRT's builder off TF32.
-N forwards, START (epoch seconds) holds the timed loop so P copies overlap:
-    for i in $(seq 19); do apptainer exec --nv ... python3 probe_ort_cuda.py & done; wait
-REF=out.npz DEV=cpu writes the reference instead.
-"""
+No torch: the image's is CUDA 13 and onnxruntime-gpu CUDA 12, and both load a libcudnn.so.9.
+The CUDA 12 libraries come from pip wheels on PYTHONPATH. ONNX is the exported net
+(r2d2_serve's models/<key>/N1.onnx), REF an .npz with x and y from the CPU session to compare
+with. ALGO is cudnn_conv_algo_search (EXHAUSTIVE, HEURISTIC, DEFAULT), GRAPH=1 enables the CUDA
+graph, TF32=0 (default) computes float32 as r2d2_serve does.
+
+EP=trt (round 168) puts TensorRT's EP in front, fp32, its engine cached in TRT_CACHE (build it
+solo first) and its libraries from tensorrt-cu12-libs in TRT_LIBS. NVIDIA_TF32_OVERRIDE=0 keeps
+its builder off TF32.
+
+N forwards; START (epoch seconds) holds the timed loop so P copies overlap:
+
+for i in $(seq 19); do apptainer exec --nv ... python3 probe_ort_cuda.py & done; wait
+
+REF=out.npz DEV=cpu writes the reference instead."""
 import os, time
 import numpy as np
 import onnxruntime as ort

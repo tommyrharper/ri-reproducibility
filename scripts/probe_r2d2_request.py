@@ -1,13 +1,13 @@
 """cProfile of warm R2D2 imaging requests on real .mat files (docs/csd3-speed.md, round 4).
 
-Inside r2d2.sif, with the working tree bound over /opt/ri-nested-sampling and
-the checkpoints at /checkpoints:
-    python3 scripts/probe_r2d2_request.py MATS_DIR N
-MATS_DIR holds one subdirectory per evaluation with its r2d2_data.mat. The config is
-the run's (`write_r2d2_config`); EXTRA appends lines to it. OUT_ROOT puts
-the outputs elsewhere (e.g. tmpfs, as a run's scratch does since round 5).
-NCPUS sets the config's ncpus (default OMP_NUM_THREADS), as a rank does since round 9.
-"""
+Inside r2d2.sif, the working tree bound over /opt/ri-nested-sampling, checkpoints at
+/checkpoints:
+
+python3 scripts/probe_r2d2_request.py MATS_DIR N
+
+MATS_DIR holds one subdirectory per evaluation with its r2d2_data.mat. The config is the run's;
+EXTRA appends lines to it, OUT_ROOT moves the outputs (e.g. to tmpfs) and NCPUS sets its ncpus
+(default OMP_NUM_THREADS)."""
 import cProfile, io, os, pstats, runpy, sys, time
 from pathlib import Path
 sys.path.insert(0, "/opt/ri-nested-sampling")

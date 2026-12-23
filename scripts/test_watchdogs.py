@@ -50,9 +50,8 @@ def check_timeout_ladder() -> None:
             f"the imaging bounds around it"
         )
 
-    # The bound never tightens as the job grows, which is what made one slow
-    # point fatal: 15 minutes at a 1s dump measured 1.42s of predict against a
-    # flat 3s bound, and lost the race on a loaded host.
+    # The bound never tightens as the job grows, which made one slow point fatal: 15 minutes at
+    # a 1s dump measured 1.42s of predict against a flat 3s bound, and lost on a loaded host.
     for n_times, measured in MEASURED_PREDICT_SECONDS.items():
         predict = common.predict_wait_seconds(n_times)
         assert predict > 3 * measured, (
