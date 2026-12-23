@@ -235,17 +235,15 @@ the containers replaced by processes:
   that dies, or exits because its rank's end of the FIFO closed, is started
   again by the shell loop around it; the R2D2 pool forks a replacement from
   its warm parent (`serve_pool`). The rank reconnects to the same FIFOs
-  (`_connect_shell_started_worker` in `common.py`, `NS_POOL_CONNECT_SECONDS`' grace, 300s; 30s once the pool itself is gone). A
-  rank kills a wedged worker itself: every worker writes `<rank>.pid` beside
-  its FIFOs, Apptainer shares the host's pid namespace, and
-  `FifoWorker.kill()` walks `/proc` for its children, since `polychord.sif`
-  has no procps. There is no rank-started fallback worker any more - the
-  ranks cannot start a SIF from inside one - so a rank with no pool is a
-  `WorkerDied`, which `run_with_retries` answers by restarting the attempt
-  after `sidecar_restore` has brought a dead pool back.
+  (`_connect_shell_started_worker` in `common.py`, `NS_POOL_CONNECT_SECONDS`'
+  grace, 300s; 30s once the pool itself is gone). A rank kills a wedged worker
+  itself: every worker writes `<rank>.pid` beside its FIFOs, Apptainer shares the
+  host's pid namespace, and `FifoWorker.kill()` walks `/proc` for its children,
+  since `polychord.sif` has no procps. Ranks cannot start a SIF from inside one,
+  so a rank with no pool is a `WorkerDied`, which `run_with_retries` answers by
+  restarting the attempt after `sidecar_restore` has brought a dead pool back.
 - **The WSClean fork server is a pool too** (`.wsclean-workers/`), one
-  `wsclean-zygote` per rank reading its FIFO, where the Docker branch spawned
-  it per rank through `docker exec`.
+  `wsclean-zygote` per rank reading its FIFO.
 - **PolyChord runs inside `polychord.sif`** on one node:
   `apptainer exec polychord.sif mpirun -np N python3 /opt/ri-nested-sampling/
   polychord_*.py`. The working tree's `scripts/lib/nested_sampling` is bound
@@ -298,10 +296,10 @@ CPUs with it unset (`env -u OMP_NUM_THREADS nproc`); a bare `nproc` there reads
 
 ### What a long run needs here
 
-`hpc-work` allows a million files, and an evaluation used to keep 10-15 until
-the run ended, so a run at CSD3 rates reached the quota within hours and every
-rank then died on `mkdir`. Four bounds keep a long run inside it, all in
-`defaults.toml` (`docs/csd3-experiments.md` has the measurements):
+`hpc-work` allows a million files, and an evaluation makes 10-15, so a run at CSD3
+rates would reach the quota within hours and every rank would then die on `mkdir`.
+Four bounds keep a long run inside it, all in `defaults.toml`
+(`docs/csd3-experiments.md` has the measurements):
 
 - `NS_KEEP_DETAIL_EVERY` (100): a successful evaluation is stripped to its
   record as the run goes, unless it is among its rank's 20 lowest or
@@ -311,7 +309,7 @@ rank then died on `mkdir`. Four bounds keep a long run inside it, all in
   Set and images; the rest keep logs and metrics.
 - `NS_MS_SKELETON_CACHE_MAX` (512): MS skeletons cached in `/dev/shm`. A
   parameter space that varies `integration_seconds` or `declination_deg` makes
-  nearly every evaluation a new shape, and the cache had no bound.
+  nearly every evaluation a new shape.
 - `NS_MEQSERVER_RECYCLE` (20): predicts before a simulate worker replaces its
   meqserver, which holds every MS it has written open and so pins it in tmpfs.
 
