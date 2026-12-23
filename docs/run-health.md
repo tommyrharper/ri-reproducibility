@@ -40,9 +40,8 @@ elapsed second (Little's law), or the number of directories with no
 `metrics.json` if that is larger. On a dead run it is those leftover
 directories, shown as "abandoned".
 
-`--monitor` redraws every `--interval` seconds (default 5, matching the TUI's
-own timer) instead of printing once, so watching a run does not fill the
-terminal with one scrollback entry per poll. Ctrl-C to stop.
+`--monitor` redraws in place every `--interval` seconds (default 5). Ctrl-C to
+stop.
 
 ## Seeing what it has found so far
 
@@ -53,16 +52,14 @@ This report says whether a run is healthy, not what it is finding. For that:
 ./ri plot gui --live   # its samples in anesthetic's GUI
 ```
 
-Neither waits for the run to finish, and neither disturbs it. A finished run
-writes `summary.json`, which every other reader treats as the marker that it is
-over; a run still going has none, so `./ri report --live` writes what it has so
-far to `summary.live.json` beside it and reports from that. The page is rebuilt
-on every `./ri report`, and the run's own summary replaces it once it finishes.
+Neither waits for the run to finish or disturbs it. `summary.json` marks a run as
+over, so `./ri report --live` writes what a live one has so far to
+`summary.live.json` beside it and reports from that. The page is rebuilt on every
+`./ri report`, and the run's own summary replaces it once it finishes.
 
-The GUI reads a copy of the chains rather than the run's, both because
-PolyChord is still appending to them - a row caught half-written would
-otherwise lose the whole chain - and because the viewer writes a `.paramnames`
-of its own next to whatever it opens. Neither view updates on its own: rerun
+The GUI reads a copy of the chains: PolyChord is still appending to them, so a
+half-written row could lose the whole chain, and the viewer writes a
+`.paramnames` next to whatever it opens. Neither view updates on its own: rerun
 for a later picture.
 
 ## Which runs it reports on
@@ -137,34 +134,23 @@ On a terminal the headline and `WARNING` labels are coloured - green for
 means it reached the main loop, `*_phys_live.txt` alone means it is still
 drawing initial live points.
 
-The dead-point count never appears without its age, because PolyChord writes
-the checkpoint only every ~`nlive` points and the count cannot move between
-writes. A count that has not changed for an hour is ordinary, and the interval
-varies a lot: one 16-rank R2D2 search checkpointed at 31, 103, 170, 305, 455
-and 592 minutes. The first is short because startup counts toward it; the rest
-are not a property to extrapolate from, because the interval is a *consequence*
-of two things that both move - how fast evaluations land, and how many each
-dead point costs. Between the third and fourth both moved at once (throughput
-down ~30%, calls per dead point up 43%) and neither alone explains the
-doubling; the next two steps went the other way. **Consecutive intervals can
+The dead-point count always shows its age: PolyChord writes the checkpoint only
+every ~`nlive` points, and the count cannot move between writes. One unchanged
+for an hour is ordinary: a 16-rank R2D2 search checkpointed at 31, 103, 170,
+305, 455 and 592 minutes. The interval depends on how fast evaluations land and
+how many each dead point costs, and both move. **Consecutive intervals can
 differ by 2x with nothing wrong, in either direction.**
 
-`next past ~223` rather than `next at`, because `nlive` is the cadence
-PolyChord checkpoints on, not the size of the jump: six writes on one
-`nlive=50` run moved the count by 57, 56, 60, 57, 56, 56 - never below, never
-far above 60. A floor, not a band fitted to those; a short series cannot carry
-one, which is the over-reading this line exists to prevent. It is the only
-claim here that has never needed revising, and every one that has was a trend.
+`next past ~223` rather than `next at`, because `nlive` is the cadence, not the
+size of the jump: six writes on one `nlive=50` run moved the count by 56-60.
 Shown only while the run is going.
 
-**at risk** - what standing behind that checkpoint would cost: evaluations
-scored since it, and their imaging time. A restart or `./ri resume` picks up at
-the checkpoint's dead points and images its way back over different proposals,
-so none of that work is reused. (Measured: a WSClean search killed after its
-checkpoint and resumed shared the 122 evaluations scored before the kill with
-an uninterrupted control, and none of the 146 after.) Reported, never warned
-on - it only grows until the next checkpoint and there is nothing to do about
-it. A finished run does not print it.
+**at risk** - what a restart or `./ri resume` from that checkpoint would redo:
+the evaluations scored since it, and their imaging time. It images its way back
+over different proposals, so none of that work is reused. (Measured: a WSClean
+search killed after its checkpoint and resumed shared the 122 evaluations before
+the kill with an uninterrupted control, and none of the 146 after.) Never warned
+on - it only grows until the next checkpoint. A finished run does not print it.
 
 **progress** - `eval-*/metrics.json` is written only when an evaluation
 succeeds, so its count is the progress and directories without one are in
@@ -173,80 +159,55 @@ count does not move is every rank stuck at once. On a run with no ranks left
 they are *abandoned* instead.
 
 **activity** - the overall rate, and the rate over the most recent tenth of the
-run when the two diverge. Both are evaluations over the time they took, which
-is the only way to read one against the other; the recent one used to be
-`60 / median(recent gaps)`, a different quantity, reading 33.3/min against the
-18.2 an independent thirty-minute window put it at.
+run when the two diverge, both as evaluations over the time they took. The
+window is at least fifty evaluations and otherwise at most half an hour, and is
+labelled by the span it covers.
 
-The window is bounded on both axes, because a run varies on both. In
-evaluations it is a share of the run, since a fixed count covers a wildly
-different span depending on pace - fifty is two minutes at 25/min and ten at
-5/min, so it grows exactly when the run slows. In time it is capped at half an
-hour, since a share grows without limit: seven and a half hours in, a tenth had
-reached 62 minutes and a real half-hour slowdown diluted against the recovered
-half hour before it and did not show. The floor outranks the cap - a run too
-slow to fit fifty evaluations into half an hour is better served by a longer
-window. It is labelled by the span it covers rather than a count, because with
-a proportional window the span is what the reader needs.
-
-A run can collapse to a fraction of its
-throughput without ever going quiet enough to look stalled: on a live 16-rank
-R2D2 search, 25/min fell to 5/min for ten minutes while evaluations kept
-landing every 20-30s. Neither rate is warned on - that same run recovered to
-37/min with nothing done to it.
+A run can collapse to a fraction of its throughput without looking stalled: a
+live 16-rank R2D2 search fell from 25/min to 5/min for ten minutes while
+evaluations kept landing every 20-30s. Neither rate is warned on - that run
+recovered to 37/min by itself.
 
 Both rates, and the occupancy in **imaging**, are measured over the time the
-run was *running*, not its age. Downtime from `restarts.log` comes out of the
-span and is named: `213.6/min over 17s + 4h16m stopped`. **history** and
-**occupancy** stay on wall clock, because showing the stop is their job.
+run was *running*. Downtime from `restarts.log` comes out of the span and is
+named: `213.6/min over 17s + 4h16m stopped`. **history** and **occupancy** stay
+on wall clock, because showing the stop is their job.
 
-Neither rate is shown when the run's first and last evaluation are under a
-second apart: parallel ranks land their opening batch together, so a run killed
-inside it measures mtime granularity rather than throughput. The same floor
-silences **history**.
+Neither rate, nor **history**, is shown when the first and last evaluation are
+under a second apart: that measures mtime granularity, not throughput.
 
-Two things not to conclude from a falling rate. It does not mean the
-evaluations got harder: on that run per-evaluation cost was *falling* at the
-same time, because the search was converging on cheaper parameters. And whether
-it means stragglers is answered by the *spread* of `metrics.json`
-`timing.image_container_seconds`, not by the rate: a fat tail is one slow
-evaluation gating a batch, a tight distribution means the wall clock is going
-into sampler overhead or synchronisation.
+A falling rate does not mean the evaluations got harder: on that run
+per-evaluation cost was *falling* as the search converged. Whether it means
+stragglers is answered by the *spread* of `metrics.json`
+`timing.image_container_seconds`: a fat tail is one slow evaluation gating a
+batch, a tight distribution means the time is going into sampler overhead or
+synchronisation.
 
-**history** - the same throughput binned into twenty equal slices of the run's
-life, scaled to its own peak. Numbers cannot show *shape*: a dip that recovered
-and a step down that did not read identically. A slice where nothing landed is
-`·` rather than merely slow. Binned first-to-last evaluation, never up to now,
-so no slice is partial.
+**history** - the same throughput in twenty equal slices of the run's life,
+scaled to its own peak, to tell a dip that recovered from a step down that did
+not. A slice where nothing landed is `·`. Binned first-to-last evaluation, never
+up to now, so no slice is partial.
 
 **imaging** - what one evaluation costs the imager (median
-`timing.image_container_seconds`, already in memory, so no extra I/O), and how
-much of the run's hardware that cost keeps busy. The arrival rate cannot tell a
-slower imager from idle ranks; both read as fewer evaluations a minute.
+`timing.image_container_seconds`), and how much of the run's hardware that keeps
+busy. The arrival rate alone cannot tell a slower imager from idle ranks.
 
-Occupancy is imaging seconds banked per rank-second of wall clock - a duty
-cycle, not a ratio of two medians, which read systematically high (a clamped
-"100% busy" over a life its own slices put at 6-88%). Clamped at 100%, because
-an evaluation is banked when it finished while its cost was spent before that.
-Both figures are shown over the last 50 evaluations when either moved
-materially: that is how the live R2D2 search's 5-fold slowdown was diagnosed -
-25.4s at 66% over its life against 12.3s at 6% over its last 50, so the imager
-had got *faster* while fifteen of sixteen ranks went idle. Reported, never
-warned on: every WSClean run ends near 23% simply by shutting down.
+Occupancy is imaging seconds banked per rank-second of wall clock, clamped at
+100% because an evaluation is banked when it finished but its cost was spent
+before. Both figures are also shown over the last 50 evaluations when either
+moved materially: 25.4s at 66% over a run's life against 12.3s at 6% over its
+last 50 showed the imager had got *faster* while fifteen of sixteen ranks went
+idle. Never warned on: every WSClean run ends near 23% simply by shutting down.
 
-**occupancy** - that duty cycle binned into **history**'s twenty slices, which
-is the only line saying whether the hardware has been earning its keep all
-along. The scale is absolute rather than peak-relative, because a duty cycle
-has a natural full: a solid bar is every rank imaging, a bar that never leaves
-the floor is a run that should have had fewer ranks or a larger `--nlive`.
-Withheld when `run.env` has no `NS_MPI_PROCS`.
+**occupancy** - that duty cycle in **history**'s twenty slices, on an absolute
+scale: a solid bar is every rank imaging, a bar that never leaves the floor is a
+run that should have had fewer ranks or a larger `--nlive`. Withheld when
+`run.env` has no `NS_MPI_PROCS`.
 
-**sampler** - PolyChord's own running total from `chains/*.stats`. Every other
-line is operational; this is the number the search exists to produce, and
-`logZ` moving is the only direct evidence the sampler is integrating rather
-than merely running. Likelihood calls per dead point is what the evaluation
-rate is being *spent* on: a run whose rate holds while this climbs is working
-just as hard for less.
+**sampler** - PolyChord's own running total from `chains/*.stats`. `logZ` moving
+is the only direct evidence the sampler is integrating rather than merely
+running. If likelihood calls per dead point climb while the evaluation rate
+holds, the run is working just as hard for less.
 
 **forecast** - how far through, and how long left. With `--max-ndead -1` there
 is otherwise no denominator anywhere. Each dead point shrinks the prior volume
@@ -298,80 +259,64 @@ synchronising, and each was reproducible for as long as its phase lasted. So a
 deadlock is reported only when all but one rank are burning CPU **and** nothing
 has completed for a minute - the second clause does the work.
 
-**resources** - what the run actually holds, so the host's free memory has an
-owner. Taken over every live process carrying the run directory, not just the
-ranks: a rank is ~10MB and the imager worker it talks to is ~3.3GB, and workers
-name the run by `--fifo-dir`. This tool's own process tree is excluded, or a
-run named by path reports the report measuring itself. RSS, so a shared page is
-counted once per holder - overcounting, the safe direction for "will another
-run fit".
+**resources** - what the run holds, over every live process carrying the run
+directory, not just the ranks: a rank is ~10MB and the imager worker it talks to
+~3.3GB, and workers name the run by `--fifo-dir`. This tool's own process tree
+is excluded. RSS counts a shared page once per holder: overcounting is the safe
+direction for "will another run fit".
 
 Swap is shown beside it because RSS excludes it, so a squeezed run reads as
 holding *less* than it does. A process is warned about when more of it is in
 swap than in memory **and** at least 200MB is out there (`PAGED_OUT_MB`, a
-whole WSClean rank). Both clauses are needed: healthy R2D2 workers keep ~70MB
-of cold startup pages swapped against a 3.2GB footprint, while ranks at 10MB
-resident against 14MB swapped are "mostly on disk" by ratio alone. The one
-process worth naming was an imager worker at 52MB resident against 2.9GB
-swapped - parked, and invisible in every other number on the page.
+whole WSClean rank). Both are needed: healthy R2D2 workers keep ~70MB of cold
+startup pages swapped against a 3.2GB footprint, while ranks at 10MB resident
+against 14MB swapped are "mostly on disk" by ratio alone.
 
-That warning is held back unless **pressure** says something is actually
-waiting on those pages. Being on disk and being read back off it are different
-things, and only the second costs anything.
+That warning is held back unless **pressure** says something is waiting on those
+pages: only reading them back costs anything.
 
 **pressure** - the kernel's Pressure Stall Information (`some avgN` from
 `/proc/pressure/memory` and `/proc/pressure/io`): the percentage of the last
 minute and last five during which at least one task was stalled on that
-resource. Every other resource number says how large a shortage is; this is the
-only one saying what it *costs*, which is why the paged-out warning and the
-host memory warning are both decided by it. At or above `MEMORY_STALL_PERCENT`
-(5%) the host is short of RAM and the answer is fewer ranks, not a faster
-imager. Omitted on a host with no PSI (macOS, or a kernel before 4.20), and
-every decision resting on it falls back to its unconditional form.
+resource. It is the only number saying what a shortage *costs*, so it decides
+the paged-out warning and the host memory warning. At or above
+`MEMORY_STALL_PERCENT` (5%) the host is short of RAM and the answer is fewer
+ranks, not a faster imager. Omitted on a host with no PSI (macOS, or a kernel
+before 4.20), where those warnings fall back to their unconditional form.
 
-The host block reports swap in use but never warns on it: swap in use may have
-been paged out days ago and cost nothing since.
+The host block reports swap in use but never warns on it: it may have been paged
+out days ago and cost nothing since.
 
 **load** - `/proc/loadavg` over one, five and fifteen minutes against the core
-count. The only CPU reading covering work this project did not start, which is
-what answers "my run got slower and every other number looks fine". Three
-windows because the trend is the readable part. Never warned on: this host is
-deliberately run at every core busy, so any load-against-cores rule would fire
-on exactly the runs it is for. Same reason cpu PSI is not read.
+count: the only CPU reading covering work this project did not start, for "my run
+got slower and every other number looks fine". Never warned on, nor is cpu PSI
+read: this host is deliberately run at every core busy.
 
 **memory** - the same cost measured by the run itself: median
-`peak_memory_bytes` over its evaluations, multiplied out over `NS_MPI_PROCS`,
-because the host has to hold every rank's worker at once. Two things
-**resources** cannot do. It survives the run - a finished or OOM-killed run has
-no processes left to sample. And it is the continuous re-measurement behind
-`scripts/lib/rank-budget.sh`, which sizes every run from a fixed 3500MB per
-R2D2 rank and 200MB per WSClean rank: the live search reads 3.3GB against 3.42GB
-budgeted, so the estimate is 3% conservative.
+`peak_memory_bytes` over its evaluations, multiplied by `NS_MPI_PROCS`, because
+the host has to hold every rank's worker at once. Unlike **resources** it
+survives the run, and it keeps checking `scripts/lib/rank-budget.sh`, which
+sizes every run from a fixed 3500MB per R2D2 rank and 200MB per WSClean rank
+(the live search reads 3.3GB).
 
-Not "per evaluation": WSClean's figure is `time -v` on one imaging run, R2D2's
-is the warm worker's high-water RSS over the rank's whole life. Both answer
-"what does one rank have to be budgeted"; neither is an average. The last-50
-figure prints only on a move of more than 2x, because footprint is flat here
-(3.45-3.57GB across 6,600 R2D2 evaluations) so a second agreeing number is
-noise while a doubling is a leak the budgeter cannot see coming.
+WSClean's figure is `time -v` on one imaging run, R2D2's the warm worker's
+high-water RSS over the rank's whole life: what one rank has to be budgeted, not
+an average. The last-50 figure prints only on a move of more than 2x, because
+footprint is flat here (3.45-3.57GB across 6,600 R2D2 evaluations) and a
+doubling is a leak the budgeter cannot see coming.
 
-**disk** - the resource nothing reserves, checks or frees, and the only one
-that only grows. An evaluation directory keeps ~1.7MB and nothing deletes it
+**disk** - an evaluation directory keeps ~1.7MB and nothing deletes it
 (`./ri clean` leaves `results/` alone), so a live R2D2 run writes ~2.6GB/hour.
 The projection is that rate against what the filesystem has left; nothing else
 would say so before the run ends on ENOSPC.
 
-It warns when the projection is shorter than **how much longer the run needs**,
-not under a fixed number of hours - space running out after the search is over
-is not a problem the run has. That is **forecast**'s hours left when there is
-one, and otherwise the run's own age (a run is assumed to have at least as long
-ahead as behind). The warning says which it used.
+It warns when the projection is shorter than **how much longer the run needs**:
+**forecast**'s hours left when there is one, otherwise the run's own age. The
+warning says which it used.
 
-Estimated from a strided sample of 20 evaluations, not a walk: `du -s` cost
-3-5s of I/O against the disk the run is using, while 20 stats cost milliseconds
-and landed within 1%. Strided over the run's life rather than its tail, because
-a nested-sampling run concentrates and the newest 20 read 1.45MB where the run
-averaged 1.68MB.
+Estimated from 20 evaluations rather than `du -s`, which cost 3-5s of I/O
+against the disk the run is using; 20 stats landed within 1%. They are spread
+over the run's life, because later evaluations are smaller.
 
 **restarts** - how many times the run died and restarted itself from its
 checkpoint, and when, from `restarts.log`. Shown only when there were any and
@@ -388,19 +333,16 @@ where "0 left" would read as the reason it stopped.
 
 **resumes** - the other half of the same file: a `./ri resume` someone typed,
 written as `<stamp> resumed at N evaluations` where a self-healed restart
-writes `<stamp> exit N after M evaluations`. Its own line, because a run that
-healed itself and a run a human continued did different things and only the
-first says "this will happen again". Both are downtime - see **activity**.
+writes `<stamp> exit N after M evaluations`. Both are downtime - see
+**activity**.
 
 **supervision** - a warning when the shell that started the run is gone.
-SIGKILLing a run script does not stop the run: the ranks are children of
-`mpirun`, so they keep imaging and every other line stays healthy. What dies
-with the shell is `run_with_retries`, so the run has quietly lost
-restart-from-checkpoint and will end at the first crash it would have survived.
-Nothing else on disk or in the process table shows this. Found through the
-run's worker pools (`scripts/lib/start-sidecars.sh`), whose ancestors are
-searched for a run script rather than checked for pid 1, because a reparented
-orphan lands on whatever subreaper the session has.
+The ranks are children of `mpirun`, so they keep imaging and every other line
+stays healthy, but `run_with_retries` died with the shell: the run will end at
+the first crash it would have survived. Found through the run's worker pools
+(`scripts/lib/start-sidecars.sh`), whose ancestors are searched for a run script
+rather than checked for pid 1, because a reparented orphan lands on whatever
+subreaper the session has.
 
 **TensorRT** - a warning when a GPU search's shared TensorRT server has died.
 Its workers fall back to the CPU U-Net, so the results are still right but the

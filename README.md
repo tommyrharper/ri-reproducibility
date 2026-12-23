@@ -1,6 +1,6 @@
 # ri-reproducibility
 
-**PolyChord searches this repo's R2D2-RI and WSClean parameter spaces for failure modes**; container images, smoke tests, and pinned revisions keep searches runnable and results trustworthy.
+**PolyChord searches this repo's R2D2-RI and WSClean parameter spaces for failure modes**.
 
 One branch runs on every machine, under Apptainer: a workstation runs a
 search in place, Cambridge's CSD3 submits it to Slurm. What differs per
@@ -12,12 +12,12 @@ images and runs between sites is [`docs/sites.md`](docs/sites.md);
 v2.0 - checkpoints `R2D2_A1_T2_Realisation1`, 25 terms. `A1` = U-Net (`A2` =
 U-WDSR), `T2` = the generalized training set. That model is described in
 [arXiv:2503.02554](https://arxiv.org/abs/2503.02554), *not* in the older
-[arXiv:2403.05452](https://arxiv.org/abs/2403.05452) vendored under
-`r2d2-paper/`, which is where `claims/` and `latex/` take their metric
-definitions and published numbers from. Do not compare search output against
-`claims/r2d2_claims.md` as if it were the same model.
+[arXiv:2403.05452](https://arxiv.org/abs/2403.05452) under `r2d2-paper/`, the
+source of the metric definitions and published numbers in `claims/` and
+`latex/`. Do not compare search output against `claims/r2d2_claims.md` as if it
+were the same model.
 
-`./ri` is the front door - one command for every part of that:
+`./ri` runs every part of that:
 
 ```bash
 ./ri --help            # the whole surface, and --help on every subcommand
@@ -25,8 +25,8 @@ definitions and published numbers from. Do not compare search output against
 ./ri search wsclean    # run a search
 ```
 
-It is a thin dispatcher over `scripts/`, so anything it does can also be
-run by hand, and `./ri --dry-run <command>` prints exactly what it would run.
+It is a thin dispatcher over `scripts/`; `./ri --dry-run <command>` prints
+exactly what it would run.
 
 Science write-up: `latex/notes.tex`. Operational detail:
 [`docs/nested-sampling.md`](docs/nested-sampling.md). Command index:
@@ -66,8 +66,8 @@ finished run down per stage:
 ./ri profile results/nested-sampling/<run>
 ```
 
-Every finished search also adds a row to `benchmarks.jsonl`, so what this
-commit costs on this machine can be compared with what the last one did:
+Every finished search also adds a row to `benchmarks.jsonl`, to compare what
+each commit costs on this machine:
 
 ```bash
 ./ri bench                          # the table, per commit and machine
@@ -141,8 +141,7 @@ host's CPU, which is only right if that is the compute node's CPU. See the
 ./ri smoke ms-to-mat    # the MS -> R2D2 .mat bridge, before an R2D2 search
 ```
 
-These verify that images can run their workloads. Run them after an import,
-before searches. `./ri plot fits` renders their FITS output (or supplied
+Run these after an import, before searches. `./ri plot fits` renders their FITS output (or supplied
 paths) to PNG using the r2d2 image's astropy + matplotlib.
 
 ## 5. Fetching R2D2 checkpoints
@@ -153,10 +152,8 @@ paths) to PNG using the r2d2 image's astropy + matplotlib.
 
 **This cannot be fully automated.** The checkpoint host
 (`researchportal.hw.ac.uk`) serves files behind a Cloudflare bot
-challenge that rejects `curl`/`wget` (HTTP 403, verified 2026-08-03). The
-script attempts the download, detects that failure precisely, and prints
-the direct URL plus exact placement instructions instead of a stack
-trace. See `checkpoints/README.md`. The R2D2 search needs
+challenge that rejects `curl`/`wget` (HTTP 403, verified 2026-08-03). On that
+failure the script prints the direct URL and where to put the file. See `checkpoints/README.md`. The R2D2 search needs
 `checkpoints/R2D2_A1/R2D2_UNet_N<k>.ckpt`.
 
 ## 6. Binds
@@ -174,12 +171,10 @@ side is set in `defaults.toml` and overridable in the environment:
 Put the checkout, with `images/` and `results/`, on `hpc-work` (Lustre, shared
 by every node), not in the 50GB home; `docs/cluster.md` has the layout.
 
-None of these are baked into an image layer or committed to Git (see
-`.gitignore`) - **with one documented exception**: R2D2-RI's own ~100 MB
-bundled example (`data/data_3c353.mat`, `data/3c353_gdth.fits`) ships
-inside the upstream repository, so cloning it at build time unavoidably
-bakes those two files into the `r2d2` image layer. That is upstream's
-packaging decision. See `data/README.md`.
+None of these are baked into an image or committed to Git, **with one
+exception**: R2D2-RI's ~100 MB example (`data/data_3c353.mat`,
+`data/3c353_gdth.fits`) is in the upstream repository, so cloning it bakes those
+two files into the `r2d2` image. See `data/README.md`.
 
 ## 7. Architecture and CPU-only notes
 

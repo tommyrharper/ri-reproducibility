@@ -1029,8 +1029,8 @@ def summarize_profiling(
     run_started_epoch: float | None = None,
 ) -> dict[str, Any]:
     """Aggregate evaluation timings into a run-level breakdown."""
-    totals: dict[str, float] = {field: 0.0 for field in PROFILING_STAGE_FIELDS}
-    counts: dict[str, int] = {field: 0 for field in PROFILING_STAGE_FIELDS}
+    totals: dict[str, float] = dict.fromkeys(PROFILING_STAGE_FIELDS, 0.0)
+    counts: dict[str, int] = dict.fromkeys(PROFILING_STAGE_FIELDS, 0)
     image_container_overhead = 0.0
     image_container_overhead_count = 0
     for record in evaluations:
@@ -1307,7 +1307,7 @@ def resolve_metric(metric_spec: str) -> tuple[Callable[[dict[str, float]], float
 
     globals_ns = {name: getattr(math, name) for name in dir(math) if not name.startswith("_")}
     globals_ns["__builtins__"] = {}
-    probe_metrics = {name: 1.0 for name in METRIC_NAMES}
+    probe_metrics = dict.fromkeys(METRIC_NAMES, 1.0)
     try:
         eval(code, globals_ns, probe_metrics)
     except Exception as exc:
@@ -2738,7 +2738,6 @@ def prune_run_artefacts(evaluations_dir: Path, records: list[dict[str, Any]]) ->
 
     slow, removed = [], 0
     for record in records:
-        paths = record.get("paths") or {}
         if not _names_image(record):
             continue  # prune() of a record naming no image does nothing: ~90% of them (round 269)
         if touches_lustre(record):
