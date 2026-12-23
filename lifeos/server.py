@@ -438,7 +438,7 @@ def check_csd3() -> None:
 
 
 def csd3(fresh: bool = False) -> dict:
-    """CSD3's state, at most 20 s old: a check takes up to 30 s while RDS or Slurm hangs."""
+    """CSD3's last known state; one over 20 s old starts a new check, which takes up to 30 s while RDS or Slurm hangs."""
     if (fresh or time.time() - csd3_cache["at"] > 20) and csd3_lock.acquire(blocking=False):
         if fresh:
             check_csd3()
@@ -449,7 +449,8 @@ def csd3(fresh: bool = False) -> dict:
             pass
     listed = csd3_cache.get("runs")
     here = reports_building_here()
-    return {**csd3_cache, "copying": 0 < copy_state["began"] < time.time() - 5,  # the usual few-second look shows nothing
+    return {**csd3_cache, "stale": time.time() - csd3_cache["at"] > 60,  # nobody had the page open: the new check is still out
+            "copying": 0 < copy_state["began"] < time.time() - 5,  # the usual few-second look shows nothing
             "copy_error": copy_state["error"],
             "report": (CSD3_REPORT / "index.html").is_file(),
             "runs": listed and [{**r, "report": (CSD3_REPORT / f"{r['name']}.html").is_file(),
