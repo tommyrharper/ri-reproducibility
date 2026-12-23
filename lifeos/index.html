@@ -46,6 +46,8 @@ const quietLine = textContent => h('p', { className: 'quiet', textContent });
 const hintLine = textContent => h('p', { className: 'hint', textContent });
 const subText = textContent => h('span', { className: 'sub', textContent });
 const titled = (textContent, ...kids) => h('span', { className: 'text' }, h('span', { className: 'title', textContent }), ...kids);
+const head = (...kids) => h('div', { className: 'head' }, ...kids);
+const liRow = (...kids) => h('li', {}, h('div', { className: 'row' }, ...kids));
 const rowList = (...kids) => h('ul', { className: 'rows card' }, ...kids);
 const ago = t => {
   const s = Math.max(0, Date.now() / 1000 - t);
@@ -165,7 +167,7 @@ function runsView() {
       h('h2', { textContent: 'Started from here' }),
       rowList(launches.slice(0, 8).map(launchRow))),
     section(
-      h('div', { className: 'head' },
+      head(
         h('h2', { textContent: 'Runs on this server' }),
         actions(
           h('a', { className: 'button small', href: 'report/', target: '_blank', textContent: 'Report' }),
@@ -206,7 +208,7 @@ function runView(name) {
   const resumable = r.status === 'resumable' || r.status === 'incomplete';
   return [
     back,
-    h('div', { className: 'head' }, h('h3', { textContent: name }), h('span', { className: `tag ${TONE[r.status] || ''}`, textContent: r.status || '' })),
+    head(h('h3', { textContent: name }), h('span', { className: `tag ${TONE[r.status] || ''}`, textContent: r.status || '' })),
     actions(
       detail.report && h('a', { className: 'button', href: `report/${encodeURIComponent(name)}.html`, target: '_blank', textContent: 'Report' }),
       detail.report && h('a', { className: 'button', href: `report/${encodeURIComponent(name)}-images.html`, target: '_blank', textContent: 'Images' }),
@@ -294,9 +296,9 @@ function newView() {
   const blocked = draft.where === 'csd3' && !(csd3?.connected && csd3?.rds);
   return h('form', { className: 'stack', onsubmit: startRun },
     h('div', { className: 'card pad' },
-      h('div', { className: 'head' }, h('span', { textContent: 'Where' }), seg(draft.where, [['local', 'This server'], ['csd3', 'CSD3']], v => { draft.where = v; if (v === 'csd3' && !csd3) load('csd3'); })),
-      h('div', { className: 'head' }, h('span', { textContent: 'Imager' }), seg(draft.imager, [['wsclean', 'WSClean'], ['r2d2', 'R2D2'], ['both', 'Both']], v => { draft.imager = v; })),
-      draft.imager !== 'both' && h('div', { className: 'head' }, h('span', { textContent: 'Then' }), seg(draft.then, [['', 'Nothing'], ['wsclean', 'WSClean'], ['r2d2', 'R2D2']], v => { draft.then = v; }))),
+      head(h('span', { textContent: 'Where' }), seg(draft.where, [['local', 'This server'], ['csd3', 'CSD3']], v => { draft.where = v; if (v === 'csd3' && !csd3) load('csd3'); })),
+      head(h('span', { textContent: 'Imager' }), seg(draft.imager, [['wsclean', 'WSClean'], ['r2d2', 'R2D2'], ['both', 'Both']], v => { draft.imager = v; })),
+      draft.imager !== 'both' && head(h('span', { textContent: 'Then' }), seg(draft.then, [['', 'Nothing'], ['wsclean', 'WSClean'], ['r2d2', 'R2D2']], v => { draft.then = v; }))),
     h('div', { className: 'card' }, h('div', { className: 'fields' }, FIELDS.filter(shown).map(field))),
     rowList(
       h('li', {}, toggle('Synchronous rounds', draft.synchronous === true, v => { draft.synchronous = v ? true : null; })),
@@ -363,16 +365,16 @@ function paramsView() {
   return [
     hintLine('The defaults every new search starts from: this edits defaults.toml in ~/ri-reproducibility. Every run keeps its own copy.'),
     section(h('h2', { textContent: 'Parameter space' }),
-      rowList(params.space.map(p => h('li', {}, h('div', { className: 'row' },
+      rowList(params.space.map(p => liRow(
         titled(p.name, range(p)),
         h('span', { className: 'switch' }, h('input', { type: 'checkbox', role: 'switch', ariaLabel: `Search ${p.name}`, checked: p.enabled !== false,
-          onchange: e => save(p.name, { enabled: e.target.checked }, p) }))))))),
+          onchange: e => save(p.name, { enabled: e.target.checked }, p) })))))),
     section(h('h2', { textContent: 'Receiver bands' }),
-      rowList(params.bands.map(band => h('li', {}, h('div', { className: 'row' },
+      rowList(params.bands.map(band => liRow(
         titled(band.name,
           subText(`${hz(band.min)} to ${hz(band.max)}`)),
         h('span', { className: 'switch' }, h('input', { type: 'checkbox', role: 'switch', ariaLabel: `Band ${band.name}`, checked: band.enabled !== false,
-          onchange: e => save(band.name, { band: true, enabled: e.target.checked }, band) }))))))),
+          onchange: e => save(band.name, { band: true, enabled: e.target.checked }, band) })))))),
   ];
 }
 
@@ -396,7 +398,7 @@ function csd3View() {
     actions(h('button', { className: 'primary', type: 'submit', textContent: c.connecting ? 'Connecting…' : 'Connect', disabled: !!c.connecting })));
   const sub = c.submitting || c.submitted;
   return [
-    h('div', { className: 'head' }, h('h2', { textContent: 'Connection' }),
+    head(h('h2', { textContent: 'Connection' }),
       actions(h('button', { className: 'small', textContent: 'Check again', onclick: () => { csd3 = { ...csd3, checking: true }; render(); get('api/csd3?fresh').then(d => { csd3 = d; render(); }).catch(e => fail(e.message)); } }))),
     status,
     c.error && h('p', { className: 'note', textContent: c.error }),
@@ -405,14 +407,14 @@ function csd3View() {
     sub && section(h('h2', { textContent: c.submitting ? 'Submitting…' : 'Submitted' }),
       h('div', { className: 'card' }, h('pre', { className: 'out', textContent: sub.text }))),
     c.connected && section(h('h2', { textContent: 'Slurm jobs' }),
-      c.jobs.length ? rowList(c.jobs.map(j => h('li', {}, h('div', { className: 'row' },
+      c.jobs.length ? rowList(c.jobs.map(j => liRow(
         h('span', { className: `dot ${j.state === 'RUNNING' ? 'live' : j.state === 'PENDING' ? 'warn' : ''}` }),
         titled(j.name,
           subText(`job ${j.id} · ${j.state.toLowerCase()} · ${j.elapsed} of ${j.limit} · ${j.nodes} node${j.nodes === '1' ? '' : 's'} · ${j.reason}`)),
-        j.state !== 'CANCELLING' && h('button', { className: 'small danger', textContent: 'Cancel', onclick: () => cancelJob(j) })))))
+        j.state !== 'CANCELLING' && h('button', { className: 'small danger', textContent: 'Cancel', onclick: () => cancelJob(j) }))))
         : h('p', { className: 'empty', textContent: c.slurm ? 'No jobs queued or running.' : 'Slurm is not answering.' })),
     c.runs && section(
-      h('div', { className: 'head' }, h('h2', { textContent: 'Runs on CSD3' }),
+      head(h('h2', { textContent: 'Runs on CSD3' }),
         c.report && actions(h('a', { className: 'button small', href: 'csd3-report/', target: '_blank', textContent: 'All reports' }))),
       c.copying && quietLine('Copying reports from CSD3…'),
       c.copy_error && h('p', { className: 'note', textContent: `Could not copy the reports: ${c.copy_error}` }),
@@ -436,13 +438,13 @@ function csd3Run(r, c) {
     live && (r.status === 'resumable' || r.status === 'incomplete') && h('button', { className: 'small', textContent: 'Resume', onclick: () => resumeRun(r.name, 'csd3') }),
     r.evaluations > 0 && h('button', { className: 'small', textContent: 'Compare', onclick: () => compareWith(r.name) }),
   ].filter(Boolean);
-  return h('li', {}, h('div', { className: 'row' },
+  return liRow(
     h('span', { className: `dot ${TONE[r.status] || ''}` }),
     h('span', { className: 'text stack' },
       h('span', {}, h('span', { className: 'title', textContent: r.name }),
         subText([r.algorithm, `${num(r.evaluations)} evaluations`, r.settings.NS_NLIVE && `nlive ${r.settings.NS_NLIVE}`, r.settings.NS_NODES && `${r.settings.NS_NODES} nodes`, when(r.started)].filter(Boolean).join(' · '))),
       buttons.length > 0 && actions(...buttons)),
-    h('span', { className: `tag ${TONE[r.status] || ''}`, textContent: r.status })));
+    h('span', { className: `tag ${TONE[r.status] || ''}`, textContent: r.status }));
 }
 async function buildCsd3Report(r) {
   if (await act('api/csd3/report', { name: r.name }, () => { r.building = true; }, () => { r.building = false; }, { offline: false })) load('csd3');
@@ -499,7 +501,7 @@ function compareView(arg) {
   if (arg === 'new') return newComparison();
   if (!compared) return quietLine('Reading the comparisons…');
   return arg ? comparisonView(arg) : [
-    h('div', { className: 'head' }, h('h2', { textContent: 'Comparisons' }),
+    head(h('h2', { textContent: 'Comparisons' }),
       actions(h('button', { className: 'small primary', textContent: 'New comparison', onclick: () => { pick.runs = []; location.hash = 'compare=new'; } }))),
     drawing(compared.job),
     compared.job.error && h('p', { className: 'note', textContent: `Could not compare ${compared.job.runs.join(' and ')}: ${compared.job.error}` }),
@@ -519,9 +521,9 @@ function newComparison() {
   const differ = second ? differences(first, second) : [];
   const chosen = [
     back, h('h2', { textContent: 'New comparison' }),
-    first && rowList([first, second].filter(Boolean).map(r => h('li', {}, h('div', { className: 'row' },
+    first && rowList([first, second].filter(Boolean).map(r => liRow(
       titled(r.name, subText(runFacts(r))),
-      h('button', { className: 'small', textContent: 'Remove', ariaLabel: `Remove ${r.name}`, onclick: () => { pick.runs = pick.runs.filter(n => n !== r.name); render(); } }))))),
+      h('button', { className: 'small', textContent: 'Remove', ariaLabel: `Remove ${r.name}`, onclick: () => { pick.runs = pick.runs.filter(n => n !== r.name); render(); } })))),
   ];
   if (second) return [...chosen,
     differ.length > 0 && h('p', { className: 'hint warn', textContent: `Not like for like. These differ: ${differ.join(', ').toLowerCase()}.` }),
@@ -566,7 +568,7 @@ function comparisonView(name) {
   const extra = (r, other) => spaceOf(r).filter(p => !spaceOf(other).includes(p));
   const only = (r, other) => extra(r, other).join('\n') || extra(other, r).map(p => `no ${p.split(' ')[0]}`).join('\n') || 'same ranges';
   return [back,
-    h('div', { className: 'head' }, h('h2', { textContent: `${imagerOf(a)} and ${imagerOf(b)}` }),
+    head(h('h2', { textContent: `${imagerOf(a)} and ${imagerOf(b)}` }),
       actions(h('button', { className: 'small', textContent: busy ? 'Drawing…' : 'Draw again', disabled: busy, onclick: () => drawComparison(c.runs) }))),
     h('div', { className: 'card' }, h('table', { className: 'versus' }, h('tbody', {},
       h('tr', {}, h('th', { scope: 'row', textContent: 'Run' }), h('td', {}, link(a)), h('td', {}, link(b))),
