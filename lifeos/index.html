@@ -401,6 +401,7 @@ function csd3View() {
     head(h('h2', { textContent: 'Connection' }),
       actions(h('button', { className: 'small', textContent: 'Check again', onclick: () => { csd3 = { ...csd3, checking: true }; render(); get('api/csd3?fresh').then(d => { csd3 = d; render(); }).catch(e => fail(e.message)); } }))),
     status,
+    c.stale && quietLine(`Checking CSD3 again… Everything here is from ${ago(c.at)}.`),
     c.error && h('p', { className: 'note', textContent: c.error }),
     c.connected && c.rds === false && hintLine('RDS holds the checkout and its results, so runs and new searches wait for it. Slurm jobs and Cancel still work while Slurm answers.'),
     connect,
@@ -617,9 +618,10 @@ setInterval(() => {
   if ((view === 'csd3' || (view === 'new' && draft.where === 'csd3')) && !csd3?.connecting) load('csd3');
 }, 15000);
 setInterval(() => {
-  if (document.hidden || route().view !== 'compare') return;
-  if (compared?.job.running) load('comparisons');
-  if (csd3?.checking) load('csd3');
+  if (document.hidden) return;
+  const { view } = route();
+  if (view === 'compare' && compared?.job.running) load('comparisons');
+  if (['csd3', 'new', 'compare'].includes(view) && csd3?.stale && !csd3.connecting) load('csd3');
 }, 3000);
 </script>
 </body>

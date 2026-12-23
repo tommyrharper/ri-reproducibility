@@ -5,6 +5,7 @@ import socket
 import subprocess
 import tempfile
 import threading
+import time
 import tomllib
 import unittest
 import urllib.error
@@ -115,6 +116,14 @@ class Server(unittest.TestCase):
         self.assertEqual((seen["password"], seen["code"]), ("p 'w$\n", "123\n"))
         self.assertNotIn("p 'w$", " ".join(seen["env"].values()))
         self.assertFalse(Path(seen["env"]["RI_CSD3_SECRETS"]).exists())
+
+    def test_csd3_says_when_its_answer_is_old(self):
+        for age, stale in ((30, False), (3600, True)):
+            with (self.subTest(age=age), mock.patch.dict(server.csd3_cache, {"at": time.time() - age, "jobs": []}, clear=True),
+                  mock.patch.object(server.threading, "Thread") as check):  # fmt: skip
+                self.assertEqual(server.csd3()["stale"], stale)
+                check.assert_called_once()
+                server.csd3_lock.release()  # the check that never ran
 
     def test_csd3_report_refuses_a_name_that_is_not_a_run(self):
         for bad in ("../x", "a b", "x;id", "x\n;id", ""):
