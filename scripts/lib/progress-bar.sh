@@ -1166,90 +1166,97 @@ PY
   # Exported so the NS_STALL_TIMEOUT=0 case's child bash cannot pass vacuously.
   export NS_STALL_TIMEOUT=2 NS_STALL_POLL_SECONDS=1
 
-  # Scored one evaluation then hung: killed, then retried.
-  local hung_dir="${tmp}/hung" hung_start hung_elapsed
-  mkdir -p "${hung_dir}/chains"
-  hung_start="$(date +%s)"
-  status=0
-  STALL_FIXTURE_HANGS=1 run_with_retries 1 "${hung_dir}" -1 2 -- \
-    python3 "${tmp}/polychord_stall.py" --output-dir "${hung_dir}" >/dev/null 2>&1 || status=$?
-  hung_elapsed=$(($(date +%s) - hung_start))
-  [ "${status}" != "0" ] || { echo "FAIL: a hung run exited 0"; exit 1; }
-  [ "${hung_elapsed}" -lt 60 ] || { echo "FAIL: hung run took ${hung_elapsed}s to be killed"; exit 1; }
-  [ "$(_ns_count_lines "${hung_dir}/attempts")" = "2" ] || {
-    echo "FAIL: hung run ran $(_ns_count_lines "${hung_dir}/attempts") attempts, want 1 + 1 retry"
-    exit 1
-  }
-  grep -q 'no evaluation has finished' "${hung_dir}/run.log" || {
-    echo "FAIL: run.log does not say why the run was killed"; exit 1
-  }
-
-  # Gaps each under the timeout but summing past it must not be killed.
-  local live_dir="${tmp}/live"
-  mkdir -p "${live_dir}/chains"
-  run_with_progress "${live_dir}" -1 2 -- \
-    python3 "${tmp}/polychord_stall.py" --output-dir "${live_dir}" >/dev/null 2>&1 || {
-    echo "FAIL: a run that kept scoring evaluations was killed"; exit 1
-  }
-  # A leaked watchdog would kill the next attempt into the same directory.
-  sleep 3
-  grep -q 'no evaluation has finished' "${live_dir}/run.log" && {
-    echo "FAIL: watchdog outlived the run it was watching"; exit 1
-  }
-
-  # Without the traps, SIGTERM/Ctrl-C orphans the forked watchdog for up to
-  # NS_STALL_TIMEOUT.
-  local term_dir="${tmp}/term" watchdog
-  mkdir -p "${term_dir}/chains"
-  export NS_STALL_TIMEOUT=600 NS_STALL_POLL_SECONDS=1
-  # $0 marks the watchdog (it inherits the argv); not this file's path, see the
-  # NS_STALL_TIMEOUT=0 case.
-  # shellcheck disable=SC2016  # $1..$3 are the sub-shell's, not ours
-  STALL_FIXTURE_HANGS=1 bash -c '
-    . "$1"; run_with_progress "$2" -1 2 -- python3 "$3" --output-dir "$2"' \
-    ns-watchdog-signal "${BASH_SOURCE[0]}" "${term_dir}" "${tmp}/polychord_stall.py" \
-    >/dev/null 2>&1 &
-  local term_pid=$!
-  sleep 3
-  # By pid: bug and fix both leave one process. By parent, so other processes carrying the
-  # marker do not match.
-  watchdog="$(pgrep -P "${term_pid}" -f ns-watchdog-signal | head -1)"
-  [ -n "${watchdog}" ] || {
-    echo "FAIL: no stall watchdog was started to leak"
-    kill -9 "${term_pid}" 2>/dev/null || true
-    exit 1
-  }
-  kill -TERM "${term_pid}" 2>/dev/null || true
-  # Fixture left running: ending it would stop the watchdog via the normal path.
-  sleep 2
-  kill -0 "${watchdog}" 2>/dev/null && {
-    kill -9 "${watchdog}" "${term_pid}" 2>/dev/null || true
+  # Side by side: they are nearly all waiting.
+  local hung_dir="${tmp}/hung" pid pids=()
+  (
+    # Scored one evaluation then hung: killed, then retried.
+    local hung_start hung_elapsed
+    mkdir -p "${hung_dir}/chains"
+    hung_start="$(date +%s)"
+    status=0
+    STALL_FIXTURE_HANGS=1 run_with_retries 1 "${hung_dir}" -1 2 -- \
+      python3 "${tmp}/polychord_stall.py" --output-dir "${hung_dir}" >/dev/null 2>&1 || status=$?
+    hung_elapsed=$(($(date +%s) - hung_start))
+    [ "${status}" != "0" ] || { echo "FAIL: a hung run exited 0"; exit 1; }
+    [ "${hung_elapsed}" -lt 60 ] || { echo "FAIL: hung run took ${hung_elapsed}s to be killed"; exit 1; }
+    [ "$(_ns_count_lines "${hung_dir}/attempts")" = "2" ] || {
+      echo "FAIL: hung run ran $(_ns_count_lines "${hung_dir}/attempts") attempts, want 1 + 1 retry"
+      exit 1
+    }
+    grep -q 'no evaluation has finished' "${hung_dir}/run.log" || {
+      echo "FAIL: run.log does not say why the run was killed"; exit 1
+    }
+  ) &
+  pids+=($!)
+  (
+    # Gaps each under the timeout but summing past it must not be killed.
+    local live_dir="${tmp}/live"
+    mkdir -p "${live_dir}/chains"
+    run_with_progress "${live_dir}" -1 2 -- \
+      python3 "${tmp}/polychord_stall.py" --output-dir "${live_dir}" >/dev/null 2>&1 || {
+      echo "FAIL: a run that kept scoring evaluations was killed"; exit 1
+    }
+    # A leaked watchdog would kill the next attempt into the same directory.
+    sleep 3
+    if grep -q 'no evaluation has finished' "${live_dir}/run.log"; then
+      echo "FAIL: watchdog outlived the run it was watching"; exit 1
+    fi
+  ) &
+  pids+=($!)
+  (
+    # Without the traps, SIGTERM/Ctrl-C orphans the forked watchdog for up to
+    # NS_STALL_TIMEOUT.
+    local term_dir="${tmp}/term" watchdog
+    mkdir -p "${term_dir}/chains"
+    # $0 marks the watchdog (it inherits the argv); not this file's path, see the
+    # NS_STALL_TIMEOUT=0 case.
+    # shellcheck disable=SC2016  # $1..$3 are the sub-shell's, not ours
+    NS_STALL_TIMEOUT=600 STALL_FIXTURE_HANGS=1 bash -c '
+      . "$1"; run_with_progress "$2" -1 2 -- python3 "$3" --output-dir "$2"' \
+      ns-watchdog-signal "${BASH_SOURCE[0]}" "${term_dir}" "${tmp}/polychord_stall.py" \
+      >/dev/null 2>&1 &
+    local term_pid=$!
+    sleep 3
+    # By pid: bug and fix both leave one process. By parent, so other processes carrying the
+    # marker do not match.
+    watchdog="$(pgrep -P "${term_pid}" -f ns-watchdog-signal | head -1)"
+    [ -n "${watchdog}" ] || {
+      echo "FAIL: no stall watchdog was started to leak"
+      kill -9 "${term_pid}" 2>/dev/null || true
+      exit 1
+    }
+    kill -TERM "${term_pid}" 2>/dev/null || true
+    # Fixture left running: ending it would stop the watchdog via the normal path.
+    sleep 2
+    kill -0 "${watchdog}" 2>/dev/null && {
+      kill -9 "${watchdog}" "${term_pid}" 2>/dev/null || true
+      pkill -9 -f "$(ns_run_process_pattern "${term_dir}")" 2>/dev/null || true
+      echo "FAIL: SIGTERM left the stall watchdog running"; exit 1
+    }
+    # Kill only the fixture: SIGKILLing the job prints "Killed" over the output.
     pkill -9 -f "$(ns_run_process_pattern "${term_dir}")" 2>/dev/null || true
-    echo "FAIL: SIGTERM left the stall watchdog running"; exit 1
-  }
-  # Kill only the fixture: SIGKILLing the job prints "Killed" over the output.
-  pkill -9 -f "$(ns_run_process_pattern "${term_dir}")" 2>/dev/null || true
-  wait "${term_pid}" 2>/dev/null || true
-  unset NS_STALL_TIMEOUT NS_STALL_POLL_SECONDS
-
-  # 0 is off, the default.
-  local off_dir="${tmp}/off"
-  mkdir -p "${off_dir}/chains"
-  export NS_STALL_TIMEOUT=0
-  # $0 must not be this file's path, or the bottom guard re-runs the self-check and passes
-  # vacuously on the timeout.
-  export STALL_FIXTURE_HANGS=1
-  status=0
-  # shellcheck disable=SC2016  # $1..$3 are the sub-shell's, not ours
-  _ns_run_bounded 8 bash -c '
-    . "$1"; run_with_progress "$2" -1 2 -- python3 "$3" --output-dir "$2"' \
-    watchdog-off "${BASH_SOURCE[0]}" "${off_dir}" "${tmp}/polychord_stall.py" \
-    >/dev/null 2>&1 || status=$?
-  unset STALL_FIXTURE_HANGS
-  [ "${status}" = "124" ] || {
-    echo "FAIL: NS_STALL_TIMEOUT=0 still killed the run (exit ${status}, want 124)"; exit 1
-  }
-  pkill -9 -f "$(ns_run_process_pattern "${off_dir}")" 2>/dev/null || true
+    wait "${term_pid}" 2>/dev/null || true
+  ) &
+  pids+=($!)
+  (
+    # 0 is off, the default.
+    local off_dir="${tmp}/off"
+    mkdir -p "${off_dir}/chains"
+    # $0 must not be this file's path, or the bottom guard re-runs the self-check and passes
+    # vacuously on the timeout.
+    status=0
+    # shellcheck disable=SC2016  # $1..$3 are the sub-shell's, not ours
+    NS_STALL_TIMEOUT=0 STALL_FIXTURE_HANGS=1 _ns_run_bounded 8 bash -c '
+      . "$1"; run_with_progress "$2" -1 2 -- python3 "$3" --output-dir "$2"' \
+      watchdog-off "${BASH_SOURCE[0]}" "${off_dir}" "${tmp}/polychord_stall.py" \
+      >/dev/null 2>&1 || status=$?
+    [ "${status}" = "124" ] || {
+      echo "FAIL: NS_STALL_TIMEOUT=0 still killed the run (exit ${status}, want 124)"; exit 1
+    }
+    pkill -9 -f "$(ns_run_process_pattern "${off_dir}")" 2>/dev/null || true
+  ) &
+  pids+=($!)
+  for pid in "${pids[@]}"; do wait "${pid}" || exit 1; done
   unset NS_STALL_TIMEOUT NS_STALL_POLL_SECONDS
 
   # The kill pattern matches this run's ranks, not a prefix-named neighbour's.
