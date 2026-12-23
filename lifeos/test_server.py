@@ -1,5 +1,6 @@
 """python3 lifeos/test_server.py: the defaults.toml editor and the search flags, which need no Docker."""
 
+import json
 import socket
 import subprocess
 import tempfile
@@ -49,6 +50,21 @@ class Server(unittest.TestCase):
                     {"imager": "r2d2", "flags": {"nlive": "5; rm -rf ~"}}, {"imager": "r2d2", "enable": ["../x"]}):  # fmt: skip
             with self.subTest(bad=bad), self.assertRaises(server.Refused):
                 server.search_args(bad)
+
+    def test_a_big_summary_is_read_from_its_ends(self):
+        worst = {"eval_id": 7, "metrics": {"evaluations": 1}}
+        whole = {"metric": "total_rms_jy", "polychord": {"nlive": 5}, "evaluations": [{"metric": "x" * 999}] * 300,
+                 "worst_evaluation": worst, "total_wall_seconds": 1.5, "profiling": {}}  # fmt: skip
+        want = {k: whole[k] for k in server.SUMMARY_FIELDS}
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "summary.json"
+            for indent in (None, 2):
+                path.write_text(json.dumps(whole, indent=indent))
+                with mock.patch.object(server, "read", side_effect=AssertionError("read whole")):
+                    self.assertEqual(server.summary_ends(path), want)
+            del whole["worst_evaluation"]  # an older run's
+            path.write_text(json.dumps(whole))
+            self.assertEqual(server.summary_ends(path), want | {"worst_evaluation": None})
 
     def test_body_size_is_limited(self):
         httpd = server.ThreadingHTTPServer(("127.0.0.1", 0), server.Handler)

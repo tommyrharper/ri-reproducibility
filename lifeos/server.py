@@ -110,18 +110,33 @@ def runs(fresh: bool = False) -> dict:
 
 
 summaries: dict = {}
+SUMMARY_FIELDS = ("metric", "polychord", "worst_evaluation", "total_wall_seconds")
+SUMMARY_END = 1 << 16
+
+
+def summary_ends(path: Path) -> dict:
+    """SUMMARY_FIELDS from either side of `evaluations`, hundreds of MB; the whole file when they are not there."""
+    try:
+        with path.open("rb") as f:
+            head = f.read(SUMMARY_END).decode(errors="replace")
+        end = tail(path, SUMMARY_END)
+        first = json.loads(head[: head.index('"evaluations"')].rstrip().rstrip(",") + "}")
+        s = first | json.loads("{" + end[end.index('"worst_evaluation"') :])
+        return {k: s[k] for k in SUMMARY_FIELDS}
+    except (OSError, ValueError, KeyError):
+        s = read(path, {})
+        return {k: s.get(k) for k in SUMMARY_FIELDS}
 
 
 def summary(name: str) -> dict | None:
-    """The finished run's headline numbers. summary.json holds every evaluation, so it is read once per change."""
+    """The finished run's headline numbers, read once per change."""
     path = RESULTS / name / "summary.json"
     try:
         mtime = path.stat().st_mtime
     except OSError:
         return None
     if summaries.get(name, (None,))[0] != mtime:
-        s = read(path, {})
-        summaries[name] = (mtime, {k: s.get(k) for k in ("metric", "polychord", "worst_evaluation", "total_wall_seconds")})
+        summaries[name] = (mtime, summary_ends(path))
     return summaries[name][1]
 
 
