@@ -26,3 +26,8 @@ services:
       # the csd3 host entry and any ssh master the owner has open to it
       - ${HOME}/.ssh:/root/.ssh:ro
     # no ports: reachable only through the LifeOS edge, which does the login
+    networks: [default, lifeos]  # the edge joins lifeos only, not default
+
+networks:
+  lifeos:
+    internal: true
