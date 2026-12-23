@@ -97,6 +97,25 @@ class Server(unittest.TestCase):
             refused.exception.close()
             self.assertEqual(refused.exception.code, 404)
 
+    def test_csd3_login_leaves_the_password_with_no_process(self):
+        seen = {}
+
+        def ssh(args, env, **_):
+            ask = lambda prompt: subprocess.check_output([env["SSH_ASKPASS"], prompt], env=env, text=True)  # noqa: E731
+            seen.update(env=env, password=ask("u@h's password: "), code=ask("TOTP Verification Code: "))
+            return mock.Mock(returncode=0)
+
+        run = subprocess.run
+        fake = lambda args, **kw: ssh(args, **kw) if args[0] == "ssh" else run(args, **kw)  # noqa: E731
+        with (tempfile.TemporaryDirectory() as tmp, mock.patch.object(server, "master", return_value=False),
+              mock.patch.object(server, "MASTER", Path(tmp) / "master"), mock.patch.object(server, "csd3"),
+              mock.patch.object(server, "APP", Path(server.__file__).parent),
+              mock.patch.object(server.subprocess, "run", fake)):  # fmt: skip
+            server.csd3_connect({"password": "p 'w$", "code": " 123 "})
+        self.assertEqual((seen["password"], seen["code"]), ("p 'w$\n", "123\n"))
+        self.assertNotIn("p 'w$", " ".join(seen["env"].values()))
+        self.assertFalse(Path(seen["env"]["RI_CSD3_SECRETS"]).exists())
+
     def test_csd3_report_refuses_a_name_that_is_not_a_run(self):
         for bad in ("../x", "a b", "x;id", "x\n;id", ""):
             with self.subTest(bad=bad), self.assertRaises(server.Refused):

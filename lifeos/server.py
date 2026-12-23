@@ -6,6 +6,7 @@ import re
 import shlex
 import shutil
 import subprocess
+import tempfile
 import threading
 import time
 import tomllib
@@ -581,11 +582,15 @@ def csd3_connect(body: dict) -> dict:
     password, code = str(body.get("password", "")), str(body.get("code", "")).strip()
     if not password or not code:
         raise Refused("CSD3 asks for both the password and a verification code")
-    env = {**os.environ, "SSH_ASKPASS": str(APP / "askpass.sh"), "SSH_ASKPASS_REQUIRE": "force", "DISPLAY": "none",
-           "RI_CSD3_PASSWORD": password, "RI_CSD3_CODE": code}  # fmt: skip
-    done = subprocess.run(["ssh", "-o", "ControlMaster=yes", "-o", "ControlPersist=yes", "-o", f"ControlPath={MASTER}",
-                           "-o", "ConnectTimeout=20", "-fN", "csd3"],
-                          env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60)  # fmt: skip
+    # files in memory, gone once logged in: the master keeps its environment for as long as it lives
+    with tempfile.TemporaryDirectory(dir="/dev/shm") as secrets:
+        (Path(secrets) / "password").write_text(password + "\n")
+        (Path(secrets) / "code").write_text(code + "\n")
+        env = {**os.environ, "SSH_ASKPASS": str(APP / "askpass.sh"), "SSH_ASKPASS_REQUIRE": "force", "DISPLAY": "none",
+               "RI_CSD3_SECRETS": secrets}  # fmt: skip
+        done = subprocess.run(["ssh", "-o", "ControlMaster=yes", "-o", "ControlPersist=yes", "-o", f"ControlPath={MASTER}",
+                               "-o", "ConnectTimeout=20", "-fN", "csd3"],
+                              env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60)  # fmt: skip
     if done.returncode:
         raise Refused(done.stderr.strip()[-300:] or "CSD3 refused the login")
     return csd3(True)
