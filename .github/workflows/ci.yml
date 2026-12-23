@@ -25,7 +25,7 @@ jobs:
       # scripts/lib/*.sh too: SC2251 caught self-check asserts written `! cmd`, which errexit
       # exempts, so they could never fail.
       - name: Lint shell scripts
-        run: shellcheck -x scripts/*.sh scripts/lib/*.sh sites/*/*.sh
+        run: printf '%s\n' scripts/*.sh scripts/lib/*.sh sites/*/*.sh | xargs -P 4 -n 1 shellcheck -x
 
       - name: Check shell syntax
         run: bash -n scripts/*.sh scripts/lib/*.sh sites/*/*.sh
