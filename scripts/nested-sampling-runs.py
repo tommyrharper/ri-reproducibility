@@ -64,8 +64,8 @@ def read_parameter_space(run_dir: Path) -> list[dict[str, object]]:
     return space if isinstance(space, list) else []
 
 
-# summary.json is mostly `evaluations` (tens of MB), but these fields sit above it: read only
-# the head (~1.7 kB has sufficed).
+# summary.json is mostly `evaluations` (tens of MB); these fields sit above it, so read only
+# the head.
 SUMMARY_HEAD = 1 << 16
 SUMMARY_FIELDS = ("metric", "parameter_space")
 
@@ -73,9 +73,8 @@ _DECODER = json.JSONDecoder()
 
 
 def read_summary(run_dir: Path) -> dict[str, object]:
-    """SUMMARY_FIELDS from summary.json, the only record for legacy and merged runs.
-
-    Falls back to a full parse if the head lacks them: slow, never wrong."""
+    """SUMMARY_FIELDS from summary.json, the only record for legacy and merged runs. Falls back
+    to a full parse if the head lacks them."""
     try:
         with open(run_dir / "summary.json", encoding="utf-8", errors="replace") as f:
             head = f.read(SUMMARY_HEAD)
@@ -104,9 +103,8 @@ def read_summary(run_dir: Path) -> dict[str, object]:
 
 @cache
 def default_parameter_space() -> list[dict[str, object]]:
-    """defaults.toml's box, for a run that died before recording its own.
-
-    It may have changed since the run, so callers must flag it as borrowed."""
+    """defaults.toml's box, for a run that died before recording its own. It may have changed
+    since, so callers must flag it."""
     try:
         sys.path.insert(0, str(Path(__file__).resolve().parent / "lib" / "nested_sampling"))
         from common import load_parameter_space
@@ -133,8 +131,8 @@ def summary_evaluation_count(run_dir: Path) -> int | None:
 
 
 def logged_evaluation_count(run_dir: Path) -> int | None:
-    """Scored evaluations from the run's own log, or None if it has none yet. One read against
-    a stat each: milliseconds against 214s for 13k on Lustre."""
+    """Scored evaluations from the run's log, or None: milliseconds, against 214s of stats for
+    13k on Lustre."""
     try:
         with open(run_dir / "run.log", "rb") as log:
             return sum(1 for line in log if b'"eval_id"' in line)
@@ -159,8 +157,8 @@ def count_evaluations(run_dir: Path) -> int:
                           or os.path.exists(os.path.join(e.path, "metrics.json")))}
     except OSError:  # no evaluations directory yet
         return 0
-    # And those a resume packed into records.jsonl (round 93), a name a line,
-    # or a multi-node run appended to its records.<host>.jsonl (round 290).
+    # And those packed into records.jsonl (round 93), or a multi-node run's
+    # records.<host>.jsonl (round 290).
     for path in [*(run_dir / "evaluations").glob("records.*.jsonl"), run_dir / "evaluations" / "records.jsonl"]:
         try:
             with open(path, "rb") as pack:
@@ -171,8 +169,8 @@ def count_evaluations(run_dir: Path) -> int:
     return len(names)
 
 
-# Counting is a stat per evaluation, so a finished run's is kept by run name while summary.json
-# is unchanged (pruning rewrites it).
+# Counting is a stat per evaluation, so finished runs' counts are kept while summary.json is
+# unchanged.
 def counts_file() -> Path:
     return NESTED_SAMPLING_DIR / ".evaluation-counts.json"
 
@@ -476,8 +474,8 @@ def self_check() -> None:
             assert torn_space["parameter_space_from_defaults"] is True, torn_space
             (bare / "parameter-space.json").unlink()
 
-            # A legacy or merged run has neither run.env nor parameter-space.json,
-            # but the summary it finished with names the metric and the box.
+            # A legacy or merged run has neither run.env nor parameter-space.json, only its
+            # summary.
             legacy = NESTED_SAMPLING_DIR / "r2d2-vlaa-merged-20251231T000000Z"
             legacy.mkdir()
             (legacy / "summary.json").write_text(json.dumps({

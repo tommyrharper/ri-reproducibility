@@ -22,8 +22,8 @@ NESTED_SAMPLING_DIR = Path("results/nested-sampling")
 
 RANK_COMMAND = re.compile(r"\S*python[\d.]*\s+\S*polychord_\w+\.py\b")
 
-# A worker pool's shell names its FIFO directory, `<run dir>/.<worker>-workers`,
-# as its last argument (start-sidecars.sh, and the same rule in rank-budget.sh).
+# A worker pool's shell names its FIFO directory, `<run dir>/.<worker>-workers`, as its last
+# argument (as in rank-budget.sh).
 POOL_COMMAND = re.compile(r"/\.[a-z0-9]+-workers$")
 
 RUN_SCRIPT_COMMAND = re.compile(r"run-nested-sampling[\w-]*\.sh\b")
@@ -288,8 +288,8 @@ def occupancy(times: list[float], costs: list[float | None],
     if binned is None:
         return None
     seconds, width = binned
-    # Clamped: an evaluation counts in the slice it finished in, though part of
-    # its cost fell in the one before.
+    # Clamped: an evaluation counts in the slice it finished in, though it may have started
+    # before it.
     fractions = [min(s / (width * procs), 1.0) for s in seconds]
     return {
         "bar": "".join(HISTORY_EMPTY if f == 0 else
@@ -346,16 +346,15 @@ class Evaluation(NamedTuple):
     peak_memory_bytes: float | None
 
 
-# Lustre reads are latency-bound, not CPU-bound: a fixed pool, never sized
-# from the core count (login nodes have a few CPUs to share).
+# Lustre reads are latency-bound, so a fixed pool, not one sized from the core count.
 RECORD_READ_THREADS = 32
 
 ENDED_EPOCH_PATTERN = re.compile(r'"ended_epoch":\s*([0-9.eE+-]+)')
 
 
 def packed_records(evaluations: Path) -> dict[str, tuple[float, str]]:
-    """{name: (when it ended, record text)} from evaluations/records.jsonl and, before it
-    exists, a multi-node run's records.<host>.jsonl (round 290), without a torn last line."""
+    """{name: (when it ended, record text)} from evaluations/records.jsonl and a multi-node
+    run's records.<host>.jsonl (round 290), without a torn last line."""
     packed = {}
     for path in [*sorted(evaluations.glob("records.*.jsonl")), evaluations / "records.jsonl"]:
         try:
@@ -376,8 +375,8 @@ def evaluation_scan(run_dir: Path, procs: int = 0,
     evaluations = run_dir / "evaluations"
     records: list[Evaluation] = []
     wedged_lines = 0
-    # A record is eval-*.json beside its dir (round 92), or in older runs eval-*/metrics.json;
-    # a dir with neither is in flight, or a leftover.
+    # A record is eval-*.json beside its dir (round 92), or older eval-*/metrics.json; a dir
+    # with neither is in flight or left over.
     try:
         listed = list(os.scandir(evaluations))
     except OSError:
@@ -385,8 +384,8 @@ def evaluation_scan(run_dir: Path, procs: int = 0,
     flat = {e.name.removesuffix(".json") for e in listed
             if e.name.startswith("eval-") and e.name.endswith(".json")}
     dirs = {e.name for e in listed if e.name.startswith("eval-") and e.is_dir()}
-    # Records packed into records.jsonl (round 93) by a finish or a resume:
-    # a `name<TAB>record` line each, timed by the record's own end.
+    # Records packed into records.jsonl (round 93): `name<TAB>record` lines, timed by the
+    # record's own end.
     packed = packed_records(evaluations)
 
     def _read(name: str) -> tuple[Evaluation | None, int]:
@@ -414,8 +413,8 @@ def evaluation_scan(run_dir: Path, procs: int = 0,
         except OSError:
             return record, 0
 
-    # Threaded: serially, a cold Lustre record cost ~34ms, minutes for a 20k-record live run;
-    # 32 threads bring it under 1ms (round 116).
+    # A cold Lustre record costs ~34ms serially, minutes for a 20k-record run; 32 threads bring
+    # it under 1ms (round 116).
     names = flat | dirs | packed.keys()
     directories = len(names)
     with ThreadPoolExecutor(RECORD_READ_THREADS) as pool:
@@ -435,8 +434,8 @@ def evaluation_scan(run_dir: Path, procs: int = 0,
     imaging_costs = [r.wall_seconds for r in records if r.wall_seconds is not None]
     if imaging_costs:
         threshold = max(threshold, STALL_COST_FACTOR * statistics.median(imaging_costs))
-    # Restart downtime is excluded from stall gaps and rates. Match one second
-    # early: restart stamps are whole seconds, mtimes fractional.
+    # Downtime is excluded from stall gaps and rates. Match one second early: restart stamps
+    # are whole seconds, mtimes fractional.
     downtime = restart_times(run_dir)
     explained = [gap > threshold
                  and any(start - RESTART_STAMP_SECONDS <= t <= start + gap for t in downtime)
@@ -719,8 +718,8 @@ def supervised(owned: list[dict[str, object]],
     if not pools:
         return None
     alive = {int(p["pid"]): p for p in processes if p["alive"]}
-    # A pool's shell sits under the `Apptainer runtime parent`, and that under the run script;
-    # with that gone, it is left on init or a subreaper.
+    # A pool's shell sits under the `Apptainer runtime parent`, under the run script; with that
+    # gone, under init or a subreaper.
     for pool in pools:
         pid = int(pool.get("ppid", 0) or 0)
         for _ in range(4):
@@ -744,8 +743,8 @@ def own_process_tree(processes: list[dict[str, object]]) -> set[int]:
 
 def _cpu_seconds(pid: int) -> float | None:
     try:
-        # comm may contain spaces and brackets, so skip past the last ") ";
-        # from `state` on, utime and stime are fields 11 and 12.
+        # comm may hold spaces and brackets, so skip past the last ") "; utime and stime are
+        # then fields 11 and 12.
         fields = Path(f"/proc/{pid}/stat").read_text().rsplit(") ", 1)[1].split()
         return (int(fields[11]) + int(fields[12])) / os.sysconf("SC_CLK_TCK")
     except (OSError, ValueError, IndexError):
@@ -821,16 +820,16 @@ def describe(run_dir: Path, processes: list[dict[str, object]],
     effective_busy = dict(busy or {})
     job = (queued_jobs() if jobs is None else jobs).get(run_dir.resolve().name)
     spinning = spinning_ranks(ranks, effective_busy)
-    # RSS double-counts shared pages, but workers hold separate model copies,
-    # so the sum is close; overcounting is safe for "can another run fit".
+    # RSS double-counts shared pages, but workers hold separate models, and overcounting is
+    # safe for "can another run fit".
     resident_mb = sum(int(p["rss_mb"]) for p in owned)
     cores_busy = sum(effective_busy.get(int(p["pid"]), 0.0) for p in owned)
     # Not hoisted into main like `busy`: no sample interval to share.
     if swapped is None:
         swapped = swap_mb([int(p["pid"]) for p in owned])
     swapped_mb = sum(swapped.get(int(p["pid"]), 0) for p in owned)
-    # More on disk than in memory means it must page back in first. Not a GB threshold: healthy
-    # workers keep ~70MB of cold pages swapped.
+    # More on disk than in memory must page back in first. No GB threshold: healthy workers
+    # keep ~70MB swapped.
     paged_out = [p for p in owned
                  if swapped.get(int(p["pid"]), 0) > max(int(p["rss_mb"]), PAGED_OUT_MB)]
     tail = log_tail(run_dir)
@@ -849,8 +848,8 @@ def describe(run_dir: Path, processes: list[dict[str, object]],
     elif job == "PENDING":
         status = "queued"
     elif job is not None:
-        # On a compute node, whose processes this host cannot see; what the run has written
-        # says whether it is moving.
+        # On a compute node, whose processes this host cannot see: judge by what the run has
+        # written.
         status = ("starting" if run_stage == "starting up"
                   else "stalled" if idle is not None and idle > stale_seconds
                   else "healthy")
@@ -909,8 +908,8 @@ def describe(run_dir: Path, processes: list[dict[str, object]],
             due = ("; --stall-timeout 0 turned the stall watchdog off, "
                    "so nothing will end this")
         elif timeout and idle is not None:
-            # The watchdog polls, so its kill lands within one poll of the
-            # timeout; only past that is the watchdog presumed gone.
+            # The watchdog polls, so its kill lands within one poll of the timeout; past that,
+            # presume it gone.
             if idle < timeout:
                 due = ("; the stall watchdog kills and restarts it in "
                        f"{format_elapsed(timeout - idle)}")
@@ -959,16 +958,15 @@ def describe(run_dir: Path, processes: list[dict[str, object]],
                 "every forward runs on the CPU at a fraction of the GPU rate; stopping it "
                 f"and running ./ri resume {resume_target(run_dir)} starts a new server"
             )
-    # A run whose shell was killed keeps going and looks healthy; what it has lost shows only
-    # as the crash it never comes back from.
+    # A run whose shell was killed looks healthy until the crash it never comes back from.
     if watched is False:
         warnings.append(
             "the shell that started this run is gone - the run is still going inside "
             "its containers, but nothing is left to restart it if it dies (./ri resume "
             f"{resume_target(run_dir)} after it does) or to remove the sidecars when it stops"
         )
-    # All but one (rank 0 is PolyChord's administrator), and only once nothing has landed: no
-    # working phase goes a minute with nothing completed.
+    # All but rank 0 (PolyChord's administrator), and nothing landed: no working phase goes a
+    # minute without a completion.
     if ranks and spinning >= max(1, len(ranks) - 1) and idle is not None \
             and idle > SPIN_IDLE_SECONDS:
         warnings.append(
@@ -976,15 +974,15 @@ def describe(run_dir: Path, processes: list[dict[str, object]],
             f"completed in {idle:.0f}s - the signature of every rank spinning in "
             "one MPI collective"
         )
-    # Dips heal themselves (docs/run-health.md, "activity"), so only a tenth warns: a few
-    # percent is ordinary cost spread; the deadlock this catches cost 23-27%.
+    # Dips heal themselves (docs/run-health.md, "activity"): a few percent is ordinary; the
+    # deadlock this catches cost 23-27%.
     if float(scan["stall_fraction"]) > 0.10:
         warnings.append(
             f"{scan['stall_fraction']:.0%} of running time lost to gaps over "
             f"{scan['stall_threshold_seconds']:.0f}s"
         )
-    # Warn only while the kernel reports memory stalls; None (no PSI) warns
-    # unconditionally. The swapped total stays on `resources` either way.
+    # Warn only while the kernel reports memory stalls, or cannot (no PSI). `resources` keeps
+    # the swapped total either way.
     if paged_out and (memory_stall_pct is None or memory_stall_pct >= MEMORY_STALL_PERCENT):
         worst = max(paged_out, key=lambda p: swapped.get(int(p["pid"]), 0))
         one = len(paged_out) == 1
@@ -1071,8 +1069,7 @@ def host_report() -> dict[str, object]:
             f"{memory}MB available is below the {HEADROOM_MB}MB headroom rank-budget.sh "
             "keeps free; a new run will refuse to size itself"
         )
-    # Memory and io pressure: what the shortage costs. cpu pressure is normal
-    # on a host run at every core busy.
+    # What the shortage costs. cpu pressure is normal on a host run at every core.
     memory_pressure = pressure("memory")
     io_pressure = pressure("io")
     memory_stall = memory_pressure["avg300"] if memory_pressure else None
@@ -1107,8 +1104,8 @@ def host_report() -> dict[str, object]:
 # --- rendering ---------------------------------------------------------------
 
 
-# Colour only the status word and warnings, so they stand out. Bold too, for
-# palettes where a colour is hard to see.
+# Only the status word and warnings are coloured; bold too, for palettes where a colour is hard
+# to see.
 GREEN, YELLOW, RED, CYAN = "32", "33", "31", "36"
 STATUS_COLORS = {"healthy": GREEN, "finished": GREEN, "starting": CYAN,
                  "restarting": CYAN, "queued": CYAN, "stalled": RED, "stopped": RED}
@@ -1152,8 +1149,7 @@ def format_clock(hours: float, now: float | None = None) -> str:
 
 
 def render(run: dict[str, object]) -> None:
-    # Never HEALTHY over warnings: it is the only status that is a claim, so it
-    # becomes RUNNING. The count mirrors the exit status.
+    # Never HEALTHY over warnings: it becomes RUNNING. The count mirrors the exit status.
     warnings = list(run["warnings"])
     headline = str(run["status"])
     color = STATUS_COLORS.get(headline)
@@ -1229,8 +1225,8 @@ def render(run: dict[str, object]) -> None:
                        f"{format_elapsed(float(past['bucket_seconds']))} slice")))
     cost = run["seconds_per_evaluation"]
     if cost is not None:
-        # A percentage of the run's ranks, clamped: an evaluation is banked when it finishes,
-        # so a window can hold more imaging seconds than rank-seconds.
+        # Clamped: an evaluation is banked when it finishes, so a window can hold more imaging
+        # seconds than rank-seconds.
         procs = total_ranks(settings) or (str(run["ranks"]) or "")
         def _busy(value: object) -> str:
             if value is None or not str(procs).isdigit() or int(procs) <= 0:
@@ -1276,8 +1272,8 @@ def render(run: dict[str, object]) -> None:
         # Marked separately: with --max-ndead only the carried-forward count is estimated.
         now = int(ahead["dead_points_now"])
         carried = "~" if now != int(ahead["dead_points"]) else ""
-        # The carried-forward count can overtake an estimate from an old
-        # checkpoint; say so rather than print "~100% done" on a live run.
+        # The carried-forward count can overtake an old checkpoint's estimate; never print
+        # "~100% done" on a live run.
         if ahead["estimated"] and float(ahead["fraction"] or 0) >= 1.0:
             age = run["checkpoint_age_seconds"]
             lines.append(("forecast",
@@ -1304,7 +1300,7 @@ def render(run: dict[str, object]) -> None:
                          + (f" of {cores}" if cores else "")
                          + " cores busy" if run["cores_busy"] else "")))
     # Per-rank imager peak against rank-budget.sh's MB-per-rank, so a drift shows before an OOM
-    # kill. Recent value only when it has moved materially.
+    # kill.
     peak = run["peak_memory_bytes"]
     if peak:
         across = ""
@@ -1429,8 +1425,8 @@ def live_run_directories(processes: list[dict[str, object]],
             if RANK_COMMAND.search(str(p["args"]))
             for match in [re.search(r"--output-dir\s+(\S+)", str(p["args"]))]
             if match and Path(match.group(1)).is_dir()}
-    # ponytail: a job's run is looked for under results/ only; a named
-    # --output-dir elsewhere is not listed until it has ranks here.
+    # ponytail: a job's run is sought under results/ only; an --output-dir elsewhere is not
+    # listed until it has ranks here.
     live.update(NESTED_SAMPLING_DIR / name for name in (queued_jobs() if jobs is None else jobs)
                 if (NESTED_SAMPLING_DIR / name).is_dir())
     return sorted(live, key=started_at, reverse=True)
@@ -1517,12 +1513,11 @@ def report_once(args: argparse.Namespace) -> int:
         directories = [resolve(args.run, processes)]
     else:
         directories = default_directories(processes, jobs)
-    # Only live runs are sampled, over one interval. Everything the run owns: its ranks wait
-    # while the imager workers work.
+    # Only live runs, over one interval, with everything each owns: ranks wait while imager
+    # workers work.
     busy = cpu_busy_fractions(
         [int(p["pid"]) for d in directories for p in run_processes(d, processes)])
-    # Before the runs, not after: the host's memory-pressure reading is what
-    # decides whether a run's paged-out pages are costing it anything.
+    # Before the runs: its memory pressure decides whether their paged-out pages cost anything.
     host = host_report()
     runs = [describe(d, processes, args.stale_seconds, busy,
                      memory_stall_pct=host["memory_stall_percent"], jobs=jobs)
@@ -1556,8 +1551,7 @@ def self_check() -> None:
         pressure, use_color, queued_jobs
     saved = NESTED_SAMPLING_DIR
     now = time.time()
-    # No Slurm job anywhere unless a block below says otherwise: the real one
-    # would ask the scheduler of whatever host runs this suite.
+    # No Slurm job unless a block below says so: the real one would ask this host's scheduler.
     queued_jobs = lambda: {}  # noqa: E731
 
     def write_eval(run: Path, index: int, mtime: float, objective: float = 0.008,
@@ -1596,8 +1590,8 @@ def self_check() -> None:
             mine = [p for p in table if p["pid"] == os.getpid()]
             assert len(mine) == 1, f"{len(mine)} rows for pid {os.getpid()}"
             assert mine[0]["alive"] and int(mine[0]["rss_mb"]) > 0, mine
-            # Real /proc VmSwap, checked for this process (pins the field) and
-            # the first with over 1MB out (pins the kB-to-MB divide).
+            # Real /proc VmSwap, for this process (pins the field) and the first with over 1MB
+            # out (pins the divide).
             def vmswap_kb(pid: int) -> int | None:
                 try:
                     status = Path(f"/proc/{pid}/status").read_text()
@@ -1620,8 +1614,8 @@ def self_check() -> None:
             # The ppid column: else the tool counts itself as part of a run.
             assert {os.getpid(), os.getppid()} <= own_process_tree(table)
 
-            # `./ri health <run>` names the run in its own args: the tool must
-            # not count itself. Not created, or later globs would see a run.
+            # `./ri health <run>` names the run in its own args and must not count itself. Not
+            # created, or later globs would see it.
             named = NESTED_SAMPLING_DIR / "named-by-argument"
             marker = str(named.resolve())
             self_named = [
@@ -1656,8 +1650,7 @@ def self_check() -> None:
             assert supervised([client], [client, shell]) is False
             assert supervised([client], [client, starter, {**shell, "alive": False}]) is False
             assert supervised([client], [client, starter, {**shell, "args": "systemd --user"}]) is False
-            # Nothing to ask of a run with no pool: a stopped run has none,
-            # and answering False there would warn about every finished run.
+            # A stopped run has no pool: False there would warn about every finished run.
             rank_only = {**stranger, "args": f"python3 polychord_wsclean.py --output-dir {marker}"}
             assert supervised([rank_only], [rank_only, shell]) is None
 
@@ -1715,8 +1708,8 @@ def self_check() -> None:
             assert report["completed"] == 4 and report["in_flight"] == 1, report
             assert report["dead_points"] == 3, report
 
-            # Packed records (round 93) are completed, not in flight, even
-            # with a kept dir beside one; timed by ended_epoch; torn tail ignored.
+            # Packed records (round 93) are completed, even with a kept dir beside one; timed
+            # by ended_epoch; torn tail ignored.
             with tempfile.TemporaryDirectory() as packed_tmp:
                 packed = Path(packed_tmp)
                 (packed / "evaluations" / "eval-0002-b").mkdir(parents=True)
@@ -1791,13 +1784,13 @@ def self_check() -> None:
             assert len(orphaned["warnings"]) == 1, orphaned["warnings"]
             assert "./ri resume r2d2-vlaa-20260101T000000Z" in orphaned["warnings"][0]
 
-            # The imager worker is 3.3GB of the run and none of its ranks:
-            # 4 ranks at 10MB, mpirun at 5MB, worker 3300.
+            # The imager worker is 3.3GB and no rank: 4 ranks at 10MB, mpirun at 5MB, worker
+            # 3300.
             assert report["processes"] == 6, report
             assert report["resident_mb"] == 3345, report
             assert "3.3GB resident over 6 processes" in aged, aged
-            # CPU is sampled over the same processes, so a busy worker shows as
-            # a busy core even while every rank sits in a collective.
+            # CPU covers the same processes, so a busy worker shows even while every rank sits
+            # in a collective.
             with_cpu = io_capture(describe(live, not_ranks + ranks,
                                            DEFAULT_STALE_SECONDS, {92: 0.9}))
             assert "0.9 of " in with_cpu and "cores busy" in with_cpu, with_cpu
@@ -2012,8 +2005,8 @@ def self_check() -> None:
             estimate = float(report["disk_bytes"])
             assert abs(estimate - truth) < 0.1 * truth, (estimate, truth)
 
-            # free_bytes stubbed: the arithmetic is under test. No forecast, so
-            # judged against the 39-minute age: 4h is fine, 18m warns.
+            # free_bytes stubbed. No forecast, so judged against the 39-minute age: 4h is fine,
+            # 18m warns.
             per_hour = float(report["disk_bytes_per_hour"])
             real_free = globals()["free_bytes"]
             try:
@@ -2268,8 +2261,8 @@ def self_check() -> None:
             fresh_client = [dict(p, args=str(p["args"]).replace(str(live.resolve()),
                                                                  str(fresh.resolve())))
                             for p in exec_client]
-            # An R2D2 search spends minutes here while its workers load their
-            # models, with no chains/ of its own yet - the STARTING case.
+            # An R2D2 search has no chains/ for minutes while its workers load their models:
+            # STARTING.
             starting = describe(fresh, fresh_client + launcher, 5.0)
             assert starting["status"] == "starting", starting
             assert io_capture(starting).splitlines()[0].endswith("  STARTING"), starting
@@ -2307,8 +2300,8 @@ def self_check() -> None:
             assert describe(live, [], 5.0)["warnings"] == []
             assert "next past" not in io_capture(describe(live, [], 5.0))
 
-            # Half a summary.json is stopped, not finished. Both real tears:
-            # mid-token, and after an evaluation's "}" (fools an "ends with }" test).
+            # Half a summary.json is stopped, not finished. Two real tears: mid-token, and
+            # after an evaluation's "}".
             for half in ('{\n  "evaluations": [\n    {\n      "eval',
                          '{\n  "evaluations": [\n    {\n      "eval_id": 1\n    }'):
                 (live / "summary.json").write_text(half)
@@ -2364,8 +2357,8 @@ def self_check() -> None:
             assert describe(quiet, quiet_ranks, DEFAULT_STALE_SECONDS,
                             all_but_one)["warnings"] == []
 
-            # A real spinner and an idle process in one interval. Bar 0.5, not
-            # 0.95, so a loaded host cannot fail it.
+            # A real spinner and an idle process. Bar 0.5, not 0.95, so a loaded host cannot
+            # fail it.
             assert cpu_busy_fractions([]) == {}
             spinner = subprocess.Popen([sys.executable, "-c", "while True: pass"])
             try:
@@ -2376,8 +2369,8 @@ def self_check() -> None:
             assert sampled.get(spinner.pid, 0) > 0.5, sampled
             assert sampled.get(os.getpid(), 1) < 0.5, sampled
 
-            # A run gone serial: still landing evaluations, so never stalled, but at a fraction
-            # of its throughput. Every other check passes it.
+            # A run gone serial still lands evaluations, so is never stalled; every other check
+            # passes it.
             collapsed = NESTED_SAMPLING_DIR / "r2d2-vlaa-20260101T020000Z"
             (collapsed / "chains").mkdir(parents=True)
             (collapsed / "chains" / "r2d2_vlaa.resume").write_text("")
@@ -2407,8 +2400,8 @@ def self_check() -> None:
             # Shown, never warned on.
             assert not any("throughput" in w for w in report["warnings"]), report
 
-            # The imager's side: it got 4x faster while arrivals got 5x slower,
-            # so ranks went idle (the live R2D2 search's real shape).
+            # The imager got 4x faster while arrivals got 5x slower, so ranks went idle (a real
+            # R2D2 search's shape).
             idle = NESTED_SAMPLING_DIR / "r2d2-vlaa-20260101T025900Z"
             (idle / "chains").mkdir(parents=True)
             (idle / "chains" / "r2d2_vlaa.resume").write_text("")
@@ -2427,20 +2420,20 @@ def self_check() -> None:
             serial = describe(idle, [], DEFAULT_STALE_SECONDS)
             assert float(serial["seconds_per_evaluation"]) == 20.0, serial
             assert float(serial["recent_seconds_per_evaluation"]) == 5.0, serial
-            # 3281 imaging s over 898 wall s = 3.65 of 8 ranks; last 50: 250 over 490. A ratio
-            # of medians would say 125% and 50%.
+            # 3281 imaging s over 898 wall s = 3.65 of 8 ranks; last 50: 250 over 490. Medians
+            # would say 125% and 50%.
             assert abs(float(serial["busy_ranks"]) - 3.654) < 0.01, serial
             assert abs(float(serial["recent_busy_ranks"]) - 0.510) < 0.01, serial
-            # With scratch a live run leaves no directory for an evaluation in flight, so the
-            # count comes from the duty; a stopped run's is its leftover directories.
+            # With scratch a live run leaves no directory for one in flight, so the count comes
+            # from the duty; a stopped run's from its directories.
             assert serial["in_flight"] == 0 and "0 abandoned" in io_capture(serial), serial
             flying = describe(idle, [], 1e9, jobs={idle.resolve().name: "RUNNING"})
             assert flying["in_flight"] == 1 and "1 in flight" in io_capture(flying), flying
             rendered_idle = io_capture(serial)
             assert "20.0s per evaluation, ranks 46% busy" in rendered_idle, rendered_idle
             assert "(last 50: 5.0s, 6% busy)" in rendered_idle, rendered_idle
-            # As a shape: an early 44.9s slice banks 22 x 20s, more than 8
-            # ranks had (the clamp); a late one 4 x 5s.
+            # An early 44.9s slice banks 22 x 20s, more than 8 ranks had (the clamp); a late
+            # one 4 x 5s.
             used = serial["occupancy"]
             assert used is not None, serial
             assert used["bar"][0] == HISTORY_LEVELS[-1], used
@@ -2471,15 +2464,14 @@ def self_check() -> None:
                 flat_memory
             assert ("memory    2.0GB peak imager memory, 16.0GB across 8 ranks\n"
                     in io_capture(flat_memory)), io_capture(flat_memory)
-            # A multi-node run.env records NS_MPI_PROCS per node (round 288):
-            # 4 on each of 2 nodes is the same 8 ranks, not 4 always busy.
+            # A multi-node run.env records NS_MPI_PROCS per node (round 288): 4 on each of 2
+            # nodes is 8 ranks.
             (half / "run.env").write_text("NS_MPI_PROCS=4\nNS_NODES=2\n")
             spread = describe(half, [], DEFAULT_STALE_SECONDS)
             assert spread["occupancy"] == steady, spread["occupancy"]
             assert ("16.0GB across 8 ranks\n" in io_capture(spread)
                     and "0 ranks of 8 on 2 nodes" in io_capture(spread)), io_capture(spread)
-            # A run whose rank count is not recorded has no denominator, so it
-            # gets no shape rather than one drawn against a guess.
+            # No recorded rank count, no denominator, so no shape rather than a guess.
             (half / "run.env").write_text("")
             no_procs = describe(half, [], DEFAULT_STALE_SECONDS)
             assert no_procs["occupancy"] is None
@@ -2521,8 +2513,8 @@ def self_check() -> None:
             assert history([now + i for i in range(HISTORY_BUCKETS)]) is None
             assert history([now] * 100) is None  # no span, no bins
 
-            # Killed inside its opening batch: the span is mtime granularity,
-            # so no rate or history rather than nonsense like "6176.5/min".
+            # Killed inside its opening batch: the span is mtime granularity, so no rate, not
+            # "6176.5/min".
             batch = NESTED_SAMPLING_DIR / "wsclean-vlaa-20260101T040000Z"
             (batch / "chains").mkdir(parents=True)
             for i in range(4 * HISTORY_BUCKETS):
@@ -2603,8 +2595,8 @@ def self_check() -> None:
             # It died before PolyChord's main loop, which no count shows.
             assert report["stage"] == "starting up", report
 
-            # Ranks finish in batches, so the median gap is ~0 and every
-            # inter-batch gap would be a stall; the cost floor prevents that.
+            # Ranks finish in batches, so the median gap is ~0; the cost floor stops every
+            # inter-batch gap being a stall.
             batched = NESTED_SAMPLING_DIR / "r2d2-vlaa-20260101T015000Z"
             (batched / "chains").mkdir(parents=True)
             for batch in range(11):
@@ -2669,8 +2661,8 @@ def self_check() -> None:
             printed = io_capture(by_hand)
             assert f"resumes   1 manual resume, last {stamp} resumed at 10" in printed, printed
             assert "self-healed" not in printed, printed
-            # Both kinds of hole: 15s of stall over 27s running is 56%, not 32% of wall clock.
-            # Kept apart: one stamp excuses any gap it touches.
+            # Both kinds of hole: 15s of stall over 27s running is 56%. Kept apart: one stamp
+            # excuses any gap it touches.
             both = NESTED_SAMPLING_DIR / "wsclean-vlaa-20260103T002000Z"
             (both / "chains").mkdir(parents=True)
             for i in range(10):
@@ -2751,8 +2743,8 @@ def self_check() -> None:
             assert fast_report["stall_threshold_seconds"] == MIN_STALL_GAP_SECONDS
             assert fast_report["stall_count"] == 0, fast_report
 
-            # Host swap, against the real /proc/meminfo: reported, never warned on, as it may
-            # date from days ago. No line on a host with no swap.
+            # Host swap, from the real /proc/meminfo: never warned on, as it may be days old.
+            # No line without swap.
             host = host_report()
             with_swap_host = dict(host, swap_total_mb=32768, swap_used_mb=5222)
             rendered_host = io.StringIO()
@@ -2872,8 +2864,8 @@ def self_check() -> None:
                 shutil.rmtree(target) if target.is_dir() else target.unlink()
                 assert not is_run_directory(stray), artifact
             shutil.rmtree(stray)
-            # A run with ranks outranks every newer one without: `live` is the oldest directory
-            # here. `ranks` carry its --output-dir; `processes` (a bare `sh`) nobody's.
+            # A run with ranks outranks every newer one without: `live` is the oldest
+            # directory. `processes` (a bare `sh`) are nobody's.
             processes = [{"pid": 4242, "alive": True, "elapsed_seconds": 1.0,
                           "cpu_seconds": 0.0, "rss_mb": 0, "args": "sh"}]
             assert resolve(None, ranks).name == live.name
@@ -2962,7 +2954,7 @@ def self_check() -> None:
             shutil.rmtree(newest)
 
             # Both forms must render and reach the right exit status. The host is stubbed
-            # healthy: this machine's memory is not under test.
+            # healthy.
             import contextlib
             import io
 

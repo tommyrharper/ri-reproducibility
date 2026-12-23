@@ -124,8 +124,7 @@ check(
 )
 
 check(
-    # No image build in front of it: the SIFs are whatever `./ri images
-    # import` last made, and the run script refuses to start without them.
+    # No image build first: the run script refuses to start without SIFs.
     "a search runs its script and nothing else",
     [["scripts/run-nested-sampling-r2d2.sh"]],
     plan("search", "r2d2")[1],
@@ -141,8 +140,7 @@ check(
 )
 
 check(
-    # Plot first: the report's comparisons page collects the figures on disk,
-    # so a report built before the plot would not show it.
+    # Plot first: the report's comparisons page collects the figures on disk.
     "--plot and --report follow a --then pair, in that order",
     [
         ["scripts/run-nested-sampling.sh"],
@@ -251,8 +249,8 @@ check(
 )
 
 with tempfile.TemporaryDirectory() as tui_tmp:
-    # ./ri tui runs a binary named for the sources it was built from, so point
-    # those sources somewhere writable rather than at the real tui/.
+    # ./ri tui runs a binary named for its sources, so point those somewhere writable, not at
+    # the real tui/.
     saved_tui = ri.TUI_DIR, ri.TUI_BUILD_DIR
     ri.TUI_DIR = tui_tmp
     ri.TUI_BUILD_DIR = str(Path(tui_tmp) / ".build")
@@ -324,8 +322,8 @@ check(
 )
 
 check(
-    # The summaries are written on the host because finding a run in progress
-    # reads its process table, which the rendering container does not have.
+    # Written on the host: finding a live run reads its process table, which the container
+    # lacks.
     "report --live writes the live summaries before the report is built",
     ({"LIVE": "1"},
      [["uv", "run", "scripts/live_runs.py"], ["scripts/generate-report.sh"]]),
@@ -509,8 +507,8 @@ check(
 )
 
 check(
-    # Neither is dropped: refusing the pair is the viewer's job, and a silently
-    # ignored run argument would plot a different run than the one named.
+    # The viewer refuses the pair; dropping the run argument would plot a different run than
+    # the one named.
     "plot gui --live with a named run leaves both for the viewer to refuse",
     [["uv", "run", "scripts/anesthetic-gui.py", "--live", "results/x"]],
     plan("plot", "gui", "--live", "results/x")[1],
@@ -563,8 +561,8 @@ def load_script(name):
 
 
 with tempfile.TemporaryDirectory() as tmp:
-    # Through a symlink on purpose: reproduces macOS's /var symlink, where a
-    # stray resolve() on a bare run name once broke only macOS.
+    # A symlink, like macOS's /var, where a stray resolve() on a bare run name broke only
+    # macOS.
     real = Path(tmp) / "real"
     real.mkdir()
     runs_dir = Path(tmp) / "runs"

@@ -11,16 +11,16 @@ source "${REPO_ROOT}/scripts/lib/defaults.sh"
 TARGET="${1:-all}"
 ns_require_sifs "${MEQTREES_SIF}" "${R2D2_SIF}" "${WSCLEAN_SIF}" "${POLYCHORD_SIF}"
 
-# The repo is bound at its own host path, as the pools bind it. Flags before the SIF are
-# apptainer's (`--env X=1`).
+# The repo is bound at its own path, as the pools bind it. Flags before the SIF are apptainer's
+# (`--env X=1`).
 image_run() {
   "${APPTAINER}" exec --pwd "${REPO_ROOT}" --bind "${REPO_ROOT}" "$@"
 }
 
 nested_sampling() { echo "${REPO_ROOT}/scripts/lib/nested_sampling/$1"; }
 
-# Python >=3.11 for tomllib (common.py). --no-project and --isolated ignore
-# pyproject.toml and any leftover .venv, so stdlib-only is enforced as in CI.
+# >=3.11 for tomllib. --no-project and --isolated ignore any .venv, so stdlib-only is enforced
+# as in CI.
 host_python() { uv run --no-project --isolated --python ">=3.11" python "$@"; }
 
 echo "=== host-side checks ==="

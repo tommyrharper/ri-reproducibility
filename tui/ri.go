@@ -39,8 +39,8 @@ type Run struct {
 	StartedLabel string            `json:"started_label"`
 	Settings     map[string]string `json:"settings"`
 	Space        []Param           `json:"parameter_space"`
-	// SpaceFromDefaults marks a Space borrowed from defaults.toml for a run that
-	// recorded none; it may not be the box the run actually used.
+	// SpaceFromDefaults marks a Space borrowed from defaults.toml, which may not be the box the
+	// run used.
 	SpaceFromDefaults bool `json:"parameter_space_from_defaults"`
 	// Preliminary marks a run scanned off disk, not yet listed by ./ri: only
 	// name and age are known.
@@ -151,8 +151,7 @@ var runArtifacts = []string{"run.env", "run.log", "summary.json", "evaluations",
 // runStamp matches the UTC timestamp a run's name ends with.
 var runStamp = regexp.MustCompile(`(\d{8}T\d{6}Z)$`)
 
-// scanRuns lists runs from a cheap readdir so the table fills at once; the
-// slower ./ri runs --json replaces these rows when it lands.
+// scanRuns lists runs from a cheap readdir, until the slower ./ri runs --json replaces them.
 func (r ri) scanRuns() []Run {
 	parent := filepath.Join(r.root, "results", "nested-sampling")
 	entries, err := os.ReadDir(parent)

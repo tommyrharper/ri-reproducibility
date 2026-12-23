@@ -80,8 +80,8 @@ done
 before="$(completed_evals "${OUT}")"
 [ "${before}" -ge "${KILL_AFTER_EVALS}" ] || fail "only ${before} evaluations after 120s; see ${OUT}.log"
 
-# The restart must adopt evaluations with no checkpoint to resume from.
-# Asserted so fixture drift past the first checkpoint is caught.
+# The restart must adopt evaluations with no checkpoint; catches fixture drift past the first
+# one.
 compgen -G "${OUT}/chains/*.resume" >/dev/null && {
   echo "FAIL: PolyChord already checkpointed at ${before} evaluations; lower KILL_AFTER_EVALS" >&2
   exit 1
@@ -120,8 +120,8 @@ ${health}"
 
 echo "self-heal: killed at ${before} evaluations, recovered and finished at ${after}"
 
-# Scenario two: a hang, caught only by _ns_stall_watchdog. Short timeout and
-# poll, same code path as the shipped defaults. See docs/robustness.md.
+# Scenario two: a hang, caught only by _ns_stall_watchdog, with a short timeout and poll
+# (docs/robustness.md).
 echo "self-heal: starting a second wsclean search in ${HUNG_OUT}"
 NS_STALL_POLL_SECONDS=2 "${REPO_ROOT}/ri" search wsclean \
   --nlive 20 --num-repeats 2 --mpi-procs 3 --retries 1 \
@@ -282,8 +282,8 @@ grep -qF "already finished" <<<"${again}" \
 
 echo "self-heal: killed unretried at ${resume_before} evaluations, resumed by hand and finished at ${resume_after}"
 
-# Scenario four: idle workers killed (the OOM killer's usual victim). Must be
-# retried in place: any restart is a failure.
+# Scenario four: idle workers killed (the OOM killer's usual victim). Must be retried in place,
+# with no restart.
 echo "self-heal: starting a fourth wsclean search in ${WORKER_OUT}"
 "${REPO_ROOT}/ri" search wsclean \
   --nlive 20 --num-repeats 2 --mpi-procs 3 --retries 1 \
@@ -343,8 +343,8 @@ sidecar_before="$(completed_evals "${SIDECAR_OUT}")"
 [ "${sidecar_before}" -ge "${KILL_AFTER_EVALS}" ] \
   || fail "only ${sidecar_before} evaluations after 120s; see ${SIDECAR_OUT}.log"
 
-# This run's own pool, found by its FIFO directory: one process group (start-sidecars.sh), so
-# it all goes together, as when the OOM killer takes it.
+# This run's own pool, by its FIFO directory: one process group (start-sidecars.sh), killed
+# together as the OOM killer does.
 sidecar_pgid="$(ps -o pgid= -p "$(pgrep -f -- "${SIDECAR_OUT}/.wsclean-workers\$" | head -1)" | tr -d ' ')"
 [ -n "${sidecar_pgid}" ] || fail "no wsclean pool running for ${SIDECAR_OUT}"
 echo "self-heal: killing the wsclean pool (process group ${sidecar_pgid}) at ${sidecar_before} evaluations"

@@ -87,8 +87,8 @@ def check_bounds_scale_with_the_measurement_set() -> None:
         f"({common.predict_wait_seconds(9)}s to "
         f"{common.predict_wait_seconds(MOST_TIME_SAMPLES)}s); it is scalar in all but name"
     )
-    # The rank's bound has a large fixed base, so it grows slower than the
-    # worker's; its headroom must still cover every extra worker predict second.
+    # The rank's bound grows slower than the worker's, but must still cover every extra predict
+    # second.
     for n_times in (*MEASURED_PREDICT_SECONDS, MOST_TIME_SAMPLES):
         grew = common.simulate_reply_timeout(n_times) - common.simulate_reply_timeout(9)
         allowed = common.WORKER_PREDICT_ATTEMPTS * (

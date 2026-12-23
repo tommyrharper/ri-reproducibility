@@ -41,8 +41,7 @@ OUT_SIDE = REPO_ROOT / "reports" / "merged-r2d2-wsclean-likelihood-side-by-side.
 # latex/notes.tex includes.
 GALLERY_DIR = REPO_ROOT / "reports" / "likelihood-comparisons"
 PLOT_KW = {"kind": "kde", "ncompress": False}
-# One colour per imager wherever it is drawn, so the two overlay panels differ
-# only in which posterior is on top.
+# One colour per imager, so the overlay panels differ only in which posterior is on top.
 COLORS = {"WSClean": "C0", "R2D2": "C1"}
 IMAGERS = {"wsclean": "WSClean", "r2d2": "R2D2"}
 # Not the whole polychord block: runs differing only in seed, rank count or synchronicity are
@@ -110,8 +109,8 @@ def candidate_runs(merged_only: bool = True) -> list[tuple[Path, dict]]:
 
 
 def latest_comparable_pair(merged_only: bool = True) -> tuple[Path, dict, Path, dict]:
-    """The newest R2D2 and WSClean run that searched the same space the same way. Names carry a
-    UTC timestamp, so newest is the largest."""
+    """The newest R2D2 and WSClean run that searched the same space the same way; names carry a
+    UTC timestamp."""
     groups: dict[str, dict[str, list[tuple[Path, dict]]]] = defaultdict(
         lambda: {"r2d2": [], "wsclean": []}
     )
@@ -178,9 +177,7 @@ def pyplot():
 
 
 def legend_order(labels, colors=COLORS):
-    """Labels in a fixed order, so the two overlay panels' legends match.
-
-    Unrecognised labels go last, in their original order."""
+    """Labels in a fixed order, so both panels' legends match; unrecognised ones last."""
     known = [name for name in colors if name in labels]
     return known + [name for name in labels if name not in colors]
 

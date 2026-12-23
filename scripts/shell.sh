@@ -36,8 +36,7 @@ case "${1:-}" in
       "${MEQTREES_SIF}"
     ;;
   polychord)
-    # The repo at its host path with the working tree's nested_sampling over
-    # the baked copy, the way a run sees it.
+    # The working tree's nested_sampling over the baked copy, as a run sees it.
     ns_require_sifs "${POLYCHORD_SIF}"
     "${APPTAINER}" shell --pwd "${REPO_ROOT}" \
       --bind "${REPO_ROOT}" \

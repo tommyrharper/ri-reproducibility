@@ -13,8 +13,8 @@ source "${REPO_ROOT}/scripts/lib/progress-bar.sh"
 ns_require_sifs "${MEQTREES_SIF}" "${WSCLEAN_SIF}" "${POLYCHORD_SIF}"
 ns_warn_stale_wsclean_sif "${WSCLEAN_SIF}"
 
-# Inside a Slurm job this is the allocation. GNU nproc honours OMP_NUM_THREADS, which CSD3's
-# login exports as 1 and sbatch carries in.
+# In a Slurm job, the allocation. GNU nproc honours OMP_NUM_THREADS, which CSD3's login exports
+# as 1.
 HOST_CPUS="$(env -u OMP_NUM_THREADS -u OMP_THREAD_LIMIT nproc)"
 # shellcheck source=scripts/lib/rank-budget.sh
 . "${REPO_ROOT}/scripts/lib/rank-budget.sh"
@@ -46,8 +46,8 @@ else
 fi
 
 write_run_config "${OUTPUT_DIR}" wsclean
-# One FIFO pair per rank per worker kind, under the run directory so pools and ranks see them
-# at the same path.
+# One FIFO pair per rank per worker kind, in the run directory so pools and ranks share the
+# path.
 SIMULATE_FIFO_DIR="${OUTPUT_DIR}/.simulate-workers"
 WSCLEAN_FIFO_DIR="${OUTPUT_DIR}/.wsclean-workers"
 rm -rf "${SIMULATE_FIFO_DIR}" "${WSCLEAN_FIFO_DIR}"
@@ -121,8 +121,8 @@ RUN_COMMAND=(
   OMP_NUM_THREADS=1
   OPENBLAS_NUM_THREADS=1
   OMPI_MCA_pml=ob1
-  # mpirun forks every rank itself. Inside a Slurm job Open MPI would read the job's task count
-  # (one) as the slot count and refuse -np.
+  # mpirun forks every rank itself; in a Slurm job Open MPI would take the task count (one) as
+  # slots and refuse -np.
   OMPI_MCA_ras=^slurm
   OMPI_MCA_plm=^slurm
   "${APPTAINER}" exec --pwd "${REPO_ROOT}"
@@ -131,8 +131,8 @@ RUN_COMMAND=(
   "${POLYCHORD_SIF}"
   mpirun
   --use-hwthread-cpus
-  # Each rank pins itself and its two workers to one CPU (pin_rank_cpu() in
-  # common.py); Open MPI's own per-socket binding would hide most CPUs from it.
+  # pin_rank_cpu() (common.py) pins each rank and its workers; Open MPI's per-socket binding
+  # would hide most CPUs from it.
   --bind-to none
   ${NS_MPI_OVERSUBSCRIBE:+--oversubscribe}
   -np "${NS_MPI_PROCS}"
@@ -161,8 +161,8 @@ run_with_retries "${NS_RETRIES}" "${OUTPUT_DIR}" "${NS_MAX_NDEAD}" "${NS_NLIVE}"
 # Best effort: never fail a finished run over it.
 uv run scripts/bench.py record "${OUTPUT_DIR}" || true
 
-# Pools first: once the ranks let go of the FIFOs their loops start workers again, which write
-# pid files into the directory being removed.
+# Pools first: once the ranks let go of the FIFOs, their loops write pid files into the
+# directory being removed.
 _sidecar_remove
 rm -rf "${SIMULATE_FIFO_DIR}" "${WSCLEAN_FIFO_DIR}"
 echo "OK: nested-sampling output in ${OUTPUT_DIR}"

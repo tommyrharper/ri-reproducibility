@@ -103,8 +103,8 @@ type model struct {
 	height int
 }
 
-// What the form can launch: one imager, or one then the other via `./ri search
-// --then`, so they never share the host (docs/nested-sampling-throughput.md).
+// One imager, or one then the other via `./ri search --then`, so they never share the host
+// (docs/nested-sampling-throughput.md).
 var targets = []target{
 	{first: "wsclean"},
 	{first: "r2d2"},
