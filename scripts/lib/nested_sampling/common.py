@@ -15,7 +15,7 @@ import sys
 import threading
 import time
 import traceback
-from collections.abc import Callable
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
 from functools import cache, lru_cache
 from pathlib import Path
@@ -1447,16 +1447,26 @@ def _record_reader(evaluations_dir: Path) -> tuple[list[str], Any, dict[str, Pat
     return sorted(paths.keys() | packed.keys()), read, paths
 
 
+def read_all(read: Callable, items: Iterable) -> Iterator:
+    """read(item) for each item, moving to a thread pool once reads prove slow."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    items = iter(items)
+    slow_after = time.monotonic() + SLOW_READ_GRACE_SECONDS
+    for item in items:
+        yield read(item)
+        slow_after += SLOW_READ_SECONDS
+        if time.monotonic() > slow_after:
+            with ThreadPoolExecutor(RECORD_READ_THREADS) as pool:
+                yield from pool.map(read, items)
+
+
 def _read_records(names: list[str], read: Any, files: dict[str, Path]) -> list[dict[str, Any] | None]:
     """read() of each name. Packed names skip the pool: json.loads holds the GIL (round
     268)."""
-    from concurrent.futures import ThreadPoolExecutor
-
     on_disk = [name for name in names if name in files]
-    with ThreadPoolExecutor(RECORD_READ_THREADS) as pool:
-        pending = pool.map(read, on_disk)  # submitted now, run while this thread parses
-        records = {name: read(name) for name in names if name not in files}
-        records.update(zip(on_disk, pending))
+    records = dict(zip(on_disk, read_all(read, on_disk)))
+    records.update((name, read(name)) for name in names if name not in files)
     return [records[name] for name in names]
 
 
@@ -1537,17 +1547,14 @@ RECORD_PACK_SECONDS = 15.0
 
 def pack_flat_records(evaluations_dir: Path) -> int:
     """Pack every flat record on disk now; how many lines it appended."""
-    from concurrent.futures import ThreadPoolExecutor
-
     flat = [path for path in evaluation_record_paths(evaluations_dir).values()
             if path.parent == evaluations_dir]
     if not flat:
         # An appending run (round 240): a pass would hold the pack's lock, and every rank's
         # append, for nothing.
         return 0
-    with ThreadPoolExecutor(RECORD_READ_THREADS) as pool:
-        records = dict(zip((path.name.removesuffix(RECORD_SUFFIX) for path in flat),
-                           pool.map(read_evaluation_record, flat)))
+    records = dict(zip((path.name.removesuffix(RECORD_SUFFIX) for path in flat),
+                       read_all(read_evaluation_record, flat)))
     return pack_evaluation_records(
         evaluations_dir, {name: record for name, record in records.items() if record is not None},
         fold_nodes=False)
@@ -1602,6 +1609,10 @@ def read_evaluation_record(metrics_path: Path) -> dict[str, Any] | None:
 # A cold read is ~86ms on CSD3's Lustre, ~2h for 71k evaluations serially; 32 threads read one
 # every ~2ms.
 RECORD_READ_THREADS = 32
+# A local read is ~0.01ms, and threads make it 20 times slower: they fight over the
+# interpreter lock.
+SLOW_READ_SECONDS = 1e-3
+SLOW_READ_GRACE_SECONDS = 0.05
 
 
 def read_evaluation_records(evaluations_dir: Path) -> list[tuple[Path, dict[str, Any] | None]]:
@@ -2045,6 +2056,14 @@ def adopt_completed_evaluations(
 def self_check_resume_adoption() -> None:
     import tempfile
 
+    # Slow reads move to threads, quick ones stay in this one, and none is lost or moved.
+    for pause in (0.0, 5 * SLOW_READ_SECONDS):
+        got = list(read_all(
+            lambda item, pause=pause: (time.sleep(pause), item, threading.current_thread())[1:],
+            range(100)))
+        assert [item for item, _ in got] == list(range(100)), got
+        assert (got[-1][1] is threading.current_thread()) == (pause == 0), (pause, got[-1])
+
     with tempfile.TemporaryDirectory() as tmp:
         evaluations_dir = Path(tmp)
         params = {"channel_count": 2, "noise_seed": 7}
@@ -2206,7 +2225,6 @@ def self_check_resume_adoption() -> None:
         assert [r["eval_id"] for r in load_evaluations_from_dir(evaluations_dir)] == [1, 2, 4, 5, 6, 7]
         # A record still queued at the end goes into the pack, never its own file (round 234),
         # with the flat writer too.
-        import threading
 
         _WRITTEN_RECORDS.clear()
         os.environ["NS_RECORD_APPEND"] = "0"

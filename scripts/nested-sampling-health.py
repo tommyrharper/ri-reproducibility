@@ -353,19 +353,20 @@ RECORD_READ_THREADS = 32
 # A cold Lustre record costs ~34ms, under 1ms with the pool (round 116). A local one costs
 # ~0.01ms, and threads make it 20 times slower: they fight over the interpreter lock.
 SLOW_READ_SECONDS = 1e-3
-SLOW_READ_SAMPLE = 32
+SLOW_READ_GRACE_SECONDS = 0.05
 
 
 def read_all(read: Callable, names: Iterable[str]) -> Iterator:
     """read(name) for each name, moving to a thread pool once reads prove slow."""
     names = iter(names)
-    start = time.monotonic()
-    for count, name in enumerate(names, 1):
+    slow_after = time.monotonic() + SLOW_READ_GRACE_SECONDS
+    for name in names:
         yield read(name)
-        if (count % SLOW_READ_SAMPLE == 0
-                and time.monotonic() - start > count * SLOW_READ_SECONDS):
+        slow_after += SLOW_READ_SECONDS
+        if time.monotonic() > slow_after:
             with ThreadPoolExecutor(RECORD_READ_THREADS) as pool:
                 yield from pool.map(read, names)
+
 
 ENDED_EPOCH_PATTERN = re.compile(r'"ended_epoch":\s*([0-9.eE+-]+)')
 
@@ -1727,12 +1728,12 @@ def self_check() -> None:
 
             # Slow reads move to threads, quick ones stay in this one, and none is lost or moved.
             main_thread = threading.current_thread()
-            for pause in (0.0, 2 * SLOW_READ_SECONDS):
+            for pause in (0.0, 5 * SLOW_READ_SECONDS):
                 read = list(read_all(
                     lambda name, pause=pause: (time.sleep(pause), name, threading.current_thread())[1:],
-                    [str(i) for i in range(3 * SLOW_READ_SAMPLE)]))
+                    [str(i) for i in range(100)]))
                 assert [name for name, _ in read] == [str(i) for i in range(len(read))], read
-                assert len(read) == 3 * SLOW_READ_SAMPLE, len(read)
+                assert len(read) == 100, len(read)
                 assert (read[-1][1] is main_thread) == (pause == 0), (pause, read[-1])
 
             # Packed records (round 93) are completed, even with a kept dir beside one; timed
