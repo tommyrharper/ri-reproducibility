@@ -13,7 +13,9 @@ import re
 import statistics
 import subprocess
 import sys
+import threading
 import time
+from collections.abc import Callable, Iterable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import NamedTuple
@@ -341,13 +343,29 @@ def free_bytes(path: Path) -> tuple[int, int] | None:
 class Evaluation(NamedTuple):
     when: float
     failed: bool
-    path: Path
+    path: str
     wall_seconds: float | None
     peak_memory_bytes: float | None
 
 
 # Lustre reads are latency-bound, so a fixed pool, not one sized from the core count.
 RECORD_READ_THREADS = 32
+# A cold Lustre record costs ~34ms, under 1ms with the pool (round 116). A local one costs
+# ~0.01ms, and threads make it 20 times slower: they fight over the interpreter lock.
+SLOW_READ_SECONDS = 1e-3
+SLOW_READ_SAMPLE = 32
+
+
+def read_all(read: Callable, names: Iterable[str]) -> Iterator:
+    """read(name) for each name, moving to a thread pool once reads prove slow."""
+    names = iter(names)
+    start = time.monotonic()
+    for count, name in enumerate(names, 1):
+        yield read(name)
+        if (count % SLOW_READ_SAMPLE == 0
+                and time.monotonic() - start > count * SLOW_READ_SECONDS):
+            with ThreadPoolExecutor(RECORD_READ_THREADS) as pool:
+                yield from pool.map(read, names)
 
 ENDED_EPOCH_PATTERN = re.compile(r'"ended_epoch":\s*([0-9.eE+-]+)')
 
@@ -389,14 +407,15 @@ def evaluation_scan(run_dir: Path, procs: int = 0,
     packed = packed_records(evaluations)
 
     def _read(name: str) -> tuple[Evaluation | None, int]:
-        entry = evaluations / name
-        metrics = evaluations / f"{name}.json" if name in flat else entry / "metrics.json"
+        entry = f"{evaluations}/{name}"  # not a Path: that is a third of the scan (#150)
+        metrics = f"{entry}.json" if name in flat else f"{entry}/metrics.json"
         record = None
         try:
             if name in packed and name not in flat:
                 when, text = packed[name]
             else:
-                when, text = metrics.stat().st_mtime, metrics.read_text()
+                with open(metrics) as f:
+                    when, text = os.fstat(f.fileno()).st_mtime, f.read()
         except OSError:
             pass  # in flight, or a leftover the next run will sweep
         else:
@@ -409,19 +428,17 @@ def evaluation_scan(run_dir: Path, procs: int = 0,
         if name not in dirs:
             return record, 0
         try:
-            return record, len((entry / "meqserver-wedged.log").read_text().splitlines())
+            with open(f"{entry}/meqserver-wedged.log") as f:
+                return record, len(f.read().splitlines())
         except OSError:
             return record, 0
 
-    # A cold Lustre record costs ~34ms serially, minutes for a 20k-record run; 32 threads bring
-    # it under 1ms (round 116).
     names = flat | dirs | packed.keys()
     directories = len(names)
-    with ThreadPoolExecutor(RECORD_READ_THREADS) as pool:
-        for record, wedged in pool.map(_read, names):
-            if record is not None:
-                records.append(record)
-            wedged_lines += wedged
+    for record, wedged in read_all(_read, names):
+        if record is not None:
+            records.append(record)
+        wedged_lines += wedged
     records.sort()
     times = [r.when for r in records]
     failed = sum(1 for r in records if r.failed)
@@ -496,7 +513,7 @@ def evaluation_scan(run_dir: Path, procs: int = 0,
     # Sample across the run: parameter-dependent sizes drift as sampling narrows;
     # deterministic strides keep unchanged readings stable.
     stride = max(1, len(records) // DISK_SAMPLE)
-    sample = [r.path for r in records[::stride]]
+    sample = [Path(r.path) for r in records[::stride]]
     per_evaluation = (statistics.mean(_evaluation_bytes(where) for where in sample)
                       if sample else None)
     rate = (len(times) * 60 / span if span >= MIN_RATE_SPAN_SECONDS else None)
@@ -1707,6 +1724,16 @@ def self_check() -> None:
             assert "next past ~7" in aged, aged
             assert report["completed"] == 4 and report["in_flight"] == 1, report
             assert report["dead_points"] == 3, report
+
+            # Slow reads move to threads, quick ones stay in this one, and none is lost or moved.
+            main_thread = threading.current_thread()
+            for pause in (0.0, 2 * SLOW_READ_SECONDS):
+                read = list(read_all(
+                    lambda name, pause=pause: (time.sleep(pause), name, threading.current_thread())[1:],
+                    [str(i) for i in range(3 * SLOW_READ_SAMPLE)]))
+                assert [name for name, _ in read] == [str(i) for i in range(len(read))], read
+                assert len(read) == 3 * SLOW_READ_SAMPLE, len(read)
+                assert (read[-1][1] is main_thread) == (pause == 0), (pause, read[-1])
 
             # Packed records (round 93) are completed, even with a kept dir beside one; timed
             # by ended_epoch; torn tail ignored.
