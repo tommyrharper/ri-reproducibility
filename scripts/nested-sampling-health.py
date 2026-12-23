@@ -117,11 +117,9 @@ def process_table() -> list[dict[str, object]]:
 
 
 def queued_jobs() -> dict[str, str]:
-    """Run name -> job state for the jobs this site's scheduler holds.
-
-    A site that submits names a job after its run directory, and the job's
-    processes are on a node this host cannot see (scripts/lib/sites.py).
-    """
+    """Run name -> job state for the jobs this site's scheduler holds, which it names after the
+    run directory (scripts/lib/sites.py): their processes are on a node this host cannot
+    see."""
     sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
     from sites import queued_jobs as site_queued_jobs
 
@@ -356,9 +354,8 @@ ENDED_EPOCH_PATTERN = re.compile(r'"ended_epoch":\s*([0-9.eE+-]+)')
 
 
 def packed_records(evaluations: Path) -> dict[str, tuple[float, str]]:
-    """{name: (when it ended, record text)} from evaluations/records.jsonl,
-    and before it a multi-node run's records.<host>.jsonl (round 290),
-    without a torn last line if a killed writer left one."""
+    """{name: (when it ended, record text)} from evaluations/records.jsonl and, before it
+    exists, a multi-node run's records.<host>.jsonl (round 290), without a torn last line."""
     packed = {}
     for path in [*sorted(evaluations.glob("records.*.jsonl")), evaluations / "records.jsonl"]:
         try:
@@ -379,9 +376,8 @@ def evaluation_scan(run_dir: Path, procs: int = 0,
     evaluations = run_dir / "evaluations"
     records: list[Evaluation] = []
     wedged_lines = 0
-    # A record is eval-*.json beside the dir of what the evaluation keeps
-    # (round 92), or eval-*/metrics.json in runs from before; a dir with
-    # neither is in flight, or a leftover the next run will sweep.
+    # A record is eval-*.json beside its dir (round 92), or in older runs eval-*/metrics.json;
+    # a dir with neither is in flight, or a leftover.
     try:
         listed = list(os.scandir(evaluations))
     except OSError:
@@ -418,9 +414,8 @@ def evaluation_scan(run_dir: Path, procs: int = 0,
         except OSError:
             return record, 0
 
-    # Threaded like common.py's record reader: serially, a cold Lustre
-    # record cost ~34ms here, so a 20k-record live run took minutes to
-    # report; 32 threads bring it under 1ms a record (round 116).
+    # Threaded: serially, a cold Lustre record cost ~34ms, minutes for a 20k-record live run;
+    # 32 threads bring it under 1ms (round 116).
     names = flat | dirs | packed.keys()
     directories = len(names)
     with ThreadPoolExecutor(RECORD_READ_THREADS) as pool:
@@ -641,8 +636,8 @@ def _setting(run_env: dict[str, str], key: str) -> int | None:
 
 
 def total_ranks(run_env: dict[str, str]) -> int | None:
-    """The search's ranks: run.env's NS_MPI_PROCS is per node, and NS_NODES is
-    there only when above 1 (round 288), so a 2 x 38 run is 76, not 38."""
+    """The search's ranks: run.env's NS_MPI_PROCS is per node, and NS_NODES is there only when
+    above 1 (round 288)."""
     procs = _setting(run_env, "NS_MPI_PROCS")
     return procs * max(_setting(run_env, "NS_NODES") or 1, 1) if procs else None
 
@@ -725,8 +720,7 @@ def supervised(owned: list[dict[str, object]],
         return None
     alive = {int(p["pid"]): p for p in processes if p["alive"]}
     # A pool's shell sits under the `Apptainer runtime parent`, and that under the run script;
-    # its own subshells are one hop further down. With the run script gone, the pool is left on
-    # init or a subreaper.
+    # with that gone, it is left on init or a subreaper.
     for pool in pools:
         pid = int(pool.get("ppid", 0) or 0)
         for _ in range(4):
@@ -835,9 +829,8 @@ def describe(run_dir: Path, processes: list[dict[str, object]],
     if swapped is None:
         swapped = swap_mb([int(p["pid"]) for p in owned])
     swapped_mb = sum(swapped.get(int(p["pid"]), 0) for p in owned)
-    # More on disk than in memory means it must page back in before working.
-    # Self-relative, not a GB threshold: healthy workers keep ~70MB of cold
-    # pages swapped, which costs nothing.
+    # More on disk than in memory means it must page back in first. Not a GB threshold: healthy
+    # workers keep ~70MB of cold pages swapped.
     paged_out = [p for p in owned
                  if swapped.get(int(p["pid"]), 0) > max(int(p["rss_mb"]), PAGED_OUT_MB)]
     tail = log_tail(run_dir)
@@ -856,9 +849,8 @@ def describe(run_dir: Path, processes: list[dict[str, object]],
     elif job == "PENDING":
         status = "queued"
     elif job is not None:
-        # The job is running on a compute node whose processes this login
-        # node cannot see; the run directory is on the shared filesystem, so
-        # what it has written says whether the run is moving.
+        # On a compute node, whose processes this host cannot see; what the run has written
+        # says whether it is moving.
         status = ("starting" if run_stage == "starting up"
                   else "stalled" if idle is not None and idle > stale_seconds
                   else "healthy")
@@ -954,9 +946,8 @@ def describe(run_dir: Path, processes: list[dict[str, object]],
             f"read this run - ./ri resume {resume_target(run_dir)} rewrites it from "
             "the evaluations already on disk"
         )
-    # The shared TensorRT server dying leaves a GPU search right but at CPU
-    # speed (14.9 against 100 evals/s in round 219), and nothing but the rate
-    # shows it. The pool parent records it in r2d2-engine.txt.
+    # With the shared TensorRT server dead, a GPU search stays right but at CPU speed (14.9
+    # against 100 evals/s in round 219). The pool parent records it in r2d2-engine.txt.
     if status != "finished":
         engine = run_dir / "r2d2-engine.txt"
         fallback = next((line for line in (engine.read_text(errors="replace").splitlines()
@@ -976,9 +967,8 @@ def describe(run_dir: Path, processes: list[dict[str, object]],
             "its containers, but nothing is left to restart it if it dies (./ri resume "
             f"{resume_target(run_dir)} after it does) or to remove the sidecars when it stops"
         )
-    # All but one (rank 0 is PolyChord's administrator), and only once nothing
-    # has landed: a healthy run's spin count swings from 1 to 15 between
-    # phases, but no working phase goes a minute with nothing completed.
+    # All but one (rank 0 is PolyChord's administrator), and only once nothing has landed: no
+    # working phase goes a minute with nothing completed.
     if ranks and spinning >= max(1, len(ranks) - 1) and idle is not None \
             and idle > SPIN_IDLE_SECONDS:
         warnings.append(
@@ -986,9 +976,8 @@ def describe(run_dir: Path, processes: list[dict[str, object]],
             f"completed in {idle:.0f}s - the signature of every rank spinning in "
             "one MPI collective"
         )
-    # Throughput dips are shown, not warned on: they heal themselves (see
-    # docs/run-health.md, "activity"). A tenth, not less: a few percent is
-    # ordinary cost spread; the deadlock this catches cost 23-27%.
+    # Dips heal themselves (docs/run-health.md, "activity"), so only a tenth warns: a few
+    # percent is ordinary cost spread; the deadlock this catches cost 23-27%.
     if float(scan["stall_fraction"]) > 0.10:
         warnings.append(
             f"{scan['stall_fraction']:.0%} of running time lost to gaps over "
@@ -1240,9 +1229,8 @@ def render(run: dict[str, object]) -> None:
                        f"{format_elapsed(float(past['bucket_seconds']))} slice")))
     cost = run["seconds_per_evaluation"]
     if cost is not None:
-        # As a percentage of the run's ranks, clamped: an evaluation is banked when it finishes
-        # but spent its cost before, so a window can hold more imaging seconds than
-        # rank-seconds and print "23 of 16".
+        # A percentage of the run's ranks, clamped: an evaluation is banked when it finishes,
+        # so a window can hold more imaging seconds than rank-seconds.
         procs = total_ranks(settings) or (str(run["ranks"]) or "")
         def _busy(value: object) -> str:
             if value is None or not str(procs).isdigit() or int(procs) <= 0:
@@ -1315,9 +1303,8 @@ def render(run: dict[str, object]) -> None:
                       + (f", {run['cores_busy']:.1f}"
                          + (f" of {cores}" if cores else "")
                          + " cores busy" if run["cores_busy"] else "")))
-    # Per-rank imager peak, checked against rank-budget.sh's MB-per-rank so a
-    # footprint drift shows before an OOM kill. Recent value only when it has
-    # moved materially; normally it is flat.
+    # Per-rank imager peak against rank-budget.sh's MB-per-rank, so a drift shows before an OOM
+    # kill. Recent value only when it has moved materially.
     peak = run["peak_memory_bytes"]
     if peak:
         across = ""
@@ -1530,8 +1517,8 @@ def report_once(args: argparse.Namespace) -> int:
         directories = [resolve(args.run, processes)]
     else:
         directories = default_directories(processes, jobs)
-    # One sample interval for all runs: only a run with live processes is sampled. Everything
-    # the run owns, not only its ranks, which wait while the imager workers do the work.
+    # Only live runs are sampled, over one interval. Everything the run owns: its ranks wait
+    # while the imager workers work.
     busy = cpu_busy_fractions(
         [int(p["pid"]) for d in directories for p in run_processes(d, processes)])
     # Before the runs, not after: the host's memory-pressure reading is what
@@ -1926,9 +1913,9 @@ def self_check() -> None:
             # No wait is today.
             assert re.fullmatch(r"\d\d:\d\d", format_clock(0.0)), format_clock(0.0)
 
-            # Carry the count past the checkpoint: 50 evaluations bought 200
-            # dead points, so 10 more are worth 40. Rounded (truncation pins a
-            # slow run), and no division by zero at either end.
+            # Carry the count past the checkpoint: 50 evaluations bought 200 dead points, so 10
+            # more are worth 40. Rounded (truncation pins a slow run), and never divides by
+            # zero.
             assert dead_points_now(200, 60, 49) == 245, dead_points_now(200, 60, 49)
             assert dead_points_now(200, 60, 50) == 240, dead_points_now(200, 60, 50)
             assert dead_points_now(0, 60, 50) == 0
@@ -2054,8 +2041,8 @@ def self_check() -> None:
             # Megabytes, not "0.0GB".
             assert "MB written" in ended, ended
 
-            # A forecast replaces the age: 4h of space is fine 12m from the end,
-            # not 40h from it. Stubbed totals derive from the run's own span.
+            # A forecast replaces the age: 4h of space is fine 12m from the end, not 40h from
+            # it.
             span = float(short["span_seconds"])
             real_forecast = globals()["evidence_forecast"]
 
@@ -2290,8 +2277,8 @@ def self_check() -> None:
             dead_start = describe(fresh, launcher, 5.0)
             assert dead_start["status"] == "stopped", dead_start
             assert any("./ri resume" in w for w in dead_start["warnings"]), dead_start
-            # On a login node the job's processes are on another host, so the queue says
-            # whether the run is going and the shared filesystem how well.
+            # On a login node the queue says whether the run is going and the shared filesystem
+            # how well.
             try:
                 queued_jobs = lambda: {live.name: "RUNNING"}  # noqa: E731
                 remote = describe(live, [], 5.0)
@@ -2389,9 +2376,8 @@ def self_check() -> None:
             assert sampled.get(spinner.pid, 0) > 0.5, sampled
             assert sampled.get(os.getpid(), 1) < 0.5, sampled
 
-            # A run that has gone serial: still landing evaluations, so never
-            # idle long enough to look stalled, but at a fraction of its own
-            # throughput. Every other check here passes it.
+            # A run gone serial: still landing evaluations, so never stalled, but at a fraction
+            # of its throughput. Every other check passes it.
             collapsed = NESTED_SAMPLING_DIR / "r2d2-vlaa-20260101T020000Z"
             (collapsed / "chains").mkdir(parents=True)
             (collapsed / "chains" / "r2d2_vlaa.resume").write_text("")
@@ -2441,13 +2427,12 @@ def self_check() -> None:
             serial = describe(idle, [], DEFAULT_STALE_SECONDS)
             assert float(serial["seconds_per_evaluation"]) == 20.0, serial
             assert float(serial["recent_seconds_per_evaluation"]) == 5.0, serial
-            # 3281 imaging s over 898 wall s = 3.65 of 8 ranks; last 50: 250
-            # over 490. A ratio of medians would say 125% and 50%.
+            # 3281 imaging s over 898 wall s = 3.65 of 8 ranks; last 50: 250 over 490. A ratio
+            # of medians would say 125% and 50%.
             assert abs(float(serial["busy_ranks"]) - 3.654) < 0.01, serial
             assert abs(float(serial["recent_busy_ranks"]) - 0.510) < 0.01, serial
-            # With scratch a live run leaves no directory for an evaluation it
-            # is holding, so the count comes from the duty instead; a stopped
-            # run's is still its leftover directories.
+            # With scratch a live run leaves no directory for an evaluation in flight, so the
+            # count comes from the duty; a stopped run's is its leftover directories.
             assert serial["in_flight"] == 0 and "0 abandoned" in io_capture(serial), serial
             flying = describe(idle, [], 1e9, jobs={idle.resolve().name: "RUNNING"})
             assert flying["in_flight"] == 1 and "1 in flight" in io_capture(flying), flying
@@ -2684,9 +2669,8 @@ def self_check() -> None:
             printed = io_capture(by_hand)
             assert f"resumes   1 manual resume, last {stamp} resumed at 10" in printed, printed
             assert "self-healed" not in printed, printed
-            # Both kinds of hole: 15s of stall over 27s running is 56%, not
-            # 32% of wall clock. Kept apart, as one stamp excuses any gap it
-            # touches.
+            # Both kinds of hole: 15s of stall over 27s running is 56%, not 32% of wall clock.
+            # Kept apart: one stamp excuses any gap it touches.
             both = NESTED_SAMPLING_DIR / "wsclean-vlaa-20260103T002000Z"
             (both / "chains").mkdir(parents=True)
             for i in range(10):
@@ -2767,9 +2751,8 @@ def self_check() -> None:
             assert fast_report["stall_threshold_seconds"] == MIN_STALL_GAP_SECONDS
             assert fast_report["stall_count"] == 0, fast_report
 
-            # Host swap, against the real /proc/meminfo: reported, never warned on, because it
-            # may date from days ago; the per-run warning above says whose pages are out. No
-            # line at all on a host with no swap.
+            # Host swap, against the real /proc/meminfo: reported, never warned on, as it may
+            # date from days ago. No line on a host with no swap.
             host = host_report()
             with_swap_host = dict(host, swap_total_mb=32768, swap_used_mb=5222)
             rendered_host = io.StringIO()
@@ -2782,9 +2765,7 @@ def self_check() -> None:
             with contextlib.redirect_stdout(rendered_host):
                 render_host(no_swap_host)
             assert "swap" not in rendered_host.getvalue(), rendered_host.getvalue()
-            # SwapTotal minus SwapFree, in that direction: reporting the free
-            # half as "used" would read as a host under pressure on an idle
-            # one, and as an idle one under pressure.
+            # SwapTotal minus SwapFree, not the free half as "used".
             real = host_report()
             total, free = meminfo_mb("SwapTotal"), meminfo_mb("SwapFree")
             assert real["swap_total_mb"] == total, real
@@ -2892,14 +2873,13 @@ def self_check() -> None:
                 assert not is_run_directory(stray), artifact
             shutil.rmtree(stray)
             # A run with ranks outranks every newer one without: `live` is the oldest directory
-            # here and the only one running. `ranks` carry its --output-dir; `processes` (a
-            # bare `sh`) carry nobody's.
+            # here. `ranks` carry its --output-dir; `processes` (a bare `sh`) nobody's.
             processes = [{"pid": 4242, "alive": True, "elapsed_seconds": 1.0,
                           "cpu_seconds": 0.0, "rss_mb": 0, "args": "sh"}]
             assert resolve(None, ranks).name == live.name
             assert resolve(None, processes).name == newest.name
-            # Ranks, not every process carrying the run directory: a killed run's pool workers
-            # outlive it, and would make a dead run the default until somebody reaped them.
+            # Ranks only: a killed run's pool workers outlive it, and would make a dead run the
+            # default.
             leftover = [p for p in not_ranks if "r2d2_serve.py" in str(p["args"])]
             assert leftover and resolve(None, leftover).name == newest.name
             # Two live runs: the newer wins.
@@ -2981,9 +2961,8 @@ def self_check() -> None:
             assert resolve(fast.name, ranks).name == fast.name
             shutil.rmtree(newest)
 
-            # And the whole thing renders and scores. Into a sink: both forms must run and
-            # reach the right exit status. The host is stubbed healthy, since this machine's
-            # memory is not under test.
+            # Both forms must render and reach the right exit status. The host is stubbed
+            # healthy: this machine's memory is not under test.
             import contextlib
             import io
 

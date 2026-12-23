@@ -24,11 +24,8 @@ from common import (  # noqa: E402
 
 
 def drop_always_pruned(evaluations_dir: Path, records: list[dict]) -> int:
-    """Remove artefacts a run scored today would never have kept.
-
-    Runs from before an entry joined PRUNED_ARTEFACTS still hold it - R2D2's
-    PSF.fits most of all. Failed evaluations keep everything, as they do live.
-    """
+    """Remove artefacts a run scored today would never have kept: runs from before an entry
+    joined PRUNED_ARTEFACTS still hold it. Failed evaluations keep everything."""
     import shutil
 
     removed = 0

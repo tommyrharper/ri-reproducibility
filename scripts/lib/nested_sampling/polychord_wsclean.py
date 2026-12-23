@@ -312,8 +312,8 @@ def evaluate(
     tune = tune_enabled()
     timing = {"simulate_seconds": simulate_seconds, "image_container_seconds": 0.0,
               "image_binary_seconds": 0.0}
-    # One entry per WSClean run. A tuned run writes `try-*` and is renamed to
-    # `recon-*` only if it is the best so far, so the paths below hold the winner.
+    # One entry per WSClean run. A tuned run writes `try-*`, renamed to `recon-*` only if the
+    # best so far.
     best: dict[str, Any] = {}
     first: dict[str, Any] = {}
 
@@ -612,9 +612,8 @@ def main() -> None:
     if mpi_rank() == 0:
         write_json_atomic(output_dir / "parameter-space.json", load_parameter_space())
 
-    # Before `import pypolychord`, so the rank's pool attachments come up
-    # while the sampler is still loading. Joined just below, right before the
-    # first evaluation can ask for one.
+    # Before `import pypolychord`, so the pool attachments come up while it loads. Joined just
+    # below.
     pin_rank_cpu()
     warm = prewarm(
         lambda: simulate_worker(args.meqtrees_image, args.platform),
@@ -641,9 +640,8 @@ def main() -> None:
         nonlocal scored
         if finish.finished():
             return finish.discarded(), []
-        # ponytail: theta values are rounded back to the documented parameter
-        # space here; a later science run should keep integer/discrete handling
-        # in one sampler-aware transform instead of this bridge.
+        # ponytail: rounds theta back to the documented parameter space; a science run should
+        # handle discrete parameters in one sampler-aware transform.
         params = cube_to_params(cube_like_from_theta(theta))
         key = params_key(params)
         params["noise_seed"] = stable_seed(args.seed, key)
@@ -660,9 +658,8 @@ def main() -> None:
                 salvage_evaluation_logs(eval_dir)
                 abort_run(str(exc))
             except (Exception, SystemExit):
-                # Anything else is a bug in this file. PolyChord calls the likelihood from
-                # Fortran, so the traceback unwinds this rank only and the others would wait
-                # forever in a collective: abort instead.
+                # Anything else is a bug here. PolyChord calls from Fortran, so a traceback
+                # unwinds this rank only and the others wait forever: abort.
                 salvage_evaluation_logs(eval_dir)
                 abort_run(traceback.format_exc())
             cache[key] = float(record["objective"])
@@ -755,16 +752,14 @@ def main() -> None:
             "profiling": summarize_profiling(all_evaluations, total_wall_seconds, mpi_procs, run_started_epoch),
             "spectral_window_fitting": window_fit_stats,
         }
-        # Rank-based, so it can only run now that every evaluation is scored.
-        # Mutates the records the summary embeds, so summary.json never names
-        # an image this just deleted.
+        # Ranks by objective, so only once every evaluation is scored. Mutates the records the
+        # summary embeds: it never names a deleted image.
         started = time.monotonic()
         prune_run_artefacts(evaluations_dir, all_evaluations)
         started = post_run_phase("prune", started)
         summary_path = output_dir / "summary.json"
-        # Atomic: every reader treats a run with a summary.json as finished,
-        # so half of one is a finished run nobody can report on, merge or
-        # resume. See write_json_atomic().
+        # Atomic: readers take a summary.json for a finished run, so half of one cannot be
+        # reported on, merged or resumed.
         encoded = encode_finished_records()
         write_json_atomic(summary_path, summary, list(encoded.values()))
         started = post_run_phase("summary", started)

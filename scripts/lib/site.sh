@@ -25,13 +25,13 @@ site_submit() {
 }
 
 # site_enter_job <run dir> <command...>
-# Inside a job this shell did not submit, re-execs the command in the job's
-# own environment. Returns where there is nothing to enter.
+# Inside a job this shell did not submit, re-execs the command in the job's own environment.
+# Else returns.
 site_enter_job() { :; }
 
 # site_launch <run dir> <wsclean|r2d2> <memory> <command...>
-# Every search and resume passes through here once its run directory is
-# claimed: the run leaves as a job, or carries on in this shell.
+# Every search and resume passes here once its run directory is claimed: it leaves as a job, or
+# carries on in this shell.
 site_launch() {
   local run_dir="$1"
   if site_submits; then
@@ -61,8 +61,7 @@ site_job_id() { :; }
 site_job_json() { echo null; }
 
 # site_run_queued <run dir>
-# A job for the run is queued or running where this host cannot see its
-# processes. The job asking is not its own rival.
+# A job for the run, other than the one asking, is queued or running out of this host's sight.
 site_run_queued() { return 1; }
 
 # site_keeps_process <pid>

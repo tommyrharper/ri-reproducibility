@@ -128,9 +128,8 @@ check "a patched wsclean.sif's id carries its patches" \
 check "an unlabelled SIF's id is unknown" \
   "unknown" "$(image_id "")"
 
-# ns_use_patched_wsclean_sif in a stand-in checkout whose patch-wsclean-sif.sh
-# writes its output and counts its builds. Prints the WSClean SIF a run uses
-# and the build count; args: labels, then env assignments.
+# ns_use_patched_wsclean_sif in a stand-in checkout. Prints the WSClean SIF a run uses and the
+# build count; args: labels, then env assignments.
 fake_repo="${fake_bin}/repo"
 mkdir -p "${fake_repo}/scripts" "${fake_repo}/work"
 cp "${REPO_ROOT}/defaults.toml" "${fake_repo}/"

@@ -1,8 +1,5 @@
-# Adapted from R2D2-RI's config/imaging/R2D2_U-Net.yaml (pinned commit
-# 22669259f770a0cb3a3191a5d3e8dbad4ae5a70c) for this repo's container
-# paths. Upstream field documentation: see R2D2-RI README.md "Usage and
-# Example". Mounted read-only into the r2d2 container at
-# /workspace/config/R2D2_U-Net.yaml by scripts/smoke-test-r2d2.sh.
+# R2D2-RI's config/imaging/R2D2_U-Net.yaml (commit 22669259f770a0cb3a3191a5d3e8dbad4ae5a70c)
+# with this repo's container paths. Fields: R2D2-RI README.md "Usage and Example".
 
 # i/o. Relative to WORKDIR (/opt/r2d2/R2D2-RI) in the image, not the /data bind mount: the
 # 3c353 example ships in the upstream repo (data/README.md).
@@ -25,8 +22,7 @@ weight_type: briggs
 
 # algorithm
 num_iter: 25
-# 64, not upstream's demo value of 32: the R2D2_A1 checkpoints (checkpoints/README.md) were
-# trained with 64, and loading them into 32 is a size mismatch on every layer.
+# Not upstream's demo value of 32: the R2D2_A1 checkpoints were trained with 64.
 num_chans: 64
 series: R2D2
 layers: 1

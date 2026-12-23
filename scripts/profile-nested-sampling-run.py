@@ -265,9 +265,8 @@ def evaluation_timeline(log_paths: Any) -> list[tuple[float, float, int]]:
 
 
 def record_timeline(records: Any) -> list[tuple[float, float, int | None]]:
-    """(start epoch, ms of the evaluation, gridded visibilities or None) for
-    every record that has its timing epochs - all of a run, where the logs
-    are kept for only ~1 in 100 evaluations (round 96)."""
+    """(start epoch, ms of the evaluation, gridded visibilities or None) for every record with
+    timing epochs: all of a run, where logs are kept for ~1 in 100 (round 96)."""
     rows = []
     for record in records:
         timing = record.get("timing") or {}
@@ -300,9 +299,8 @@ def print_over_time(run_dir: Path, buckets: int) -> None:
     print()
     print(f"{'t (s)':>7} {'evals/s':>9} {'ms/eval':>9} {'vis/eval':>9}")
     print("-" * 38)
-    # Boundaries rather than a fixed stride, so the remainder joins the last
-    # bucket: on its own it is a handful of evaluations draining after the
-    # other ranks stopped, and it reads as a collapse that never happened.
+    # Boundaries, not a fixed stride, so the remainder joins the last bucket: alone, that
+    # handful draining as ranks stop reads as a collapse.
     for index in range(buckets):
         chunk = rows[index * len(rows) // buckets:(index + 1) * len(rows) // buckets]
         if len(chunk) < 2:

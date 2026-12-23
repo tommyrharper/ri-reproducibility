@@ -37,19 +37,19 @@ FALLBACK_PARAMS = [
 ]
 OUT_OVERLAY = REPO_ROOT / "reports" / "merged-r2d2-wsclean-likelihood.png"
 OUT_SIDE = REPO_ROOT / "reports" / "merged-r2d2-wsclean-likelihood-side-by-side.png"
-# Every pair ever plotted, each under its own name, so the report can show the
-# lot. The two fixed names above stay the merged pair latex/notes.tex includes.
+# Every pair ever plotted, for the report. The two fixed names above are the merged pair
+# latex/notes.tex includes.
 GALLERY_DIR = REPO_ROOT / "reports" / "likelihood-comparisons"
 PLOT_KW = {"kind": "kde", "ncompress": False}
 # One colour per imager wherever it is drawn, so the two overlay panels differ
 # only in which posterior is on top.
 COLORS = {"WSClean": "C0", "R2D2": "C1"}
 IMAGERS = {"wsclean": "WSClean", "r2d2": "R2D2"}
-# Two runs differing only in seed, rank count or synchronicity are still comparable, so the
-# effort part of the key is these three, not the whole polychord block.
+# Not the whole polychord block: runs differing only in seed, rank count or synchronicity are
+# comparable.
 EFFORT_FIELDS = ("nlive", "num_repeats", "max_ndead")
-# A summary carries every evaluation and runs to hundreds of MB, but the
-# run-level fields all sit ahead of them, so only the head is ever read.
+# A summary runs to hundreds of MB, but the run-level fields come first, so only the head is
+# read.
 SUMMARY_HEAD = 1 << 16
 
 
@@ -57,8 +57,8 @@ def read_summary_head(summary_path: Path) -> dict:
     """A summary's run-level fields, without reading its evaluations."""
     with open(summary_path, encoding="utf-8", errors="replace") as f:
         head = f.read(SUMMARY_HEAD)
-    # Past the start of `evaluations` a field belongs to one evaluation rather
-    # than to the run, so the head stops there and is closed back up.
+    # Past `evaluations` a field belongs to one evaluation, so the head stops there and is
+    # closed back up.
     cut = head.find('"evaluations"')
     text = head if cut < 0 else head[:cut].rstrip().rstrip(",") + "}"
     try:
@@ -110,10 +110,8 @@ def candidate_runs(merged_only: bool = True) -> list[tuple[Path, dict]]:
 
 
 def latest_comparable_pair(merged_only: bool = True) -> tuple[Path, dict, Path, dict]:
-    """The newest R2D2 and WSClean run that searched the same space the same way.
-
-    Run directory names carry a UTC timestamp, so newest is the largest name.
-    """
+    """The newest R2D2 and WSClean run that searched the same space the same way. Names carry a
+    UTC timestamp, so newest is the largest."""
     groups: dict[str, dict[str, list[tuple[Path, dict]]]] = defaultdict(
         lambda: {"r2d2": [], "wsclean": []}
     )
@@ -188,9 +186,8 @@ def legend_order(labels, colors=COLORS):
 
 
 def overlay(under, over, params, colors):
-    """Both posteriors in one corner plot, `over` drawn on top of `under`.
-
-    The top one hides the other where they overlap, hence a panel per order."""
+    """Both posteriors in one corner plot, `over` on top of `under`, hiding it where they
+    overlap: hence a panel per order."""
     axes = under.plot_2d(params, label=under.label, color=colors[under.label], **PLOT_KW)
     over.plot_2d(axes, label=over.label, color=colors[over.label], **PLOT_KW)
     handles, labels = axes.iloc[-1, 0].get_legend_handles_labels()

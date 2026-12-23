@@ -64,19 +64,16 @@ def latest_live_run() -> Path:
 
 
 def build_live_summary(run_dir: Path, now: float | None = None) -> dict[str, Any]:
-    """The summary a report can render, from what the run has written so far.
-
-    Key order matters: readers that only want the run-level fields stop at
-    `evaluations`, which is the bulk of the file.
-    """
+    """The summary a report can render, from what the run has written so far. Key order
+    matters: readers of the run-level fields stop at `evaluations`, the bulk of the file."""
     now = time.time() if now is None else now
     settings = ns_runs.read_run_env(run_dir)
     space = ns_runs.read_parameter_space(run_dir) or ns_runs.default_parameter_space()
     evaluations = load_evaluations_from_dir(run_dir / "evaluations")
     scored = [record for record in evaluations if "objective" in record]
     started = ns_runs.started_at(run_dir)
-    # Wall clock since the run id's stamp, not summed evaluation time: it is
-    # what the finished summary records, and the only clock a live run has.
+    # Wall clock since the run id's stamp, as in the finished summary, not summed evaluation
+    # time.
     wall_seconds = max(0.0, now - started)
     # Per node in run.env, with NS_NODES only when above 1 (round 288); the
     # finished summary counts every node's ranks, so this does too.
@@ -121,10 +118,8 @@ def write_live_summary(run_dir: Path, now: float | None = None) -> Path:
 
 
 def drop_stale_live_summaries(live: set[Path]) -> list[Path]:
-    """Remove live summaries for runs that have since written a real one.
-
-    A run that stopped without finishing keeps its last: it is the only summary that run will
-    ever have."""
+    """Remove live summaries for runs that have since written a real one. A run that stopped
+    without finishing keeps its last."""
     dropped = []
     if not NESTED_SAMPLING_DIR.is_dir():
         return dropped

@@ -22,9 +22,8 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends shellcheck
 
-      # scripts/lib/*.sh too: they hold the rank budgeting, sidecar launcher and
-      # restart loop, and SC2251 caught self-check asserts written `! cmd`,
-      # which bash exempts from errexit, so they could never fail.
+      # scripts/lib/*.sh too: SC2251 caught self-check asserts written `! cmd`, which errexit
+      # exempts, so they could never fail.
       - name: Lint shell scripts
         run: shellcheck -x scripts/*.sh scripts/lib/*.sh sites/*/*.sh
 
@@ -76,8 +75,7 @@ jobs:
         env:
           NESTED_SAMPLING_RUNS_SELF_CHECK: "1"
 
-      # Its own step because it shells out to `ps`, whose output format is one
-      # of the things it parses - and that differs between the two runners.
+      # Its own step: it parses `ps` output, which differs between the two runners.
       - name: Check the run health report
         run: uv run --no-project python3 scripts/nested-sampling-health.py
         env:

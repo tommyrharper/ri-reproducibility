@@ -67,8 +67,8 @@ run_with_progress() {
 }
 
 # Usage: run_with_retries <retries> <output_dir> <max_ndead> <nlive> -- cmd args...
-# Recovery retries require progress, reuse sidecars without dead FIFO workers,
-# and reset after long attempts. See docs/robustness.md for the contract.
+# Retries require progress, reuse live sidecars, and reset after long attempts:
+# docs/robustness.md.
 run_with_retries() {
   local retries="$1" output_dir="$2"
   shift
@@ -129,9 +129,8 @@ run_with_retries() {
         break
       fi
     fi
-    # Re-clamp against current memory: another run may have grown since the
-    # failed attempt. Down costs time; up risks an OOM score. Never up past
-    # what was asked for, so the pools always have a worker per rank.
+    # Another run may have grown since the failed attempt: too few costs time, too many risks
+    # an OOM score. Never past what was asked for, so every rank has a worker.
     ranks="$(_ns_retry_rank_count "${args[@]}")"
     if [ "${ranks}" = "0" ]; then
       _ns_retry_say "${output_dir}" \
@@ -288,8 +287,8 @@ _ns_stall_watchdog() {
         return 0
       fi
     fi
-    # The scan is O(evaluations) (~5s at 270k), so back off to bound its cost.
-    # The 600s cap keeps reported quiet time within a tenth of the 7200s default.
+    # The scan is O(evaluations) (~5s at 270k), so back off. The 600s cap keeps quiet time
+    # within a tenth of the 7200s default.
     poll="$(_ns_backoff_interval "${scanned}" "${floor}" 600)"
   done
 }
@@ -357,8 +356,8 @@ _ns_now_us() {
 }
 
 # Usage: _ns_backoff_interval <_ns_now_us when the poll started> [floor] [cap]
-# Sleep 9x the poll's O(evaluations) cost, holding it to ~10% of a core at any
-# run size. See docs/nested-sampling-throughput.md.
+# Sleep 9x the poll's cost, ~10% of a core at any run size. See
+# docs/nested-sampling-throughput.md.
 _ns_backoff_interval() {
   local started="$1" floor="${2:-1}" cap="${3:-30}" now cost
   now="$(_ns_now_us)"
@@ -405,9 +404,8 @@ _ns_count_evals() {
   echo "${total} ${since}"
 }
 
-# Dead points now, not at the last checkpoint (written every nlive, hours
-# apart). Evaluations per dead point are near-constant, so evaluations since
-# the checkpoint convert to dead points. Same estimate as `./ri health`.
+# Dead points now, not at the last checkpoint (hours apart): evaluations per dead point are
+# near-constant, so those since convert. Same estimate as `./ri health`.
 _ns_dead_now() {
   local dead="$1" since="$3" banked=$(($2 - $3))
   if [ "${dead}" -le 0 ] || [ "${banked}" -le 0 ] || [ "${since}" -le 0 ]; then
@@ -548,8 +546,7 @@ _ns_evidence_line() {
   if [ "$((total - dead_now))" -gt 0 ] && [ "${dead_now}" -gt 0 ]; then
     eta="$(_ns_format_elapsed $(((total - dead_now) * elapsed / dead_now)))"
   elif [ "${dead_now}" -ge "${total}" ]; then
-    # Not "eta 0s": the total is as stale as the checkpoint, so passing it
-    # means the estimate is out of date, not that the run is done.
+    # Not "eta 0s": passing the total means the estimate is stale, not that the run is done.
     note="(past the ~${total} estimate; the next checkpoint revises it)"
   fi
   printf '[%s] ~%3d%%  ~%d/~%d dead points (%d evaluations)  elapsed %s  eta ~%s  %s' \
@@ -577,9 +574,8 @@ _ns_phys_live_file() {
 }
 
 # Total dead points an uncapped run will take, from chains/*.stats log(Z) and
-# chains/*_phys_live.txt loglikes. Approximates per-cluster logXp as -ndead/nlive, so
-# multi-cluster runs diverge more. A count, not a ratio: it is linear, a ratio falls
-# exponentially.
+# chains/*_phys_live.txt loglikes. logXp is taken as -ndead/nlive, so multi-cluster runs
+# diverge more. A count: linear, where a ratio falls exponentially.
 _ns_evidence_total() {
   local chains_dir="$1" dead_count="$2" nlive="$3"
   local stats_file live_file logz
@@ -622,8 +618,8 @@ self_check() {
   }
   [ "$(_ns_count_lines "${tmp}/chains/wsclean_vlaa_dead-birth.txt")" = "3" ] || { echo "FAIL: dead-birth line count"; exit 1; }
 
-  # Both layouts (round 92): eval-0003-c is a record with the dir it keeps
-  # beside it, eval-0004-d a record alone, and a .partial is not a record.
+  # Both layouts (round 92): eval-0003-c is a record with its dir, eval-0004-d a record alone;
+  # a .partial is not a record.
   mkdir "${tmp}/evaluations/eval-0001-a" "${tmp}/evaluations/eval-0002-b" \
     "${tmp}/evaluations/eval-0003-c"
   echo '{}' >"${tmp}/evaluations/eval-0003-c.json"
@@ -645,9 +641,8 @@ self_check() {
   [ "$(_ns_count_evals "${tmp}/evaluations" "${tmp}/chains/absent")" = "4 0" ] || {
     echo "FAIL: missing reference must not split"; exit 1
   }
-  # Packed records (round 93) count once by name, before the checkpoint: one
-  # still a file too (eval-0004-d), one packed only (eval-0006-f).
-  # And a multi-node run's node pack (round 290) as one with them.
+  # Packed records (round 93) count once by name: one still a file too (eval-0004-d), one
+  # packed only (eval-0006-f). So does a multi-node run's node pack (round 290).
   printf 'eval-0004-d\t{}\n' >"${tmp}/evaluations/records.jsonl"
   printf 'eval-0006-f\t{}\n' >"${tmp}/evaluations/records.node-b.jsonl"
   [ "$(_ns_count_evals "${tmp}/evaluations" "${dead_file}")" = "5 2" ] || {
@@ -715,8 +710,8 @@ self_check() {
     *) echo "FAIL: padding altered the content: ${padded}"; exit 1 ;;
   esac
 
-  # Dead points, not evaluations, drive the percent. Two of four evaluations
-  # are after the checkpoint, so 3 dead points carry to ~6; the cap stays plain.
+  # Two of four evaluations are after the checkpoint, so 3 dead points carry to ~6; the cap
+  # stays plain.
   local line
   line="$(_ns_status_line "${tmp}" 12 8 "$(($(date +%s) - 60))")"
   case "${line}" in
@@ -773,8 +768,7 @@ self_check() {
     *"~ 55%"*"~10/~18 dead points"*"eta ~48s"*"evidence tolerance"*) ;;
     *) echo "FAIL: status line did not switch to the evidence total: ${line}"; exit 1 ;;
   esac
-  # Carried to 20, past the 18 estimate: percent clamps at 100 and the eta is
-  # not 0s, because a stale estimate was overtaken, not the run finished.
+  # Carried to 20, past the 18 estimate: percent clamps at 100 and the eta is not 0s.
   touch -t 202601010100 "${dead_file}"
   touch -t 202601010200 "${tmp}/evaluations/eval-0003-c" "${tmp}/evaluations/eval-0003-c.json" \
     "${tmp}/evaluations/eval-0004-d.json"
@@ -843,8 +837,8 @@ self_check() {
     echo "FAIL: last line lost: $(tail -n 1 "${run_dir}/run.log")"; exit 1
   }
   [ ! -e "${run_dir}/.run.log.fifo" ] || { echo "FAIL: fifo left behind"; exit 1; }
-  # A piped run ends with its command, not with the watchdog's orphaned
-  # sleep, which used to hold the pipe open for the rest of a poll (round 196).
+  # A piped run ends with its command, not with the watchdog's orphaned sleep holding the pipe
+  # open (round 196).
   local piped_start
   piped_start="$(date +%s)"
   NS_STALL_TIMEOUT=600 NS_STALL_POLL_SECONDS=30 \
@@ -1104,8 +1098,8 @@ self_check() {
     echo "FAIL: early stop not flagged"; exit 1
   }
 
-  # A long attempt resets the retry budget. Fixture fails 3x then succeeds,
-  # budget 1: reset off gives 2 attempts/exit 5, reset forced (window 0) 4/exit 0.
+  # A long attempt resets the retry budget. Fails 3x then succeeds, budget 1: reset off gives 2
+  # attempts/exit 5, forced (window 0) 4/exit 0.
   local reset_dir="${tmp}/reset"
   mkdir -p "${reset_dir}/chains"
   # shellcheck disable=SC2016
@@ -1161,13 +1155,11 @@ open(os.path.join(banked, "metrics.json"), "w").write("{}")
 with open(os.path.join(run, "attempts"), "a") as fh:
     fh.write("a\n")
 if os.environ.get("STALL_FIXTURE_HANGS"):
-    # Bounded, so a watchdog that never fires ends this check with a failure
-    # rather than with a hang - the same fault it exists to catch.
+    # Bounded, so a watchdog that never fires fails this check rather than hanging it.
     time.sleep(25)
 else:
-    # Slower than the poll interval and faster than the timeout, for longer
-    # than the timeout: each poll window that sees no change must be forgiven
-    # by the next evaluation rather than added to the last one.
+    # Slower than the poll and faster than the timeout, for longer than the timeout: the next
+    # evaluation must forgive each quiet poll window.
     for i in range(8):
         time.sleep(1.5)
         step = os.path.join(evals, "eval-live-%d" % i)

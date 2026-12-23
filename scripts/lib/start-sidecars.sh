@@ -18,9 +18,8 @@ if [ -z "${NS_SCRATCH_DIR:-}" ] && [ -w /dev/shm ]; then
 fi
 export NS_SCRATCH_DIR="${NS_SCRATCH_DIR:-}"
 
-# The caches below live in the work directory job-env.sh puts XDG_CACHE_HOME
-# in (RI_WORK_DIR, else the repo's parent: hpc-work on CSD3), whether or not
-# the run entered the job environment - never /home (docs/cluster.md).
+# Beside job-env.sh's XDG_CACHE_HOME (RI_WORK_DIR, else the repo's parent: hpc-work on CSD3),
+# in the job environment or not - never /home (docs/cluster.md).
 _ri_cache="${RI_WORK_DIR:-$(dirname "$(cd "${REPO_ROOT}" && pwd -P)")}/.cache/ri"
 
 # makems observations kept across runs (load_observation() in
@@ -106,9 +105,8 @@ sidecar_binds() {
 }
 
 _sidecar_start() {
-  # `$!` is the process group only because a non-interactive bash puts a
-  # background job in its own group and setsid then execs rather than forks;
-  # the self-check below asserts it.
+  # `$!` is the process group only because a non-interactive bash gives a background job its
+  # own group and setsid then execs; asserted below.
   if command -v setsid >/dev/null 2>&1; then
     setsid "$@" </dev/null &
   else
@@ -153,16 +151,14 @@ sidecar_launch() {
     ${args[@]+"${args[@]}"}
     "${sif}" "${command[@]}"
   )
-  # Kept so `sidecar_restore` can start this exact pool again. Quoted with %q
-  # into one string because bash has no array of arrays; nothing else reads it.
+  # For `sidecar_restore`. Quoted with %q into one string because bash has no array of arrays.
   _SIDECAR_COMMANDS+=("$(printf '%q ' "${run[@]}")")
-  # The workers' own stderr - a meqserver crash, a torch import error - is the
-  # only record of why a pool died, and it lands beside the run.
+  # The workers' stderr is the only record of why a pool died, so it lands beside the run.
   local log="${OUTPUT_DIR:-${TMPDIR:-/tmp}}/workers-${name}.log"
   _SIDECAR_LOGS+=("${log}")
   _sidecar_start "${run[@]}" >>"${log}" 2>&1
-  # INT and TERM as well as EXIT: bash runs no EXIT trap when it dies on an uncaught signal,
-  # and the pools would be left running, ~3.4GB a rank for R2D2.
+  # INT and TERM too: bash runs no EXIT trap when an uncaught signal kills it, leaving pools
+  # running, ~3.4GB a rank for R2D2.
   trap '_sidecar_remove' EXIT
   trap '_sidecar_remove; exit 130' INT
   trap '_sidecar_remove; exit 143' TERM
@@ -214,9 +210,9 @@ sidecar_reset_workers() {
   fi
 }
 
-# `bash scripts/lib/start-sidecars.sh --self-check` - the exec line each pool
-# gets, that pools are process groups, that restore only touches dead ones and
-# that a reset takes every recorded worker with its children.
+# `bash scripts/lib/start-sidecars.sh --self-check`: each pool's exec line, that pools are
+# process groups, that restore touches only dead ones and that a reset takes every recorded
+# worker and its children.
 if [ "${BASH_SOURCE[0]}" = "$0" ] && [ "${1:-}" = "--self-check" ]; then
   set -euo pipefail
   REPO_ROOT="${REPO_ROOT:-$(pwd)}"
@@ -293,8 +289,8 @@ if [ "${BASH_SOURCE[0]}" = "$0" ] && [ "${1:-}" = "--self-check" ]; then
   kill -0 "${_worker}" 2>/dev/null && { echo "FAIL: this host's worker ${_worker} survived the reset"; exit 1; }
   rm -rf "${_tmp}/.fake-workers"
 
-  # CUDA MPS: no control binary leaves the pool flags empty; a daemon that
-  # starts gives the bind and pipe env, and teardown tells it to quit.
+  # CUDA MPS: no control binary leaves the flags empty; a started daemon gives the bind and
+  # pipe env, and teardown quits it.
   PATH="${_tmp}/nobin" APPTAINER=x sidecar_cuda_mps_flags
   [ "${#CUDA_MPS_FLAGS[@]}" = 0 ] || { echo "FAIL: MPS flags without nvidia-cuda-mps-control"; exit 1; }
   mkdir -p "${_tmp}/bin"

@@ -34,9 +34,8 @@ site_submit() {
 
 site_enter_job() { ns_enter_job_env "$@"; }
 
-# Inside a job the OOM killer enforces the cgroup limit, not MemAvailable. Slurm spells it per
-# node (--mem) or per core (the partition default, and a whole-node --exclusive job); `--mem
-# 0`, the whole node, defers to MemAvailable.
+# Inside a job the OOM killer enforces the cgroup limit, which Slurm spells per node (--mem) or
+# per core (the default, and --exclusive); `--mem 0`, the whole node, defers to MemAvailable.
 site_memory_mb() {
   if [ -n "${SLURM_MEM_PER_NODE:-}" ] && [ "${SLURM_MEM_PER_NODE}" != 0 ]; then
     printf '%s\n' "${SLURM_MEM_PER_NODE}"
@@ -60,17 +59,16 @@ site_job_json() {
     "${SLURM_JOB_ID}" "${SLURM_JOB_NODELIST:-}" "${SLURM_MEM_PER_NODE:-}"
 }
 
-# The ranks are on a compute node whose processes the login node cannot see,
-# so a run is also live while a job named after it (slurm.sh) is queued.
+# The login node cannot see the ranks, so a run is also live while a job named after it
+# (slurm.sh) is queued.
 site_run_queued() {
   command -v squeue >/dev/null 2>&1 || return 1
   squeue -h -u "${USER:-$(id -un)}" -n "${1##*/}" -o %i 2>/dev/null \
     | awk -v me="${SLURM_JOB_ID:-}" '$1 != me' | grep -q .
 }
 
-# A multi-node search's ranks are one srun step started with --kill-on-bad-exit: left alive,
-# srun sees its rank die and ends the step on every node; killed with its ranks, it leaves the
-# other nodes' running (round 322).
+# A multi-node search's ranks are one srun step with --kill-on-bad-exit: left alive, srun ends
+# the step on every node; killed too, it leaves the other nodes' running (round 322).
 site_keeps_process() { [ "$(ps -o comm= -p "$1" 2>/dev/null)" = srun ]; }
 
 site_node_hosts() {
@@ -83,8 +81,8 @@ site_node_hosts() {
 
 _site_host_count() { tr ',' '\n' <<<"$1" | grep -c .; }
 
-# A step's CPUs are what it asks for, so each node's command asks for the
-# node's share of the job; the job's own -c is dropped, as srun refuses two.
+# A step's CPUs are what it asks for, so each command asks for its node's share; the job's own
+# -c is dropped, as srun refuses two.
 site_on_nodes() {
   # shellcheck disable=SC2034  # read by the caller
   SITE_ON_NODES=(

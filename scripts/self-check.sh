@@ -11,8 +11,8 @@ source "${REPO_ROOT}/scripts/lib/defaults.sh"
 TARGET="${1:-all}"
 ns_require_sifs "${MEQTREES_SIF}" "${R2D2_SIF}" "${WSCLEAN_SIF}" "${POLYCHORD_SIF}"
 
-# The repo is bound at its own host path, as the pools bind it, so paths mean the same as in a
-# run. Flags before the SIF are apptainer's (`--env X=1`).
+# The repo is bound at its own host path, as the pools bind it. Flags before the SIF are
+# apptainer's (`--env X=1`).
 image_run() {
   "${APPTAINER}" exec --pwd "${REPO_ROOT}" --bind "${REPO_ROOT}" "$@"
 }

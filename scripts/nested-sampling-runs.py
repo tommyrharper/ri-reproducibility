@@ -64,8 +64,8 @@ def read_parameter_space(run_dir: Path) -> list[dict[str, object]]:
     return space if isinstance(space, list) else []
 
 
-# summary.json is mostly its `evaluations` array (tens of MB), but writers put
-# these fields above it, so read only the head. ~1.7 kB has always sufficed.
+# summary.json is mostly `evaluations` (tens of MB), but these fields sit above it: read only
+# the head (~1.7 kB has sufficed).
 SUMMARY_HEAD = 1 << 16
 SUMMARY_FIELDS = ("metric", "parameter_space")
 
@@ -133,10 +133,8 @@ def summary_evaluation_count(run_dir: Path) -> int | None:
 
 
 def logged_evaluation_count(run_dir: Path) -> int | None:
-    """Scored evaluations from the run's own log, or None if it has none yet.
-
-    One line per scored evaluation, so one read against a stat each: milliseconds against 214s
-    for 13k on Lustre, with the same count."""
+    """Scored evaluations from the run's own log, or None if it has none yet. One read against
+    a stat each: milliseconds against 214s for 13k on Lustre."""
     try:
         with open(run_dir / "run.log", "rb") as log:
             return sum(1 for line in log if b'"eval_id"' in line)
@@ -145,10 +143,8 @@ def logged_evaluation_count(run_dir: Path) -> int | None:
 
 
 def count_evaluations(run_dir: Path) -> int:
-    """How many evaluations this run has actually scored.
-
-    os.scandir, not Path.glob, which spends as much again building a Path per entry in a
-    listing's busiest loop."""
+    """How many evaluations this run has scored. os.scandir: Path.glob doubles the cost,
+    building a Path per entry."""
     counted = summary_evaluation_count(run_dir)
     if counted is None:
         counted = logged_evaluation_count(run_dir)
@@ -175,8 +171,8 @@ def count_evaluations(run_dir: Path) -> int:
     return len(names)
 
 
-# A finished run's count never changes, and taking it is a stat per evaluation: kept by run name,
-# trusted while summary.json is unchanged (pruning rewrites it).
+# Counting is a stat per evaluation, so a finished run's is kept by run name while summary.json
+# is unchanged (pruning rewrites it).
 def counts_file() -> Path:
     return NESTED_SAMPLING_DIR / ".evaluation-counts.json"
 

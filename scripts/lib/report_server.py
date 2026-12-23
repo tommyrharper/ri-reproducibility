@@ -1,9 +1,7 @@
 #!/usr/bin/env python3
-"""Static file server for the generated report.
-
-Its images are content-addressed (cached_png() in generate_report.py), so they are served as never
-needing revalidation: `python3 -m http.server` revalidates each one per visit, a round trip each over ssh.
-"""
+"""Static file server for the generated report. Its images are content-addressed (cached_png()
+in generate_report.py), so they need no revalidation: `python3 -m http.server` costs a round
+trip each over ssh."""
 
 import argparse
 import functools
@@ -16,9 +14,8 @@ from pathlib import Path
 IMAGE_PREFIX = "/images/"
 # A year, the longest max-age worth expressing (RFC 9111 suggests capping here).
 IMMUTABLE = "public, max-age=31536000, immutable"
-# Pages are rewritten in place by './ri report', so they cannot be immutable.
-# A minute of freshness is enough to make clicking between a run, its images
-# and its table free, while a reload still revalidates immediately.
+# './ri report' rewrites pages in place, so not immutable. A minute makes clicking around free;
+# a reload still revalidates.
 PAGE_CACHE = "max-age=60"
 
 
@@ -35,9 +32,8 @@ class ReportHandler(SimpleHTTPRequestHandler):
         super().end_headers()
 
 
-# Same construction as generate_report.REPORT_VERSION, recomputed rather than
-# imported: that module pulls in common.py, which needs a newer Python than the
-# host may have, and serving must not depend on it.
+# generate_report.REPORT_VERSION, recomputed: that module pulls in common.py, which may need a
+# newer Python than the host has.
 GENERATOR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "generate_report.py")
 PAGE_VERSION_RE = re.compile(r'<meta name="report-version" content="([0-9a-f]+)">')
 

@@ -112,9 +112,8 @@ def parse_args() -> argparse.Namespace:
 
 
 def r2d2_iterations(stdout_path: Path) -> int | None:
-    """U-Net forwards this request ran: upstream prints one `RDR:` line per
-    iteration, and `prune: True` stops the series early on the residual, so the
-    count (1-25) follows the image and drifts with the search (round 317)."""
+    """U-Net forwards this request ran, one `RDR:` line each: `prune: True` stops early on the
+    residual, so the count (1-25) follows the image and drifts with the search (round 317)."""
     try:
         text = stdout_path.read_text(errors="replace")
     except OSError:
@@ -144,9 +143,8 @@ def write_r2d2_config(config_path: Path, data_file: str, output_path: str) -> in
         f"architecture: {DEFAULT_R2D2_ARCHITECTURE}",
         "prune: True",
         "sigma_res_tol: 1e-4",
-        # Only read against a ground truth (`gdth_file`) or across several
-        # realisations, neither used here. Unset, imager.py estimates it from
-        # the operator norm: 0.38s of a 1.8s request on CSD3.
+        # Only read with `gdth_file` or several realisations, neither used here. Unset,
+        # imager.py estimates it: 0.38s of a 1.8s request on CSD3.
         "target_dynamic_range: 0.0",
         f"ckpt_path: {R2D2_CKPT_PATH}",
         f"ckpt_realisations: {DEFAULT_R2D2_CKPT_REALISATIONS}",
@@ -210,9 +208,8 @@ def evaluate(
 
     r2d2_stdout = work_dir / "r2d2.stdout.log"
     r2d2_stderr = work_dir / "r2d2.stderr.log"
-    # `imager.py` argv for this rank's long-lived R2D2 worker (see
-    # run_r2d2_imaging): a fresh `docker run` of this image cost ~2.4s warm, of
-    # which ~1.8s was container start plus torch and R2D2 imports.
+    # This rank's long-lived R2D2 worker (see run_r2d2_imaging): a fresh `docker run` cost
+    # ~2.4s warm, ~1.8s of it start-up and imports.
     r2d2_cmd = [
         "--config",
         str(config_path),
@@ -421,10 +418,8 @@ def self_check_worker_death_is_not_scored() -> None:
         r2d2_mat: bool = False,
     ) -> tuple[Path, list[str], None]:
         eval_dir.mkdir(parents=True, exist_ok=False)
-        # A real simulate always leaves this, and evaluate() reads it for the
-        # cell size; a stub without one
-        # takes the run out on FileNotFoundError before reaching what is being
-        # checked here.
+        # evaluate() reads this for the cell size: without it the stub dies on
+        # FileNotFoundError before what is checked here.
         (eval_dir / "simulation.json").write_text(
             json.dumps({
                 "observation": {"max_proj_baseline_lambda": 1.0e5},
@@ -614,11 +609,8 @@ def self_check_share_resume() -> None:
 
 
 def write_pre_run_marks(marks: dict[str, float]) -> None:
-    """Append each rank phase's slowest and first rank to NS_PRE_RUN_TSV.
-
-    Collective when the launcher set it. The search starts at the slowest
-    rank, which on another node is not rank 0 (round 341).
-    """
+    """Append each rank phase's slowest and first rank to NS_PRE_RUN_TSV. Collective when set.
+    The search starts at the slowest rank, not rank 0 (round 341)."""
     path = os.environ.get("NS_PRE_RUN_TSV")
     if not path:
         return
@@ -700,9 +692,8 @@ def main() -> None:
                 salvage_evaluation_logs(eval_dir)
                 abort_run(str(exc))
             except (Exception, SystemExit):
-                # Anything else is a bug in this file. PolyChord calls the likelihood from
-                # Fortran, so the traceback unwinds this rank only and the others would wait
-                # forever in a collective: abort instead.
+                # Anything else is a bug here. PolyChord calls from Fortran, so a traceback
+                # unwinds this rank only and the others wait forever: abort.
                 salvage_evaluation_logs(eval_dir)
                 abort_run(traceback.format_exc())
             cache[key] = float(record["objective"])
@@ -755,9 +746,8 @@ def main() -> None:
     try:
         output = pypolychord.run_polychord(likelihood, len(load_parameter_space()), 0, settings, prior, finish.dumper)
     except FileNotFoundError:
-        # pypolychord reads <root>.stats on every rank once the run is over, and
-        # across nodes (NS_NODES) a rank off the root's node has no copy of its
-        # tmpfs chains; only rank 0 uses the output (docs/csd3-speed.md, round 287).
+        # pypolychord reads <root>.stats on every rank, but only rank 0 uses it, and one on
+        # another node has no tmpfs chains (docs/csd3-speed.md, round 287).
         if mpi_rank() == 0 or (Path(settings.base_dir) / f"{settings.file_root}.stats").exists():
             raise
         output = None
@@ -819,15 +809,13 @@ def main() -> None:
             "spectral_window_fitting": window_fit_stats,
         }
         started = post_run_phase("profile", started)
-        # Rank-based, so it can only run now that every evaluation is scored.
-        # Mutates the records the summary embeds, so summary.json never names
-        # an image this just deleted.
+        # Ranks by objective, so only once every evaluation is scored. Mutates the records the
+        # summary embeds: it never names a deleted image.
         prune_run_artefacts(evaluations_dir, all_evaluations)
         started = post_run_phase("prune", started)
         summary_path = output_dir / "summary.json"
-        # Atomic: every reader treats a run with a summary.json as finished,
-        # so half of one is a finished run nobody can report on, merge or
-        # resume. See write_json_atomic().
+        # Atomic: readers take a summary.json for a finished run, so half of one cannot be
+        # reported on, merged or resumed.
         encoded = encode_finished_records()
         write_json_atomic(summary_path, summary, list(encoded.values()))
         started = post_run_phase("summary", started)
@@ -840,8 +828,8 @@ def main() -> None:
 
 def exit_without_teardown() -> None:
     """End a finished rank through libc, skipping the interpreter's freeing of every record:
-    4.4s at 356k evaluations with all 8 nodes held (csd3-speed.md, round 371). Not os._exit:
-    libgfortran flushes PolyChord's last output in libc's exit."""
+    4.4s at 356k evaluations (csd3-speed.md, round 371). Not os._exit: libgfortran flushes
+    PolyChord's last output in libc's exit."""
     atexit._run_exitfuncs()
     sys.stdout.flush()
     sys.stderr.flush()

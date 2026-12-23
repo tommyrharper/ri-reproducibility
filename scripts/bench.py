@@ -174,9 +174,8 @@ def resolve_run(raw: str) -> Path:
 
 
 def pre_run_phases(run_dir: Path, digest: dict[str, Any]) -> dict[str, float] | None:
-    """Seconds each phase took, from the launcher's start to the first evaluation, out of
-    pre-run.tsv; a rank phase ends at its slowest rank (round 341). `searched` is the last
-    evaluation's end to the search's exit."""
+    """Seconds each phase took, launcher start to first evaluation, from pre-run.tsv; a rank
+    phase ends at its slowest rank (round 341). `searched` is last evaluation to exit."""
     try:
         rows = [line.split("\t") for line in (run_dir / "pre-run.tsv").read_text().splitlines()]
     except OSError:
@@ -342,8 +341,7 @@ def do_run(args: argparse.Namespace) -> int:
     # Alternate arms run by run: host drift exceeds most effects.
     setting, arms = (args.interleave[0], args.interleave[1:]) if args.interleave else (None, [None])
     command = ["./ri", "search", args.imager]
-    # One unrecorded search first: the first after an idle spell measured 8-16% faster than
-    # those behind it, on a power budget it then pays back
+    # One unrecorded search first: after an idle spell the first measured 8-16% faster
     # (docs/nested-sampling-power-limit.md).
     for attempt in range(args.repeat * len(arms) + 1):
         if setting:
@@ -410,9 +408,8 @@ def load_rows() -> list[dict[str, Any]]:
                 # A torn row costs that row, not the file.
                 print(f"benchmark: skipping unreadable line in {LEDGER.name}",
                       file=sys.stderr)
-    # Hand-logged stage timings ("kind": "stage", rounds 201-203) are not runs,
-    # and since round 245 some carry an "imager" too; some are marked
-    # "preset": "stage" instead and carry no machine (round 341).
+    # Hand-logged stage timings are not runs: "kind" or "preset" is "stage", and some lack a
+    # machine (rounds 201-203, 245, 341).
     return [row for row in rows if "imager" in row and "machine" in row
             and row.get("kind") != "stage" and row.get("preset") != "stage"]
 

@@ -36,8 +36,8 @@ DEFAULT_INTEGRATION_SECONDS = 120.0
 DEFAULT_DECLINATION_DEG = 65.0
 SPEED_OF_LIGHT = 299792458.0
 
-# RAM avoids ~0.5s bind-mount fsync cost per run; final ~1MB copy costs ~2ms.
-# ponytail: Docker's 64MB /dev/shm is ~30x current largest MS; raise it if needed.
+# RAM avoids ~0.5s of bind-mount fsync per run. ponytail: Docker's 64MB /dev/shm is ~30x the
+# largest MS; raise it if needed.
 SCRATCH_ROOT = "/dev/shm" if os.access("/dev/shm", os.W_OK) else None
 
 
@@ -77,12 +77,11 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--seed", type=int, default=0)
     # On argv so the command in metrics.json reproduces the bound too.
     parser.add_argument("--predict-wait-seconds", type=float, default=None)
-    # The R2D2 PoC's .mat, written from the arrays this run just put in the MS
-    # instead of a second worker request reading them back (round 13).
+    # From the arrays just put in the MS, saving a second worker request to read them back
+    # (round 13).
     parser.add_argument("--mat-path", default=None, help="Also write R2D2's .mat (correlation 0) here")
-    # R2D2 reads only the .mat, and the MS nobody opens was a third of the stage
-    # (docs/csd3-speed.md, round 21). Falls back to the MS whenever makems has to run, since
-    # that build fills the caches.
+    # The MS R2D2 never opens was a third of the stage (docs/csd3-speed.md, round 21). Still
+    # built whenever makems has to run, which fills the caches.
     parser.add_argument("--mat-only", action="store_true", help="With --mat-path: write no MS when its observation is cached")
     # The search's longest observation. An uncached (declination, integration)
     # is then built once at that length, not once per new longest draw
@@ -177,16 +176,14 @@ def run_makems(output_ms: Path) -> None:
 _SKELETON_DIR: Path | None = None
 _SKELETON_DIR_EXPLICIT = False
 
-# `--prebuild-skeletons` puts default-run shapes here at image build time;
-# see docker/meqtrees/Dockerfile. Read-only at run time: under Apptainer the
-# image is, and under Docker it may as well have been.
+# `--prebuild-skeletons` puts default-run shapes here at image build
+# (docker/meqtrees/Dockerfile). Read-only at run time.
 BAKED_SKELETON_DIR = Path("/opt/ms-skeletons")
 
 
 def skeleton_dir() -> Path:
-    """Where unseen shapes are built and published: the run's shared MS
-    scratch, which is what the container's own filesystem amounted to under
-    Docker - a fresh cache per run, gone with it."""
+    """Where unseen shapes are built and published: the run's shared MS scratch, a fresh cache
+    per run."""
     global _SKELETON_DIR
     if _SKELETON_DIR is None:
         root = os.environ.get("NS_SCRATCH_DIR") or SCRATCH_ROOT or tempfile.gettempdir()
@@ -206,8 +203,7 @@ def use_skeleton_cache(directory: Path | None) -> None:
 
 def cached_skeleton(key: str) -> Path:
     """The entry for `key`: published this run, else baked into the image, else the path to
-    publish it at. Baked shapes serve only the default cache, not a directory named with
-    use_skeleton_cache()."""
+    publish it at. Baked shapes serve only the default cache."""
     name = hashlib.sha256(key.encode()).hexdigest()[:32]
     published = skeleton_dir() / name
     if not published.exists() and not _SKELETON_DIR_EXPLICIT and (BAKED_SKELETON_DIR / name).is_dir():
@@ -422,9 +418,9 @@ def _template_dminfo(dminfo: dict) -> dict:
 
 
 def _write_template(ms: Path, destination: Path) -> None:
-    """makems' MS with _template_dminfo()'s layout, and with DATA, FLAG, WEIGHT and SIGMA cut
-    to XX and YY: `-pol I` reads nothing else, so it images byte for byte the same on half the
-    DATA (docs/csd3-speed.md, round 66)."""
+    """makems' MS with _template_dminfo()'s layout, and DATA, FLAG, WEIGHT and SIGMA cut to XX
+    and YY: `-pol I` reads nothing else, so it images the same (docs/csd3-speed.md, round
+    66)."""
     with table(str(ms), ack=False) as t:
         t.copy(str(destination), deep=True, valuecopy=True, dminfo=_template_dminfo(t.getdminfo())).close()
     with table(str(destination), readonly=False, ack=False) as t:
@@ -569,9 +565,8 @@ def extend_template(template: Path, observation: dict, output_ms: Path, n_times:
     with table(str(output_ms), readonly=False, ack=False) as ms:
         a1, a2 = ms.getcol("ANTENNA1"), ms.getcol("ANTENNA2")
         n_base = len(a1)
-        # INTERVAL and EXPOSURE are IncrementalStMan columns, which carry the
-        # last row's value into added rows: set on the template's rows, they
-        # cover the whole table for ~4ms less than a putcol over every row.
+        # IncrementalStMan columns carry the last row's value into added rows, so setting the
+        # template's rows covers the table, ~4ms cheaper.
         ms.putcol("INTERVAL", np.full(n_base, observation["interval"]))
         ms.putcol("EXPOSURE", np.full(n_base, observation["exposure"]))
         ms.addrows((n_times - 1) * n_base)
@@ -593,10 +588,10 @@ def extend_template(template: Path, observation: dict, output_ms: Path, n_times:
 
 
 def make_ms(cfg: Path, output_ms: Path, args: argparse.Namespace, fill: bool = False) -> tuple | None:
-    """Build the evaluation's MS skeleton, running makems only for an
-    observation no earlier evaluation has covered. With `fill`, an extended
-    observation also gets its visibilities, returned as extend_template() does;
-    None means fill_point_source_visibilities() still has to write them."""
+    """Build the evaluation's MS skeleton, running makems only for an observation not yet
+    cached. With `fill`, an extended one also gets its visibilities, returned as
+    extend_template() does; None means fill_point_source_visibilities() still has to write
+    them."""
     cfg_text = cfg.read_text()
     if cached_skeleton(skeleton_key(cfg_text)).exists():
         make_ms_skeleton(cfg, output_ms, args, prune_unused=True)
@@ -818,9 +813,9 @@ def run_meqtrees_predict(
             if attempt:
                 raise
             restart_meqserver_session()
-    # The meqserver keeps every MS it has predicted into open after the rank deletes it, so
-    # tmpfs never gets that memory back: 96GB over a 112-rank node in 20 minutes
-    # (docs/csd3-experiments.md, E6). Replacing it closes them.
+    # The meqserver keeps every MS it predicted into open after the rank deletes it: 96GB of
+    # tmpfs in 20 minutes on 112 ranks (docs/csd3-experiments.md, E6). Replacing it closes
+    # them.
     global _PREDICTS_SINCE_RESTART
     _PREDICTS_SINCE_RESTART += 1
     if _PREDICTS_SINCE_RESTART >= int(os.environ.get("NS_MEQSERVER_RECYCLE", "20")):
@@ -927,9 +922,8 @@ def _ramp_xxyy2(delay_m: np.ndarray, freqs_hz: np.ndarray, flux: float, rng: np.
 
 
 def _phase_ramp(delay_m: np.ndarray, freqs_hz: np.ndarray, flux: float, n_corr: int, lib) -> np.ndarray:
-    # The C ramp writes correlations 0 and n_corr - 1, i.e. every element of
-    # 1- and 2-correlation data, so only 4-correlation data needs the zeros:
-    # a full extra write pass otherwise (docs/csd3-speed.md, round 80).
+    # The C ramp writes correlations 0 and n_corr - 1, so only 4-correlation data needs the
+    # zeros, a full extra write pass (docs/csd3-speed.md, round 80).
     shape = (len(delay_m), len(freqs_hz), n_corr)
     data = np.empty(shape, np.complex64) if lib is not None and n_corr <= 2 else np.zeros(shape, np.complex64)
     if lib is None:
@@ -963,9 +957,8 @@ _FAST: dict[str, object] = {}
 
 
 def _fast(name: str, argtypes: list, agrees) -> object | None:
-    """FASTNOISE_SO's `name`, or None. Loaded and checked once per process:
-    `agrees(fn)` false (or no library, or an older one without `name`) means
-    numpy does the work."""
+    """FASTNOISE_SO's `name`, or None (numpy does the work) if missing or `agrees(fn)` is
+    false. Loaded and checked once per process."""
     if name not in _FAST:
         _FAST[name] = None
         try:
@@ -993,9 +986,8 @@ def _noise_agrees(lib) -> bool:
 
 
 def _ramp_agrees(lib) -> bool:
-    # VLA-sized delays (metres) over L to X band, 16k phases: a part block
-    # at the end, and one delay far enough out that its phases take libm's
-    # path rather than fastnoise.c's polynomial.
+    # VLA-sized delays (metres) over L to X band, 16k phases: a part block at the end, and one
+    # delay so far out that its phases take libm's path.
     rng = np.random.default_rng(12345)
     delay_m, freqs_hz = np.append(rng.normal(0.0, 300.0, 3999), 4e4), 1e9 + np.arange(4) * 2.7e9
     return all(_phase_ramp(delay_m, freqs_hz, flux, 2, None).tobytes()
@@ -1170,10 +1162,8 @@ def write_visibilities(ms, uvw: np.ndarray, freqs_hz: np.ndarray, args: argparse
     noise_sigma_jy = noise_sigma_of(args)
     l_rad = math.radians(args.source_l_arcsec / 3600.0)
     m_rad = math.radians(args.source_m_arcsec / 3600.0)
-    # ponytail: unpolarized point sources only; full Stokes models are a
-    # follow-up ceiling.
-    # The MeqTrees predict this replaced was half the stage on CSD3 (0.79s of
-    # 1.51s in the 9-parameter space); docs/csd3-speed.md.
+    # ponytail: unpolarized point sources only; add full Stokes when needed. The MeqTrees
+    # predict this replaced was half the stage on CSD3; docs/csd3-speed.md.
     rng = np.random.default_rng(args.seed)
     # One row for the shape: DATA is about to be overwritten whole.
     _, n_chan, n_corr = ms.getcol("DATA", startrow=0, nrow=1).shape
@@ -1217,9 +1207,8 @@ def fill_point_source_visibilities(args: argparse.Namespace, output_ms: Path,
         shutil.rmtree(output_ms / unused, ignore_errors=True)
 
     if args.mat_path:
-        # Imported here: the WSClean worker never asks for a .mat and should not pay for scipy.
-        # WEIGHT is 1.0 and DATA the complex64 column itself, so this is what ms_to_r2d2_mat.py
-        # would have read back, array for array.
+        # Imported here: the WSClean worker should not pay for scipy. WEIGHT is 1.0 and DATA
+        # the complex64 column, so this is what ms_to_r2d2_mat.py would read back.
         from ms_to_r2d2_mat import write_r2d2_mat
 
         write_r2d2_mat(Path(args.mat_path), data[:, :, 0], uvw, freqs_hz, np.ones(len(uvw)), noise_sigma_jy)
@@ -1269,9 +1258,8 @@ _TEMPLATE_LAYOUT: dict[Path, tuple[np.ndarray, np.ndarray, int]] = {}
 
 
 def write_mat_only(args: argparse.Namespace, output_ms: Path) -> dict[str, object] | None:
-    """--mat-only: the .mat fill_point_source_visibilities() writes, array for array, from the
-    cached rows alone, with no MS. None when the observation is not cached yet: makems has to
-    run, and the MS it builds publishes the observation."""
+    """--mat-only: the .mat fill_point_source_visibilities() writes, from the cached rows
+    alone, with no MS. None when the observation is not cached yet: makems has to run."""
     noise_sigma_jy = noise_sigma_of(args)
     cfg_text = write_makems_config(args, output_ms).read_text()
     skeleton = cached_skeleton(skeleton_key(cfg_text))
@@ -1363,9 +1351,8 @@ def handle_request(request: dict) -> None:
 
 def serve(fifo_base: str | None = None) -> None:
     """Serve JSON requests over stdin/stdout or a shared FIFO pair."""
-    # Nothing has been asked of this worker yet, so warming up here overlaps
-    # with the caller's own sampler startup. Under redirect_fds because makems
-    # prints to fd 1, which is the stdin path's reply pipe.
+    # Warming up here overlaps the caller's sampler startup. Under redirect_fds because makems
+    # prints to fd 1, the stdin path's reply pipe.
     if fifo_base is not None:
         with redirect_fds(Path(os.devnull)):
             try:

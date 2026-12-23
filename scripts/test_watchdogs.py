@@ -17,8 +17,8 @@ SLOWEST_SIMULATE_SECONDS = 0.60
 SLOWEST_CONVERT_SECONDS = 1.42
 SLOWEST_PREDICT_SECONDS = 0.34
 
-# Idle single-rank predict seconds by makems NTimes, on the meqtrees image (nchan
-# barely matters). Bounds scale so they hold at the top, not just the bottom.
+# Idle single-rank predict seconds by makems NTimes, on the meqtrees image (nchan barely
+# matters).
 MEASURED_PREDICT_SECONDS = {9: 0.04, 120: 0.20, 300: 0.49, 449: 0.72, 600: 0.97, 897: 1.42, 1200: 1.88}
 # The largest NTimes the parameter space can ask for: 20 minutes at a 1s dump.
 MOST_TIME_SAMPLES = 1200
@@ -50,8 +50,8 @@ def check_timeout_ladder() -> None:
             f"the imaging bounds around it"
         )
 
-    # The bound never tightens as the job grows, which made one slow point fatal: 15 minutes at
-    # a 1s dump measured 1.42s of predict against a flat 3s bound, and lost on a loaded host.
+    # A bound that did not grow with the job made one slow point fatal: 15 minutes at a 1s dump
+    # took 1.42s of predict against a flat 3s bound, and lost on a loaded host.
     for n_times, measured in MEASURED_PREDICT_SECONDS.items():
         predict = common.predict_wait_seconds(n_times)
         assert predict > 3 * measured, (
