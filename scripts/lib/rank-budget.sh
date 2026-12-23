@@ -89,9 +89,8 @@ _ns_unlock() {
   fi
 }
 
-# Match host-visible ranks and `mpirun` processes by their
-# `--output-dir`; anchor the path so run-name prefixes do not match. Sidecars
-# use `--fifo-dir` and are excluded because they outlive killed runs.
+# Match ranks and `mpirun` by their `--output-dir`, anchored so run-name prefixes do not match.
+# Sidecars use `--fifo-dir`: excluded, as they outlive killed runs.
 ns_run_process_pattern() {
   printf 'polychord_[a-z0-9_]*\.py .*--output-dir %s( |$)' "$1"
 }
@@ -105,9 +104,8 @@ ns_kill_run_ranks() {
   done
 }
 
-# Whether a job drives `$1`: a scheduler job the site holds for it, or ranks
-# on this host. Check both path spellings because callers may use a symlink;
-# a not-yet-created output directory cannot be live.
+# Whether a job drives `$1`: a scheduler job, or ranks on this host. Checks both path
+# spellings, since callers may use a symlink; a missing directory cannot be live.
 ns_run_is_live() {
   local dir="$1" real
   site_run_queued "${dir}" && return 0
@@ -156,9 +154,8 @@ _ns_pool_row() {
   printf '%s\t%s\t%s\n' "${pgid}" "${launcher}" "${fifo_dir%/*}"
 }
 
-# Every pool on the host: the pool's shell names its FIFO directory, which is
-# `<run dir>/.<worker>-workers`, as its last argument, and start-sidecars.sh
-# leaves the launcher's pid in `<run dir>/.launcher.pid`.
+# Every pool on the host: its shell's last argument is its FIFO directory, `<run
+# dir>/.<worker>-workers`; the launcher's pid is in `<run dir>/.launcher.pid`.
 _ns_pool_table() {
   local pid pgid args
   for pid in $(pgrep -f -- '/\.[a-z0-9]*-workers$' 2>/dev/null); do
@@ -334,9 +331,8 @@ if [ "${BASH_SOURCE[0]}" = "$0" ] && [ "${1:-}" = "--self-check" ]; then
     || { echo "FAIL: a worker that has just exec'd was read as a pool"; exit 1; }
   [ -z "$(_ns_pool_row 4242 'python3 /opt/s.py --serve --fifo /r/run-1/.simulate-workers/3')" ] \
     || { echo "FAIL: a worker's FIFO path was read as a pool"; exit 1; }
-  # A multi-node pool serves `.<pool>-workers/<host>`, and its run's
-  # .launcher.pid is a pid on the first node, so on any other node it would
-  # read as dead and the live pool would be reaped (round 289).
+  # A multi-node pool serves `.<pool>-workers/<host>`, and .launcher.pid is a pid on the first
+  # node: elsewhere it would read as dead and the live pool be reaped (round 289).
   [ -z "$(_ns_pool_row 4242 'sh -c loop sh /r/run-1/.r2d2-workers/cpu-q-126')" ] \
     || { echo "FAIL: a multi-node pool was read as a reapable pool"; exit 1; }
 

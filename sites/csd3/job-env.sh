@@ -22,15 +22,13 @@
 # APPTAINER_HOME matters as much as HOME: without it apptainer mounts the passwd home
 # (/home/<user>) into every container, whatever $HOME says.
 
-# Run settings a job carries over from the login node: the search's own knobs and where its run
-# and images are, nothing else - not PATH, not HOME.
+# Run settings a job carries over from the login node, nothing else - not PATH, not HOME.
 RI_JOB_SETTINGS_PATTERN='^(NS|R2D2|RI|WSCLEAN|MEQTREES|POLYCHORD)_[A-Za-z0-9_]*$|^(OUTPUT_DIR|SIF_DIR|CHECKPOINTS_DIR|MS_PATH)$'
 
 # ns_write_job_settings <file>
-#
 # The caller's run settings as `export NAME=value` lines. Existing paths are written
-# physically: the job's REPO_ROOT is physical, ns_refuse_unmounted_run compares the two as
-# spelled, and ~/rds/hpc-work is spelled through /home.
+# physically: ns_refuse_unmounted_run compares them with the job's physical REPO_ROOT, and
+# ~/rds/hpc-work is spelled through /home.
 ns_write_job_settings() {
   local file="$1" name value phys
   : >"${file}" || return
@@ -46,9 +44,8 @@ ns_write_job_settings() {
   done < <(compgen -e)
 }
 
-# `readlink -f` is GNU; BSD readlink (macOS, where CI also runs) has no -f and
-# silently resolves nothing, which would let a symlink into a forbidden tree
-# look clean. Resolve by hand when it is missing.
+# BSD readlink (macOS, where CI also runs) has no -f and resolves nothing, which would let a
+# symlink into a forbidden tree look clean.
 _ri_realpath() {
   local path="$1" dir base hops=0 resolved
   if resolved="$(readlink -f -- "${path}" 2>/dev/null)" && [ -n "${resolved}" ]; then
@@ -86,15 +83,13 @@ _ri_is_forbidden() {
   return 1
 }
 
-# ri_job_env_check: every tool the job runs, every search path and directory
-# it uses, and every value it carries, against /home and Nix stores. Prints
-# what it checked; returns 1 after listing every problem.
+# ri_job_env_check: every tool, search path, directory and value the job uses, against /home
+# and Nix stores. Returns 1 after listing every problem.
 ri_job_env_check() {
   local bad=0 tool path real var entry required
   local -
   set -f  # the value split below must not glob
-  # bash remembers where it last found a command, and this runs with a PATH
-  # built moments ago: without this, `command -v` can answer from the old one.
+  # bash remembers where it found a command, so `command -v` could answer from the old PATH.
   hash -r 2>/dev/null || true
   required=" ${RI_JOB_REQUIRED_TOOLS:-bash uv apptainer} "
   for tool in bash sh env python3 gcc uv apptainer sbatch squeue; do
@@ -134,9 +129,8 @@ ri_job_env_check() {
     fi
   fi
 
-  # Every exported value, split into the paths it names - PATH-style lists,
-  # directories like HOME, UV_CACHE_DIR or APPTAINER_HOME, a run setting like
-  # NS_SCRATCH_DIR. SLURM_* only describe the submission (SLURM_SUBMIT_DIR).
+  # Every exported value, split into the paths it names. SLURM_* only describe the submission
+  # (SLURM_SUBMIT_DIR).
   while IFS= read -r var; do
     case "${var}" in SLURM_*|SPANK_*|BASH_FUNC_*|RI_JOB_FORBIDDEN) continue ;; esac
     case "${!var}" in
@@ -174,10 +168,9 @@ _ri_job_env_build() {
   export APPTAINER_CACHEDIR="${XDG_CACHE_HOME}/apptainer"
   mkdir -p "${HOME}" "${XDG_CACHE_HOME}" "${UV_CACHE_DIR}" "${APPTAINER_CACHEDIR}" || return
 
-  # CSD3's modules, from nothing: `module purge` first, so the default
-  # login set (Intel compilers, CUDA, OMP_NUM_THREADS=1 from rhel8/global)
-  # does not come along, then only what a run uses - Slurm's client commands.
-  # Apptainer is the base OS's.
+  # `module purge` first, dropping the default login set (Intel compilers, CUDA,
+  # OMP_NUM_THREADS=1 from rhel8/global), then only Slurm's client commands. Apptainer is the
+  # base OS's.
   if [ -r /etc/profile.d/modules.sh ]; then
     # shellcheck disable=SC1091
     . /etc/profile.d/modules.sh
@@ -190,9 +183,8 @@ _ri_job_env_build() {
   export PATH="${work}/.local/bin:${PATH}"
 }
 
-# job-env.sh <settings> <command...>: empty the environment down to SLURM_*,
-# then build, check and exec. The re-exec under env -i makes this true however
-# the job was submitted.
+# job-env.sh <settings> <command...>: empty the environment down to SLURM_*, then build, check
+# and exec. env -i makes this true however the job was submitted.
 _ri_job_env_main() {
   if [ -z "${_RI_JOB_ENV_CLEAN:-}" ]; then
     local keep=() name
@@ -239,8 +231,7 @@ if [ "${BASH_SOURCE[0]}" = "$0" ]; then
         exit 0
       fi
       _tmp="$(mktemp -d)"
-      # Physical: the check resolves what it finds, and macOS hands out
-      # temporary directories under /var, a symlink to /private/var, so a
+      # Physical: macOS temporary directories are under /var, a symlink to /private/var, so a
       # forbidden tree named logically would never match.
       _tmp="$(cd "${_tmp}" && pwd -P)"
       trap 'rm -rf "${_tmp}"' EXIT

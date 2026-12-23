@@ -190,8 +190,8 @@ if [ "${BASH_SOURCE[0]}" = "$0" ] && [ "${1:-}" = "--self-check" ]; then
   grep -q UNRELATED "${_run}/.job-settings.env" \
     && { echo "FAIL: only run settings may reach the job: $(cat "${_run}/.job-settings.env")"; exit 1; }
   unset UNRELATED
-  # An explicit rank count sizes the job (shared memory once, plus per rank)
-  # instead of taking the node, and the caller's partition and time are left alone.
+  # An explicit rank count sizes the job (shared memory once, plus per rank); the caller's
+  # partition and time are left alone.
   SBATCH_PARTITION=sapphire SBATCH_TIMELIMIT=01:00:00 NS_MPI_PROCS=4 \
     ns_submit_run "${_run}" 8000+600 scripts/run-nested-sampling-r2d2.sh >/dev/null
   _args="$(tr '\n' ' ' <"${_dir}/args")"
@@ -213,8 +213,8 @@ if [ "${BASH_SOURCE[0]}" = "$0" ] && [ "${1:-}" = "--self-check" ]; then
     *) echo "FAIL: NS_SLURM_SOCKETS=2 must split the job over two sockets, got: ${_args}"; exit 1 ;;
   esac
 
-  # The intr QoS caps a job at an hour, so without a time that is the default;
-  # a submission also drops the squeue cache so the job is seen at once.
+  # The intr QoS caps a job at an hour, so that is the default; a submission also drops the
+  # squeue cache so the job is seen at once.
   unset SBATCH_PARTITION SBATCH_TIMELIMIT
   export XDG_CACHE_HOME="${_dir}/cache"
   mkdir -p "${XDG_CACHE_HOME}/ri"
@@ -239,8 +239,8 @@ if [ "${BASH_SOURCE[0]}" = "$0" ] && [ "${1:-}" = "--self-check" ]; then
   [ "$(tr '\n' ' ' <"${_dir}/entered")" = "${_run}/.job-settings.env scripts/run-nested-sampling.sh " ] \
     || { echo "FAIL: sintr must re-enter the run under job-env.sh, got: $(cat "${_dir}/entered" 2>/dev/null)"; exit 1; }
 
-  # A GPU run asks for its GPU and the cores that come with it on ampere, and
-  # a -CPU project is refused before anything is written.
+  # A GPU run asks for its GPU and the cores that come with it on ampere; a -CPU project is
+  # refused before anything is written.
   unset SBATCH_PARTITION SBATCH_TIMELIMIT SBATCH_QOS NS_MPI_PROCS
   SBATCH_ACCOUNT=PROJ-GPU NS_SLURM_GPUS=1 ns_submit_run "${_run}" 3500 scripts/run-nested-sampling-r2d2.sh >/dev/null
   _args="$(tr '\n' ' ' <"${_dir}/args")"

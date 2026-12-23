@@ -11,9 +11,7 @@ import sys
 
 REPO_ROOT = os.path.dirname(os.path.abspath(__file__))
 
-# CSD3's system python3 is 3.6 and the parsers below need 3.9, so an old
-# interpreter hands over to uv's before anything else runs (uv is already a
-# prerequisite for every host-side script; README.md section 3).
+# CSD3's system python3 is 3.6 and the parsers below need 3.9: hand over to uv's.
 if sys.version_info < (3, 9):
     if shutil.which("uv") and not os.environ.get("RI_PYTHON_REEXEC"):
         os.environ["RI_PYTHON_REEXEC"] = "1"
@@ -958,8 +956,8 @@ def main(argv=None):
         return 0
 
     child_env = {**os.environ, **env}
-    # Where the site submits, search queues its job and returns at once: a second search would
-    # run alongside the first, and plot and report would read a run that has not started.
+    # Where the site submits, search only queues its job: a second would run alongside it, and
+    # plot and report would read a run not started.
     if args.handler is do_search and len(commands) > 1 and site_submits(child_env):
         print("ERROR: --then, --plot and --report cannot follow a search submitted "
               "as a job; run them after the job ends, or chain them inside an "

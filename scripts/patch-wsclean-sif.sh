@@ -32,8 +32,8 @@ trap 'chmod -R u+w "${work}" 2>/dev/null; rm -rf "${work}"' EXIT
 export APPTAINER_CACHEDIR="${work}/cache" APPTAINER_TMPDIR="${work}/tmp"
 mkdir -p "${APPTAINER_CACHEDIR}" "${APPTAINER_TMPDIR}"
 box="${work}/box"
-# A --writable sandbox, and the layer's %post, cannot create mount points, and in a job the cwd
-# and container home are under /rds (job-env.sh), which the box lacks. Keep both in ${work}.
+# Neither a --writable sandbox nor the layer's %post can create mount points, and a job's cwd
+# and home are under /rds (job-env.sh), which the box lacks. Keep both in ${work}.
 cd "${work}"
 unset APPTAINER_HOME SINGULARITY_HOME
 export HOME="${work}"

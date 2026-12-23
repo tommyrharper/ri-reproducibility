@@ -497,8 +497,8 @@ def csd3_report(body: dict) -> dict:
 def submit_report(name: str) -> dict:
     run = f"results/nested-sampling/{name}"
     account = re.sub(r"-GPU$", "-CPU", settings()["account"])
-    # The generator holds ~11x a summary.json in memory (62 GB for 5.5 GB), and reads this run's and any the
-    # index has not covered yet; icelake gives 3370 MiB a core
+    # The generator holds ~11x a summary.json in memory (62 GB for 5.5 GB); icelake gives 3370
+    # MiB a core
     facts = "reports/nested-sampling-report/.index-facts.json"
     out = csd3_sh(f"test -f {run}/summary.json || {{ echo no summary for {name} >&2; exit 1; }}; "
                   # the page's list of jobs can be 20 s old

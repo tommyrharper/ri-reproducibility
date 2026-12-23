@@ -88,9 +88,8 @@ case "${ACTION}" in
         echo "==> $(tag_of "${name}") not built, skipping (./ri build ${name} for --device cuda)"
         continue
       fi
-      # CSD3 is x86_64 throughout. An Apple Silicon host builds arm64 by
-      # default (defaults.sh follows `uname -m`), and such a SIF only fails
-      # once it is on the cluster; rebuild with DOCKER_DEFAULT_PLATFORM=linux/amd64.
+      # CSD3 is x86_64, and an arm64 SIF from Apple Silicon only fails once there; rebuild with
+      # DOCKER_DEFAULT_PLATFORM=linux/amd64.
       arch="$(docker image inspect -f '{{.Architecture}}' "$(tag_of "${name}")")"
       if [ "${arch}" != amd64 ] && [ -z "${RI_EXPORT_ANY_ARCH:-}" ]; then
         echo "FATAL: $(tag_of "${name}") is ${arch}, the cluster needs amd64 - DOCKER_DEFAULT_PLATFORM=linux/amd64 ./ri build (RI_EXPORT_ANY_ARCH=1 to export anyway)" >&2

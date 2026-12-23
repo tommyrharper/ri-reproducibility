@@ -19,8 +19,8 @@ case "${R2D2_DEVICE:=cpu}" in
 esac
 export R2D2_DEVICE
 # NS_NODES=N (`--nodes N`) spreads one search over N whole nodes, since one is DRAM-bandwidth
-# bound (docs/csd3-speed.md, round 205). Each node runs its own pools, scratch and --mpi-procs
-# ranks; the site starts the ranks (round 287). CPU only.
+# bound (docs/csd3-speed.md, round 205). Each runs its own pools, scratch and --mpi-procs
+# ranks, which the site starts (round 287). CPU only.
 NS_NODES="${NS_NODES:-1}"
 if [ "${NS_NODES}" -gt 1 ] && [ "${R2D2_DEVICE}" != cpu ]; then
   echo "FATAL: --nodes ${NS_NODES} is CPU only; a GPU search runs on one node" >&2
@@ -69,8 +69,8 @@ else
   OUTPUT_DIR="$(ns_claim_run_dir "${REPO_ROOT}/results/nested-sampling" r2d2-vlaa-)"
 fi
 [ "${NS_NODE_ROLE:-}" = pools ] || ns_warn_file_quota "${OUTPUT_DIR}" "${NS_NLIVE}" "${NS_NUM_REPEATS}" "${NS_MAX_NDEAD}"
-# With a scheduler the search leaves here: a job runs this script again inside its allocation,
-# where the cores and memory below are the job's (site_launch, scripts/lib/site.sh).
+# With a scheduler the search leaves here: a job runs this script again inside its allocation
+# (site_launch, scripts/lib/site.sh).
 export OUTPUT_DIR
 site_launch "${OUTPUT_DIR}" r2d2 "${NS_R2D2_MB}" scripts/run-nested-sampling-r2d2.sh
 # Each launcher phase's end, then each rank phase's slowest and first rank (polychord_r2d2.py),
@@ -88,13 +88,11 @@ ns_mark job
 # (csd3-speed.md, rounds 216 and 218).
 (sif_bytes="$(stat -c %s "${R2D2_SIF}")" && seq 0 $(((sif_bytes - 1) >> 26)) \
   | xargs -P 16 -I{} dd if="${R2D2_SIF}" of=/dev/null bs=64M skip={} count=1 status=none) &
-# On a node without a GPU every worker would fail its first request, and a
-# failed evaluation is scored rather than fatal - so it is checked here, once,
-# before anything starts.
+# Checked once, before anything starts: without a GPU every worker's first request fails, and a
+# failed evaluation is scored, not fatal.
 if [ "${R2D2_DEVICE}" = cuda ]; then
-  # Asked of the driver, not torch: a torch import through squashfuse is
-  # 14-20 s even warm (round 218). The driver must run the image's CUDA major;
-  # anything this check cannot answer falls back to torch's own.
+  # Asked of the driver: a torch import through squashfuse is 14-20 s even warm (round 218). It
+  # must run the image's CUDA major; anything unanswered falls back to torch's own check.
   if ! "${APPTAINER}" exec --nv "${R2D2_SIF}" python3 -c '
 import ctypes, glob, re, sys
 need = re.search(r"cuda: .*= .(\d+)\.", open(glob.glob("/opt/venv/lib/python3*/site-packages/torch/version.py")[0]).read())
@@ -108,16 +106,16 @@ sys.exit(0 if cu.cuInit(0) == 0 and cu.cuDeviceGetCount(ctypes.byref(n)) == 0 an
     exit 1
   fi
   NS_R2D2_MAX_RANKS="${NS_R2D2_CUDA_MAX_RANKS}"
-  # A batching server's workers hold nothing on the card and its batches keep it fed (round
-  # 325), so the CPUs are the cap, plus the root's rank as on a CPU (round 186).
+  # A batching server's workers hold nothing on the card (round 325), so the CPUs are the cap,
+  # plus the root's rank as on a CPU (round 186).
   ns_gpu_batching=0
   if [ "${R2D2_RUNTIME}:${R2D2_TRT_SHARED:-0}" = trt:1 ] && [ "${R2D2_TRT_BATCH:-1}" -gt 1 ]; then
     ns_gpu_batching=1
     NS_R2D2_MAX_RANKS="${HOST_CPUS}"
   fi
   # A TensorRT worker's 25 engines hold ~5.1GB against eager's ~3.1GB, so an 80GB A100 fits 12,
-  # not 19 (csd3-speed.md, round 170). R2D2_TRT_SHARED=1 holds them once, in one server, so
-  # eager's sizing is an over-estimate (round 208).
+  # not 19 (csd3-speed.md, round 170). R2D2_TRT_SHARED=1 holds them once, so eager's sizing
+  # over-estimates (round 208).
   if [ "${R2D2_RUNTIME}" = trt ] && [ "${R2D2_TRT_SHARED:-0}" != 1 ]; then
     NS_R2D2_CUDA_MB_PER_RANK="${NS_R2D2_CUDA_TRT_MB_PER_RANK}"
   fi
@@ -147,9 +145,8 @@ if [ -z "${NS_MPI_PROCS:-}" ]; then
   if [ "${NS_MPI_PROCS}" -gt "${NS_R2D2_MAX_RANKS}" ]; then
     NS_MPI_PROCS="${NS_R2D2_MAX_RANKS}"
   fi
-  # PolyChord's root rank never evaluates, so a rank per CPU leaves one CPU idle. One more
-  # fills it: 38 -> 39 ranks on 38 CPUs won 5 of 5 pairs, +3.7% evals/s (csd3-speed.md, round
-  # 186).
+  # PolyChord's root rank never evaluates, so one rank more than CPUs fills its idle one: +3.7%
+  # evals/s at 39 on 38 (csd3-speed.md, round 186).
   if { [ "${R2D2_DEVICE}" = cpu ] || [ "${ns_gpu_batching:-0}" = 1 ]; } \
     && [ "${NS_MPI_PROCS}" = "${HOST_CPUS}" ]; then
     NS_MPI_PROCS="$((HOST_CPUS + 1))"
@@ -199,13 +196,12 @@ else
   R2D2_MAX_THREADS="${R2D2_OMP_THREADS}"
 fi
 
-# Written before anything can go wrong, so that a run which stops - out of
-# memory, Ctrl-C, reboot - still says how to start it again exactly.
+# Written before anything can go wrong, so a run that stops still says how to start it again
+# exactly.
 ns_mark sized
 [ "${NS_NODE_ROLE:-}" = pools ] || write_run_config "${OUTPUT_DIR}" r2d2
-# The workers are reached over FIFOs, so these have to sit on the bind mount the
-# ranks and the pools both see - REPO_ROOT, which OUTPUT_DIR is always under,
-# because ns_refuse_unmounted_run above is what makes that true.
+# FIFOs must sit on the bind mount ranks and pools both see: REPO_ROOT, which
+# ns_refuse_unmounted_run above keeps OUTPUT_DIR under.
 SIMULATE_FIFO_DIR="${OUTPUT_DIR}/.simulate-workers"
 R2D2_FIFO_DIR="${OUTPUT_DIR}/.r2d2-workers"
 if [ "${NS_NODES}" = 1 ]; then
@@ -245,13 +241,12 @@ else
   NS_SCRATCH_DIR="/dev/shm/ri-ns-scratch-$(site_job_id)-${OUTPUT_DIR##*/}"
   rm -rf "${NS_SCRATCH_DIR}"
   mkdir -p "${NS_SCRATCH_DIR}"
-  # The launcher starts no rank until every node says this is done: a pools
-  # node whose rm -rf landed after its ranks' mkdir failed their container
-  # mounts, "destination ... doesn't exist in container" (round 337).
+  # The launcher waits for this from every node: a pools node whose rm -rf landed after its
+  # ranks' mkdir failed their container mounts, "destination ... doesn't exist in container"
+  # (round 337).
   [ "${NS_NODE_ROLE:-}" != pools ] || : >"${OUTPUT_DIR}/.node-${ns_host}/scratch-ready"
-  # Every other node starts this script again as its pools, now, so their
-  # warm-up overlaps this node's. Their logs and .launcher.pid go in
-  # .node-<host>, so no node's reaper reads another's pid.
+  # Every other node starts this script again as its pools, now, so their warm-up overlaps.
+  # Logs and .launcher.pid go in .node-<host>, so no reaper reads another node's pid.
   if [ "${NS_NODE_ROLE:-}" != pools ]; then
     others="$(printf '%s\n' "${ns_node_hosts}" | grep -vx "${ns_host}" | paste -sd,)"
     site_on_nodes "${others}"
@@ -306,7 +301,7 @@ R2D2_POOL_FLAGS=()
 if [ "${R2D2_DEVICE}" = cuda ]; then
   R2D2_POOL_FLAGS=(--nv)
   # NS_CUDA_MPS=0 leaves the workers time-slicing the card, for an A/B. R2D2_TRT_SHARED=1 never
-  # starts MPS: its server is the only process on the card and ran 32% slower through it
+  # starts MPS: its server is alone on the card and ran 32% slower through it
   # (docs/csd3-speed.md, round 211).
   if [ "${NS_CUDA_MPS}" != 0 ] && [ "${R2D2_TRT_SHARED:-0}" != 1 ]; then
     sidecar_cuda_mps_flags
@@ -346,7 +341,7 @@ case "${R2D2_DEVICE}:${R2D2_RUNTIME}" in
     fi
     # R2D2_RUNTIME=trt (GPU only) builds each exported checkpoint into a TensorRT fp32 engine
     # (patch_trt_network, csd3-speed.md rounds 168-171), cached per GPU model and image size.
-    # tensorrt-cu13 matches the CUDA 13 torch in r2d2-cuda.sif.
+    # tensorrt-cu13 matches r2d2-cuda.sif's torch.
     R2D2_TRT_DIR="${_ri_cache}/r2d2-trt"
     if [ "${R2D2_RUNTIME}" = trt ] && ! r2d2_pip_install "${R2D2_TRT_DIR}" tensorrt --no-deps \
       tensorrt-cu13==11.4.0.106 tensorrt-cu13-bindings==11.4.0.106 tensorrt-cu13-libs==11.4.0.106; then
@@ -364,16 +359,15 @@ case "${R2D2_DEVICE}:${R2D2_RUNTIME}" in
     ;;
   *) echo "FATAL: R2D2_RUNTIME must be torch or onnx on a CPU, torch or trt on a GPU; got '${R2D2_RUNTIME}' for R2D2_DEVICE=${R2D2_DEVICE}" >&2; exit 1 ;;
 esac
-# Eager torch holds every worker's weights on the card, which fits
-# NS_R2D2_CUDA_MAX_RANKS, not a batching server's rank per CPU: past it the
-# workers' CUDA OOMs would score as failures.
+# Eager torch holds every worker's weights on the card, which fits NS_R2D2_CUDA_MAX_RANKS: past
+# it the workers' CUDA OOMs would score as failures.
 if [ "${R2D2_DEVICE}:${R2D2_RUNTIME}" = cuda:torch ] && [ "${NS_MPI_PROCS}" -gt "${NS_R2D2_CUDA_MAX_RANKS}" ]; then
   echo "FATAL: ${NS_MPI_PROCS} eager-torch workers do not fit one GPU (NS_R2D2_CUDA_MAX_RANKS=${NS_R2D2_CUDA_MAX_RANKS}); set --mpi-procs ${NS_R2D2_CUDA_MAX_RANKS}" >&2
   exit 1
 fi
-# R2D2_OMP_THREADS and R2D2_MAX_THREADS are set above, not exported: without them here the pool
-# builds no shared weights and multi-thread requests run on torch, not ONNX Runtime: 25 against
-# 40-43 evals/s (docs/csd3-speed.md, round 273).
+# R2D2_OMP_THREADS and R2D2_MAX_THREADS are not exported above: without them here the pool
+# builds no shared weights and multi-thread requests run on torch, 25 against 40-43 evals/s
+# (docs/csd3-speed.md, round 273).
 sidecar_launch "${R2D2_SIF}" \
   ${R2D2_POOL_FLAGS[@]+"${R2D2_POOL_FLAGS[@]}"} \
   --env R2D2_DEVICE="${R2D2_DEVICE}" \
@@ -397,9 +391,9 @@ ns_mark pools
 if [ "${NS_NODES}" -gt 1 ]; then
   OUTPUT_DIR="${OUTPUT_DIR_RUN}"
   if [ "${NS_NODE_ROLE:-}" = pools ]; then
-    # Held until the launcher ends this step; the trap removes the pools.
-    # Before a retry the launcher asks, through a file, for this node's workers
-    # to be reset, as its own are (sidecar_reset_workers).
+    # Held until the launcher ends this step; the trap removes the pools. Before a retry the
+    # launcher asks, through a file, for this node's workers to be reset
+    # (sidecar_reset_workers).
     while sleep 1; do
       if [ -e "${OUTPUT_DIR}/.node-${ns_host}/reset" ]; then
         sidecar_reset_workers
@@ -449,8 +443,8 @@ RUN_COMMAND=(
   # Opt-in: every N seconds each rank's Python stacks to <run>/stacks/ (round 324).
   NS_STACK_DUMP_S="${NS_STACK_DUMP_S:-}"
   NS_KEEP_MEASUREMENT_SETS="${NS_KEEP_MEASUREMENT_SETS}"
-  # This image's OpenBLAS spawns a busy-waiting thread per host CPU in every rank, and no BLAS
-  # call here is big enough to want them: 8 ranks spent ~10 of 20 cores spinning.
+  # This image's OpenBLAS busy-waits a thread per host CPU in every rank, for no gain: 8 ranks
+  # spent ~10 of 20 cores spinning.
   OMP_NUM_THREADS=1
   OPENBLAS_NUM_THREADS=1
   # Open MPI's default selection has libfabric scan every provider, on every rank, for a job
@@ -481,9 +475,8 @@ if [ "${NS_NODES}" = 1 ]; then
     -np "${NS_MPI_PROCS}"
   )
 else
-  # Across nodes the site starts the ranks (site_rank_launcher): the image's
-  # Open MPI cannot start ranks on another node itself (round 287). Each one
-  # makes its node's scratch and finds its node's FIFOs (above) by host name.
+  # Across nodes the site starts the ranks (site_rank_launcher): the image's Open MPI cannot
+  # (round 287). Each makes its node's scratch and finds its node's FIFOs by host name.
   site_rank_launcher "$(printf '%s\n' "${ns_node_hosts}" | paste -sd,)" "${NS_MPI_PROCS}"
   # shellcheck disable=SC2016  # for the rank's own sh
   RUN_COMMAND+=(

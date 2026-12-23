@@ -141,8 +141,7 @@ def main() -> None:
     else:
         parts.append(chain_root.name if chain_root else run_dir.name)
     if args.live:
-        # The window is the only place this is said, and a corner plot of a
-        # run that is still moving looks exactly like a finished one.
+        # Said only here: a live corner plot looks exactly like a finished one.
         parts.append("live snapshot")
     title = " — ".join(parts)
 
@@ -176,9 +175,7 @@ def main() -> None:
 def self_check() -> None:
     import tempfile
 
-    # A row caught mid-write is short, and one short row is enough for numpy to
-    # refuse the file - which is the whole reason a live run is read from a
-    # copy rather than in place.
+    # numpy refuses a file with one short row, and a live run's last may be mid-write.
     assert whole_rows(b"1 2 3\n4 5 6\n") == b"1 2 3\n4 5 6\n"
     assert whole_rows(b"1 2 3\n4 5 6\n7 8") == b"1 2 3\n4 5 6\n"
     assert whole_rows(b"1 2 3\n4 5\n6 7 8\n") == b"1 2 3\n6 7 8\n"

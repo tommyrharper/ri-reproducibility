@@ -13,8 +13,8 @@ source "${REPO_ROOT}/scripts/lib/progress-bar.sh"
 ns_require_sifs "${MEQTREES_SIF}" "${WSCLEAN_SIF}" "${POLYCHORD_SIF}"
 ns_warn_stale_wsclean_sif "${WSCLEAN_SIF}"
 
-# Inside a Slurm job this is the allocation, not the node. GNU nproc honours OMP_NUM_THREADS,
-# which CSD3's login environment exports as 1 and sbatch carries into the job.
+# Inside a Slurm job this is the allocation. GNU nproc honours OMP_NUM_THREADS, which CSD3's
+# login exports as 1 and sbatch carries in.
 HOST_CPUS="$(env -u OMP_NUM_THREADS -u OMP_THREAD_LIMIT nproc)"
 # shellcheck source=scripts/lib/rank-budget.sh
 . "${REPO_ROOT}/scripts/lib/rank-budget.sh"
@@ -29,8 +29,8 @@ else
   OUTPUT_DIR="$(ns_claim_run_dir "${REPO_ROOT}/results/nested-sampling" wsclean-vlaa-)"
 fi
 ns_warn_file_quota "${OUTPUT_DIR}" "${NS_NLIVE}" "${NS_NUM_REPEATS}" "${NS_MAX_NDEAD}"
-# With a scheduler the search leaves here: a job runs this script again inside its allocation,
-# where the cores and memory below are the job's (site_launch, scripts/lib/site.sh).
+# With a scheduler the search leaves here: a job runs this script again inside its allocation
+# (site_launch, scripts/lib/site.sh).
 export OUTPUT_DIR
 site_launch "${OUTPUT_DIR}" wsclean "${NS_WSCLEAN_MB_PER_RANK}" scripts/run-nested-sampling.sh
 ns_use_patched_wsclean_sif "${HOST_CPUS}"
@@ -46,8 +46,8 @@ else
 fi
 
 write_run_config "${OUTPUT_DIR}" wsclean
-# One FIFO pair per rank per worker kind, under the run directory so the
-# pools and the ranks - all bound to REPO_ROOT - see them at the same path.
+# One FIFO pair per rank per worker kind, under the run directory so pools and ranks see them
+# at the same path.
 SIMULATE_FIFO_DIR="${OUTPUT_DIR}/.simulate-workers"
 WSCLEAN_FIFO_DIR="${OUTPUT_DIR}/.wsclean-workers"
 rm -rf "${SIMULATE_FIFO_DIR}" "${WSCLEAN_FIFO_DIR}"

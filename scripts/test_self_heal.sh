@@ -343,9 +343,8 @@ sidecar_before="$(completed_evals "${SIDECAR_OUT}")"
 [ "${sidecar_before}" -ge "${KILL_AFTER_EVALS}" ] \
   || fail "only ${sidecar_before} evaluations after 120s; see ${SIDECAR_OUT}.log"
 
-# This run's own pool, found by its FIFO directory. It is one process group
-# (start-sidecars.sh), so shell, loops and workers go together, as when the OOM killer or a
-# reboot takes the pool.
+# This run's own pool, found by its FIFO directory: one process group (start-sidecars.sh), so
+# it all goes together, as when the OOM killer takes it.
 sidecar_pgid="$(ps -o pgid= -p "$(pgrep -f -- "${SIDECAR_OUT}/.wsclean-workers\$" | head -1)" | tr -d ' ')"
 [ -n "${sidecar_pgid}" ] || fail "no wsclean pool running for ${SIDECAR_OUT}"
 echo "self-heal: killing the wsclean pool (process group ${sidecar_pgid}) at ${sidecar_before} evaluations"
@@ -367,9 +366,9 @@ sidecar_after="$(completed_evals "${SIDECAR_OUT}")"
 
 echo "self-heal: sidecar removed at ${sidecar_before} evaluations, started again and finished at ${sidecar_after}"
 
-# Scenario six: a truncated `chains/*.resume` makes PolyChord abort before
-# evaluation 1. Recovery moves it aside, then re-samples from the point cache.
-# Reuses scenario five's finished run; deleting summary.json makes it resumable.
+# Scenario six: a truncated `chains/*.resume` makes PolyChord abort before evaluation 1.
+# Recovery moves it aside and re-samples from the point cache. Deleting summary.json makes
+# scenario five's run resumable.
 resume_file="$(find "${SIDECAR_OUT}/chains" -maxdepth 1 -name '*.resume' | head -1)"
 [ -n "${resume_file}" ] || fail "the finished run left no checkpoint to tear; see ${SIDECAR_OUT}/chains"
 torn_before="$(completed_evals "${SIDECAR_OUT}")"

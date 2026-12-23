@@ -50,9 +50,8 @@ def write_r2d2_mat(
     row_weight: np.ndarray,
     noise_sigma_jy: float,
 ) -> None:
-    """The .mat from arrays in memory: `vis` is one correlation, rows x channels.
-    The simulator calls this directly with what it just wrote to the MS, which
-    skips re-reading it (docs/csd3-speed.md, round 13)."""
+    """The .mat from arrays in memory: `vis` is one correlation, rows x channels. The simulator
+    calls this directly, which skips re-reading the MS (docs/csd3-speed.md, round 13)."""
     n_chan = vis.shape[1]
     u_lambda = (uvw[:, 0, None] * freqs_hz / SPEED_OF_LIGHT).reshape(-1)
     v_lambda = (uvw[:, 1, None] * freqs_hz / SPEED_OF_LIGHT).reshape(-1)
@@ -132,9 +131,8 @@ def ms_to_r2d2_mat(
         n_corr = ms.getcol("DATA", startrow=0, nrow=1).shape[2]
         if corr_index < 0 or corr_index >= n_corr:
             raise ValueError(f"corr_index {corr_index} out of range for {n_corr} correlations")
-        # Only the one correlation used: reading all four and widening them to
-        # complex128 was 76ms of a 211ms convert on the heaviest corner
-        # (docs/csd3-speed.md, round 12). Same values, bit for bit.
+        # Only the one correlation used: reading all four was 76ms of a 211ms convert on the
+        # heaviest corner (docs/csd3-speed.md, round 12).
         vis = np.asarray(ms.getcolslice("DATA", [-1, corr_index], [-1, corr_index])[:, :, 0], dtype=np.complex128)
         uvw = np.asarray(ms.getcol("UVW"), dtype=np.float64)
         weight = np.asarray(ms.getcol("WEIGHT"), dtype=np.float64)

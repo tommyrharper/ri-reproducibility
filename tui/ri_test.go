@@ -443,8 +443,7 @@ func TestScanRunsReadsNamesAndAgesOffDisk(t *testing.T) {
 }
 
 func TestScannedRunRefusesDeletion(t *testing.T) {
-	// A scan cannot tell a live run from a finished one, and "not known to be
-	// running" must never open the door to deleting one that is.
+	// "Not known to be running" must never open the door to deleting a live run.
 	scanned := Run{Name: "r2d2-vlaa-20260101T000000Z", Preliminary: true}
 	err := scanned.deletable()
 	if err == nil {

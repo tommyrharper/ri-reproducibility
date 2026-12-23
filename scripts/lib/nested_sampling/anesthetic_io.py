@@ -189,8 +189,7 @@ def _mathtext_label(tex: str) -> str:
     return f"${tex}$"
 
 
-# Plotting raw Hz makes matplotlib add a 1e10 offset text that collides with
-# the axis label, so plots read these in scaled units. A log-uniform parameter
+# Raw Hz makes matplotlib add a 1e10 offset text over the axis label. A log-uniform parameter
 # is flat only in its logarithm.
 PLOT_UNITS = {
     "start_frequency_hz": (lambda hz: hz / 1e9, r"\nu_{\mathrm{start}}\,[\mathrm{GHz}]"),
@@ -261,9 +260,8 @@ def keep_ticks_off_panel_edges(grid, margin=0.05):
 
 
 def spread_integers(samples, parameter_space: list[dict[str, Any]]):
-    """Spread integer parameters over the interval cube_to_params() rounded to each.
-
-    A KDE of the bare integers is a comb of stripes with spikes at both ends."""
+    """Spread integer parameters over the interval cube_to_params() rounded to each: a KDE of
+    bare integers is a comb with spikes at both ends."""
     import numpy as np
 
     samples = samples.copy()

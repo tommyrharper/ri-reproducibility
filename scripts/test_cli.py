@@ -165,8 +165,7 @@ check(
     plan("search", "wsclean")[1],
 )
 
-# --output-dir names the first search's directory. The second has to claim its
-# own, or it would be pointed at a directory the first one has just finished in.
+# --output-dir names the first search's directory; the second must claim its own.
 check(
     "a chained search does not inherit --output-dir",
     ["results/nested-sampling/x", ""],

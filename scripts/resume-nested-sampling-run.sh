@@ -45,9 +45,8 @@ if [ "${1:-}" = "--self-check" ]; then
   SHORT_RUN="${TMP}/wsclean-selfcheck"
   mkdir -p "${SHORT_RUN}"
   printf 'NS_ALGORITHM=wsclean\nNS_MPI_PROCS=8\n' >"${SHORT_RUN}/run.env"
-  # No SIFs there, so the run script the resume execs into stops at its
-  # image check rather than starting a search - whether or not this host
-  # has apptainer.
+  # No SIFs there, so the run script stops at its image check instead of starting a search,
+  # whether or not this host has apptainer.
   export SIF_DIR="${TMP}/no-images" APPTAINER=/bin/true NS_IMAGES_FROM_DOCKER=0
   export NS_RANK_BUDGET_DIR="${TMP}/budget"
 
