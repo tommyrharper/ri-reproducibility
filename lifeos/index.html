@@ -102,7 +102,10 @@ async function load(what) {
     }
     if (what === 'run') { const name = route().arg; const d = await get(`api/run?name=${encodeURIComponent(name)}`); if (route().arg === name) detail = d; }
     render();
-  } catch (e) { fail(`Could not load: ${e.message}`); }
+  } catch (e) {
+    if (what === 'run' && detail) { detail.reading = false; render(); }
+    fail(`Could not load: ${e.message}`);
+  }
 }
 
 // --- runs ---------------------------------------------------------------------
@@ -191,7 +194,7 @@ async function rebuildReport() {
 // --- one run -------------------------------------------------------------------
 
 function facts(pairs) {
-  return h('dl', { className: 'facts card' }, pairs.filter(p => p[1] != null && p[1] !== '').flatMap(([k, v]) => [h('dt', { textContent: k }), h('dd', { textContent: String(v) })]));
+  return h('dl', { className: 'facts card' }, pairs.filter(p => p[1] != null && p[1] !== '').flatMap(([k, v]) => [h('dt', { textContent: k.replaceAll('_', '_\u200b') }), h('dd', { textContent: String(v) })]));
 }
 const fixed = v => typeof v !== 'number' ? v : Number.isInteger(v) ? num(v) : Math.abs(v) >= 1e5 ? v.toExponential(3) : String(Number(v.toPrecision(4)));
 const hz = v => v >= 1e9 ? `${fixed(v / 1e9)} GHz` : `${fixed(v / 1e6)} MHz`;
@@ -217,6 +220,7 @@ function runView(name) {
     worst && section(h('h2', { textContent: 'Worst evaluation' }),
       facts([['Objective', fixed(worst.objective)], ['Error', worst.error], ['Evaluation', worst.eval_id],
         ...Object.entries(worst.params || {}).filter(([, v]) => typeof v === 'number').map(([k, v]) => [k, fixed(v)])])),
+    detail.reading && quietLine('Reading its report…'),
     detail.health && section(h('h2', { textContent: 'Health' }), h('pre', { className: 'out card', textContent: detail.health.trimEnd() })),
     detail.log && section(h('h2', { textContent: 'run.log' }), h('pre', { className: 'out card', textContent: detail.log.split('\n').map(l => l.split('\r').pop()).join('\n').trimEnd() })),
   ];
@@ -589,10 +593,13 @@ function render() {
   if (box) { box.focus(); box.setSelectionRange(at, at); }
 }
 function arrive() {
-  const { view } = route();
+  const { view, arg } = route();
   fail(''); render();
   if (view === 'runs') load('runs');
-  if (view === 'run') { detail = null; render(); load('run'); }
+  if (view === 'run') { // the list's row at once: a big run's report takes a second or two
+    const run = data?.runs.find(r => r.name === arg);
+    detail = run ? { run, reading: true } : null; render(); load('run');
+  }
   if (view === 'new' || view === 'params') { load('params'); if (!csd3) load('csd3'); }
   if (view === 'csd3') load('csd3');
   if (view === 'compare') { load('comparisons'); if (!data) load('runs'); if (!csd3?.runs) load('csd3'); }
