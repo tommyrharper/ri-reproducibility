@@ -165,14 +165,13 @@ def read_chains_at(chain_root: Path):
     from anesthetic import read_chains
 
     def read(root: Path):
-        with hide_empty_phys_live_birth(root):
-            with warnings.catch_warnings():
-                warnings.filterwarnings(
-                    "ignore",
-                    message=r"loadtxt: input contained no data:.*_phys_live-birth\.txt",
-                    category=UserWarning,
-                )
-                return read_chains(str(root))
+        with hide_empty_phys_live_birth(root), warnings.catch_warnings():
+            warnings.filterwarnings(
+                "ignore",
+                message=r"loadtxt: input contained no data:.*_phys_live-birth\.txt",
+                category=UserWarning,
+            )
+            return read_chains(str(root))
 
     try:
         return read(chain_root)

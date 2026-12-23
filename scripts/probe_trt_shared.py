@@ -10,7 +10,7 @@ STAGGER=1     lane t starts at net t % 25, not N1, as a search's workers are spr
 
 Both walk N1..N25 with a blocking sync per forward, print aggregate forwards/s, latency and
 device memory, and check every thread's output equals a reference context's bit for bit."""
-import os, sys, threading, time
+import os, threading, time
 import numpy as np
 
 K = int(os.environ.get("K", "12"))

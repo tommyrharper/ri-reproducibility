@@ -1842,7 +1842,7 @@ def self_check() -> None:
                            for w in parked_at(MEMORY_STALL_PERCENT - 0.1)["warnings"])
 
             # PAGED_OUT_MB floor: small ranks' cold pages are not a warning.
-            trivial = with_swap({pid: 100 for pid in range(100, 104)})
+            trivial = with_swap(dict.fromkeys(range(100, 104), 100))
             assert trivial["swapped_mb"] == 400, trivial
             assert trivial["processes_paged_out"] == 0, trivial
             assert not any("on disk" in w for w in trivial["warnings"]), trivial
