@@ -958,10 +958,8 @@ def main(argv=None):
         return 0
 
     child_env = {**os.environ, **env}
-    # --then, --plot and --report wait for a search to finish, but where the
-    # site submits, the search script only queues its job and returns at once:
-    # the second search would be queued alongside the first and the plot and
-    # report would read a run that has not started.
+    # Where the site submits, search queues its job and returns at once: a second search would
+    # run alongside the first, and plot and report would read a run that has not started.
     if args.handler is do_search and len(commands) > 1 and site_submits(child_env):
         print("ERROR: --then, --plot and --report cannot follow a search submitted "
               "as a job; run them after the job ends, or chain them inside an "

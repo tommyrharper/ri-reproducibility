@@ -86,10 +86,9 @@ ns_wsclean_build_inputs() {
     docker/wsclean/Dockerfile docker/wsclean/patches docker/wsclean/src
 }
 
-# What a SIF is built from, less the Python a run binds over it from the
-# tree (scripts/lib/nested_sampling): only a change to these needs a new SIF.
+# ns_sif_inputs <name>
+# What a SIF is built from, less the Python a run binds over it (scripts/lib/nested_sampling).
 # The same on every machine, so a SIF made on one is found by name on another.
-#   ns_sif_inputs <name>
 ns_sif_inputs() {
   case "$1" in
     wsclean) ns_wsclean_build_inputs ;;
@@ -103,11 +102,10 @@ ns_sif_inputs() {
   esac
 }
 
-# The SIF a run of this tree uses: <name>-<inputs>.sif, which `./ri images
-# sif` builds and `./ri images push` carries, else the imported <name>.sif.
-# Named by inputs so checkouts that differ never share one, and a running
-# search's SIF is never replaced under it.
-#   ns_sif <name>
+# ns_sif <name>
+# The SIF a run of this tree uses: <name>-<inputs>.sif, else the imported <name>.sif. Named by
+# inputs so checkouts that differ never share one, and a running search's SIF is never
+# replaced.
 ns_sif() {
   local hashed
   if [ "${NS_IMAGES_FROM_DOCKER:-0}" = 1 ] || compgen -G "${SIF_DIR}/$1-*.sif" >/dev/null; then
@@ -136,10 +134,9 @@ ns_wsclean_patches_hash() {
     | sha256sum | cut -c1-16
 }
 
-# A SIF carries only the WSClean patches of the tree it was built from, and
-# each later patch is a speed-up a run silently goes without: the 21 Sep
-# wsclean.sif stops at 0006 (docs/csd3-speed.md, rounds 43 and 70).
-#   ns_wsclean_sif_current <sif>   true unless the SIF lags this tree
+# ns_wsclean_sif_current <sif>   true unless the SIF lags this tree
+# A SIF has only the WSClean patches of the tree that built it, and a run silently goes without
+# the later speed-ups (docs/csd3-speed.md, rounds 43 and 70).
 ns_wsclean_sif_current() {
   local labels patches
   labels="$("${APPTAINER}" inspect --labels "$1" 2>/dev/null)" || return 0
@@ -161,14 +158,11 @@ ns_warn_stale_wsclean_sif() {
     "a patched copy; by hand: ./ri images patch-wsclean (docs/cluster.md)" >&2
 }
 
-# Where the site asks for it (NS_PATCH_WSCLEAN=1) and the host is the run's
-# (site_shared_host), points WSCLEAN_SIF at a copy of it patched to this tree
-# when it lags: built once by patch-wsclean-sif.sh (~2 minutes with the job's
-# CPUs) into the work dir's cache, then reused by every run. Round 89 measured
-# the shipped 0001-0006 SIF at 184 evals/s steady against 258 patched; the
-# patches are result-preserving. Any failure keeps the stock SIF.
-# NS_PATCH_WSCLEAN=0 keeps it too (an A/B that means to run a stale SIF).
-#   ns_use_patched_wsclean_sif [build jobs]
+# ns_use_patched_wsclean_sif [build jobs]
+# With NS_PATCH_WSCLEAN=1 on a host that is the run's (site_shared_host), points WSCLEAN_SIF at
+# a copy patched to this tree when it lags: built once (~2 minutes) into the work dir's cache.
+# The patches keep results and took 184 evals/s to 258 (round 89). Any failure, or
+# NS_PATCH_WSCLEAN=0, keeps the stock SIF.
 ns_use_patched_wsclean_sif() {
   local base="${WSCLEAN_SIF}" cache out tmp
   [ "${NS_PATCH_WSCLEAN:-0}" = 1 ] && ! site_shared_host && [ -f "${base}" ] || return 0
@@ -194,12 +188,10 @@ ns_use_patched_wsclean_sif() {
   WSCLEAN_SIF="${out}"
 }
 
-# The build-input hash scripts/build.sh labelled the image with, which the SIF
-# keeps; what run.env and the manifests record as the image id. A SIF from
-# patch-wsclean-sif.sh inherits its base's build-input label, so its patches
-# hash is appended: otherwise ./ri bench groups a patched and an unpatched
-# wsclean.sif as one image (docs/csd3-speed.md, round 71).
-#   ns_image_id <sif>
+# ns_image_id <sif>
+# The build-input hash the image was labelled with, recorded as its id. patch-wsclean-sif.sh's
+# SIFs inherit the base's label, so their patches hash is appended, else ./ri bench groups
+# patched and unpatched together (docs/csd3-speed.md, round 71).
 ns_image_id() {
   local id=""
   [ -f "${1:-}" ] && [ -n "${APPTAINER}" ] \

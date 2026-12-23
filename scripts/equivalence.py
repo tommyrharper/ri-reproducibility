@@ -4,13 +4,9 @@
     equivalence.py record RUN [-n N] [-o FILE]   N of a run's evaluations -> FILE
     equivalence.py check RUN [--rtol X] [--json]  what a rescore of them got
 
-`record` takes evaluations a finished run scored (its parameters, noise seed
-and objective). `./ri search <imager> --rescore FILE` scores exactly those
-again, with no sampler, and `check` compares the two. An evaluation is a pure
-function of its parameters and seed, so the same numbers from another site,
-SIF or commit mean it runs the same experiment; different ones say which
-evaluations to look at.
-"""
+`./ri search <imager> --rescore FILE` scores the recorded evaluations again with no sampler,
+and `check` compares the two. An evaluation is a pure function of its parameters and seed, so
+the same numbers mean the same experiment."""
 from __future__ import annotations
 
 import argparse

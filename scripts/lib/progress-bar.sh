@@ -158,10 +158,9 @@ run_with_retries() {
     if declare -F sidecar_reset_workers >/dev/null; then
       sidecar_reset_workers 2>&1 | tee -a "${output_dir}/run.log" >&2 || true
     fi
-    # Not piped: a pipeline runs it in a subshell, and the pid of the pool it
-    # starts must reach this shell's SIDECAR_PIDS, or the exit trap leaves
-    # that pool running and the next retry starts a second one beside it. Nor
-    # a process substitution, whose pipe the new pool would hold open.
+    # Not piped: a subshell's new pool pid would never reach this shell's SIDECAR_PIDS, so the
+    # exit trap would leave that pool running and the next retry start a second. Nor a process
+    # substitution, whose pipe the new pool would hold open.
     if declare -F sidecar_restore >/dev/null; then
       sidecar_restore 2>"${output_dir}/.restore.log" || true
       tee -a "${output_dir}/run.log" <"${output_dir}/.restore.log" >&2 || true
@@ -208,14 +207,10 @@ _ns_retry_say() {
   echo "run_with_retries: $*" | tee -a "${output_dir}/run.log" >&2
 }
 
-# Evaluations this run has finished, across every attempt. Records
-# (eval-*.json, or eval-*/metrics.json from before round 92) rather than
-# directories, because a directory without one is an evaluation that was in
-# flight when the run died and the next attempt deletes those before it starts
-# - so this counts work that survived, and cannot be inflated by the handful
-# of directories a crash leaves half-written.
-# Records packed into evaluations/records.jsonl (round 93) count too, by name,
-# since a packed record may also still be a file, or be packed twice.
+# Evaluations this run has finished, across every attempt. Counts records (eval-*.json,
+# eval-*/metrics.json from before round 92, or evaluations/records.jsonl from round 93), not
+# directories: one without a record was in flight when the run died. Counted by name, since a
+# packed record may also still be a file, or be packed twice.
 _ns_completed_evals() {
   { find "$1/evaluations" -maxdepth 2 \( -name metrics.json -o -name 'eval-*.json' \) 2>/dev/null |
       sed 's#/metrics\.json$##; s#\.json$##; s#.*/##'
@@ -262,20 +257,19 @@ _ns_stop_watchdog() {
 }
 
 # Usage: _ns_stall_watchdog <output_dir> <timeout seconds>
-#
-# Detect hangs that worker timeouts cannot: a stuck rank leaves PolyChord
-# waiting forever. Watch completed evaluations, then kill the run by command
-# line so retry logic can resume it; mpirun's PID alone is not enough.
-# Default timeout is twice IMAGING_REPLY_TIMEOUT, well above the measured
-# 23.5s maximum gap; `./ri health` provides the interactive equivalent.
+# Worker timeouts cannot see a stuck rank that leaves PolyChord waiting forever. Watches
+# completed evaluations and kills the run by command line, since mpirun's PID alone is not
+# enough, so the retry logic can resume it. The default timeout is twice IMAGING_REPLY_TIMEOUT,
+# well above the measured 23.5s maximum gap.
 _ns_stall_watchdog() {
   local output_dir="$1" timeout="$2" floor="${NS_STALL_POLL_SECONDS:-60}"
   local last quiet=0 now poll scanned
   poll="${floor}"
   last="$(_ns_completed_evals "${output_dir}")"
-  # The sleep outlives a watchdog killed mid-poll, so it must hold none of the
-  # run's output: `./ri search | tee` waited up to a poll (60s) for it after
-  # the search had finished (round 196). Stdin included, so SC2217 is wrong here.
+  # The sleep outlives a watchdog killed mid-poll, so it must hold none of the run's output, or
+  # `./ri search
+  #
+  # tee` waits up to a poll (60s) for it (round 196). Stdin included, so SC2217 is wrong here.
   # shellcheck disable=SC2217
   while sleep "${poll}" </dev/null >/dev/null 2>&1; do
     scanned="$(_ns_now_us)"
@@ -583,9 +577,9 @@ _ns_phys_live_file() {
 }
 
 # Total dead points an uncapped run will take, from chains/*.stats log(Z) and
-# chains/*_phys_live.txt loglikes. Approximates PolyChord's per-cluster logXp
-# as -ndead/nlive, so multi-cluster runs diverge more.
-# Returns a count, not a ratio: the ratio falls exponentially, a count is linear.
+# chains/*_phys_live.txt loglikes. Approximates per-cluster logXp as -ndead/nlive, so
+# multi-cluster runs diverge more. A count, not a ratio: it is linear, a ratio falls
+# exponentially.
 _ns_evidence_total() {
   local chains_dir="$1" dead_count="$2" nlive="$3"
   local stats_file live_file logz
@@ -880,12 +874,10 @@ self_check() {
     exit 1
   }
 
-  # Every retry gives the worker pools a chance to come back first. A pool
-  # that died takes every later attempt with it - the rank finds no worker
-  # instantly and the no-progress guard above then calls the run
-  # deterministic - so the hook has to fire once per retry, not once per run.
-  # Called by name because start-sidecars.sh is sourced by the run scripts and
-  # not by this file, which keeps the retry loop runnable without apptainer.
+  # Every retry gives the worker pools a chance to come back first, so the hook must fire once
+  # per retry: with a dead pool every later attempt fails at once and the no-progress guard
+  # calls the run deterministic. Called by name because start-sidecars.sh is not sourced here,
+  # which keeps the retry loop runnable without apptainer.
   local hook_dir="${tmp}/hook"
   mkdir -p "${hook_dir}/chains"
   _restored_here=0
@@ -1003,18 +995,13 @@ self_check() {
     exit 1
   }
 
-  # A restart re-sizes itself against the memory free now. The rank count in
-  # the command is `ns_budget_ranks`' answer from when the run started, and
-  # the host it fitted then is several sessions' host now - so a restart that
-  # replays it lands in the OOM killer, which PolyChord scores as the best
-  # points of the search rather than as a failure.
+  # A restart re-sizes itself against the memory free now: replaying the rank count from when
+  # the run started can land in the OOM killer, which PolyChord scores as the best points of
+  # the search.
   #
-  # The fixture is the `progressing` command with an mpirun-shaped tail, and
-  # it writes back the arguments it was actually called with: that is the only
-  # place the rewrite is observable. The reservation directory is private
-  # because `ns_budget_ranks` reaps leaked pools and writes a real
-  # reservation - neither belongs in a self-check on a host other sessions
-  # are running searches on.
+  # The fixture is the `progressing` command with an mpirun-shaped tail that writes back its
+  # arguments, the only place the rewrite shows. The reservation directory is private because
+  # `ns_budget_ranks` reaps leaked pools and writes a real reservation.
   local resize_dir="${tmp}/resize"
   mkdir -p "${resize_dir}/chains"
   # shellcheck disable=SC2016  # $0 and $* are the child `sh`'s, not ours

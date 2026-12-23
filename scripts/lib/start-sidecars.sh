@@ -1,13 +1,11 @@
 # shellcheck shell=bash  # sourced, so no shebang
-# Start the worker pools as host processes under Apptainer. Requires REPO_ROOT
-# and APPTAINER (scripts/lib/defaults.sh); reads OUTPUT_DIR for the logs.
-# API: sidecar_launch <sif> [apptainer exec flags] -- command...;
-# sidecar_reset_workers and sidecar_restore, both called before each retry.
+# Start the worker pools as host processes under Apptainer. Requires REPO_ROOT and APPTAINER
+# (scripts/lib/defaults.sh); reads OUTPUT_DIR for the logs. API: sidecar_launch <sif>
+# [apptainer exec flags] -- command...; sidecar_reset_workers and sidecar_restore, both called
+# before each retry.
 #
-# The Docker branch started each pool as a detached container and the ranks
-# `docker exec`ed into it. Here a pool is `apptainer exec <sif> ...` in the
-# background, in its own process group (setsid), so the whole pool - the
-# container's shell, its workers, their meqservers - is one `kill -- -pgid`.
+# A pool is `apptainer exec <sif> ...` in its own process group (setsid), so the shell, its
+# workers and their meqservers are one `kill -- -pgid`.
 SIDECAR_PIDS=()
 _SIDECAR_COMMANDS=()
 _SIDECAR_LOGS=()
@@ -36,12 +34,10 @@ if [ -z "${NS_OBSERVATION_CACHE_DIR+set}" ] && [ -n "${MEQTREES_SIF:-}" ] && dec
 fi
 export NS_OBSERVATION_CACHE_DIR="${NS_OBSERVATION_CACHE_DIR:-}"
 
-# A meqtrees.sif built before docker/meqtrees/src/fastnoise.c has no
-# /opt/ri-lib/fastnoise.so, and the simulator then draws noise with numpy:
-# ~20ms more per evaluation (docs/csd3-speed.md, round 42). Such an image is
-# given a host-built copy, cached per source and compiler, so a cluster need
-# not wait for a rebuild. The simulator checks it against numpy on load and
-# falls back if it disagrees. Empty NS_FASTNOISE_DIR turns this off.
+# A meqtrees.sif from before docker/meqtrees/src/fastnoise.c draws noise with numpy: ~20ms more
+# per evaluation (docs/csd3-speed.md, round 42). It gets a host-built copy, cached per source
+# and compiler, which the simulator checks against numpy on load. Empty NS_FASTNOISE_DIR turns
+# this off.
 if [ -z "${NS_FASTNOISE_DIR+set}" ] && [ -f "${MEQTREES_SIF:-}" ] && [ -n "${APPTAINER:-}" ] \
   && command -v gcc >/dev/null 2>&1 \
   && ! "${APPTAINER}" exec "${MEQTREES_SIF}" test -e /opt/ri-lib/fastnoise.so 2>/dev/null; then
@@ -75,13 +71,11 @@ _sidecar_remove() {
   fi
 }
 
-# CUDA MPS for a GPU pool: one daemon merges the workers' CUDA contexts, so
-# they share the card instead of time-slicing it - 2.8x the U-Net forwards a
-# second on an A100 at 16 workers (csd3-speed.md, round 117). It runs on the
-# host (no root needed), in this run's scratch, and _sidecar_remove stops it.
-# Fills CUDA_MPS_FLAGS with the apptainer flags that point a pool at it, in
-# place like SIDECAR_BINDS; leaves it empty (and the pool runs without MPS)
-# where there is no control binary or the daemon will not start.
+# CUDA MPS for a GPU pool: one daemon merges the workers' CUDA contexts, 2.8x the U-Net
+# forwards a second on an A100 at 16 workers (csd3-speed.md, round 117). It runs on the host in
+# this run's scratch, and _sidecar_remove stops it. Fills CUDA_MPS_FLAGS in place with the
+# apptainer flags that point a pool at it; empty, so no MPS, where there is no control binary
+# or the daemon will not start.
 sidecar_cuda_mps_flags() {
   CUDA_MPS_FLAGS=()
   command -v nvidia-cuda-mps-control >/dev/null 2>&1 || return 0
@@ -97,13 +91,10 @@ sidecar_cuda_mps_flags() {
   CUDA_MPS_FLAGS=(--bind "${NS_CUDA_MPS_DIR}" --env "CUDA_MPS_PIPE_DIRECTORY=${NS_CUDA_MPS_DIR}/pipe")
 }
 
-# The bind mounts every pool and every rank gets: the repo at its own path
-# (the FIFOs, the run directory and r2d2_serve.py live there) and the MS
-# scratch tmpfs, which the simulator also reads from its environment so that
-# its closing move is a rename rather than a copy - see scratch_root_for() in
-# simulate_point_source_ms.py.
-# Fills SIDECAR_BINDS in place rather than printing lines: macOS bash 3.2 has
-# no mapfile to read them back with.
+# The bind mounts every pool and rank gets: the repo at its own path, and the MS scratch tmpfs,
+# which the simulator also reads from its environment so its closing move is a rename
+# (scratch_root_for() in simulate_point_source_ms.py). Fills SIDECAR_BINDS in place: macOS bash
+# 3.2 has no mapfile.
 sidecar_binds() {
   SIDECAR_BINDS=(--bind "${REPO_ROOT}")
   if [ -n "${NS_SCRATCH_DIR:-}" ]; then
@@ -145,12 +136,9 @@ sidecar_launch() {
   done
   [ "${#command[@]}" -gt 0 ] || { echo "sidecar_launch: no command after --" >&2; return 1; }
   name="$(basename "${sif}" .sif)"
-  # Which shell owns these pools, for the leak rule in rank-budget.sh: a pool
-  # whose run has no ranks is only leaked once this pid is gone too - between
-  # retries the ranks are dead and the pools are not. Renamed into place:
-  # each pool's launch rewrites it, and a `>` truncation read by another
-  # search's reaper while this run's first pool is up and its ranks are not
-  # yet started looks like no launcher, so that pool was killed (round 135).
+  # Which shell owns these pools, for rank-budget.sh's leak rule: between retries the ranks are
+  # dead and the pools are not. Renamed into place: another search's reaper reading a truncated
+  # file sees no launcher and kills the pool (round 135).
   if [ -n "${OUTPUT_DIR:-}" ]; then
     echo "$$" >"${OUTPUT_DIR}/.launcher.pid.$$"
     mv -f "${OUTPUT_DIR}/.launcher.pid.$$" "${OUTPUT_DIR}/.launcher.pid"
@@ -173,10 +161,8 @@ sidecar_launch() {
   local log="${OUTPUT_DIR:-${TMPDIR:-/tmp}}/workers-${name}.log"
   _SIDECAR_LOGS+=("${log}")
   _sidecar_start "${run[@]}" >>"${log}" 2>&1
-  # INT and TERM as well as EXIT: bash does not run an EXIT trap when it dies
-  # on an uncaught signal, so a Ctrl-C or a `timeout` would leave the pools
-  # running with no parent - an R2D2 pool holds ~3.4GB per rank of warm
-  # worker that nothing else would ever free.
+  # INT and TERM as well as EXIT: bash runs no EXIT trap when it dies on an uncaught signal,
+  # and the pools would be left running, ~3.4GB a rank for R2D2.
   trap '_sidecar_remove' EXIT
   trap '_sidecar_remove; exit 130' INT
   trap '_sidecar_remove; exit 143' TERM
@@ -205,16 +191,11 @@ _sidecar_kill_tree() {
   kill -KILL "$1" 2>/dev/null || true
 }
 
-# Kill every worker in every pool before a retry; the pools start fresh ones
-# on the same FIFOs. A rank killed mid-request leaves its worker still
-# answering that request, and the retry's rank - on the same FIFO pair - would
-# read the reply as its own: an evaluation scored from files that were never
-# written. (The Docker branch had a restart's ranks start their own workers
-# instead; a rank inside a SIF cannot.) Each worker's pid is beside its FIFOs,
-# and it goes with its children - the meqserver a simulate worker drives.
-# A multi-node search keeps each node's pids under .<pool>-workers/<host>/;
-# only this host's are this node's processes, and sidecar_reset_remote (when
-# the launcher defines one) has the other nodes reset theirs.
+# Kill every worker in every pool before a retry; the pools start fresh ones on the same FIFOs.
+# A rank killed mid-request leaves its worker still answering, and the retry's rank would read
+# that reply as its own. Each worker's pid is beside its FIFOs, and its children go too. A
+# multi-node search keeps each node's pids under .<pool>-workers/<host>/; only this host's are
+# killed here, and sidecar_reset_remote (when defined) has the other nodes reset theirs.
 sidecar_reset_workers() {
   local pid_file pid killed=0
   for pid_file in "${OUTPUT_DIR:-/nonexistent}"/.*-workers/*.pid \

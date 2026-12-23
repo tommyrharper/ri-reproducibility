@@ -150,11 +150,8 @@ def write_r2d2_config(config_path: Path, data_file: str, output_path: str) -> in
         "target_dynamic_range: 0.0",
         f"ckpt_path: {R2D2_CKPT_PATH}",
         f"ckpt_realisations: {DEFAULT_R2D2_CKPT_REALISATIONS}",
-        # R2D2's set_common_args() calls torch.set_num_threads() itself, from
-        # psutil's CPU affinity, and that overrides the OMP_NUM_THREADS the
-        # worker pool's `apptainer exec --env` sets. Without this every rank
-        # asked torch for all 20 host CPUs, so the 8 default ranks ran 160
-        # threads on 20 cores.
+        # R2D2's set_common_args() calls torch.set_num_threads() from psutil's CPU affinity,
+        # overriding OMP_NUM_THREADS: without this, 8 ranks ran 160 threads on 20 cores.
         f"ncpus: {threads}",
         "",
     ]
@@ -190,12 +187,9 @@ def evaluate(
             "timing": {"simulate_seconds": simulate_seconds},
         })
 
-    # R2D2 sizes its own pixels from the data and writes no WCS, so the metrics
-    # have to be told the cell size it used. Same figure WSClean is handed as
-    # `-scale`, from the same recorded baseline, so the two score the same sky
-    # - see image_pixel_size_arcsec() in common.py.
-    # Everything below is written beside the MS: tmpfs scratch when the run
-    # has one, which publish_evaluation_scratch() empties at scoring.
+    # R2D2 sizes its own pixels and writes no WCS, so the metrics are told the cell size, the
+    # same figure WSClean gets as `-scale` (image_pixel_size_arcsec() in common.py). Everything
+    # below is written beside the MS, in tmpfs scratch when the run has one.
     work_dir = ms_path.parent
     simulation = json.loads((work_dir / "simulation.json").read_text())
     if "max_proj_baseline_lambda" not in simulation["observation"]:
@@ -320,13 +314,12 @@ _STACK_DUMP_FILES: list = []
 
 
 def start_stack_dumps(output_dir: Path) -> None:
-    """NS_STACK_DUMP_S=<s>: every s seconds, this rank's Python stacks, all threads, to stacks/rank-NNN.txt.
+    """NS_STACK_DUMP_S=<s>: every s seconds, this rank's Python stacks, all threads, to
+    stacks/rank-NNN.txt.
 
-    py-spy cannot attach to a rank inside Apptainer (round 323), and a Python
-    sampling thread stops whenever a C call holds the GIL. faulthandler's
-    watchdog is a C thread that needs neither. Its dumps carry no time: dump k
-    is at the header's start + k x s.
-    """
+    py-spy cannot attach inside Apptainer (round 323), and a Python thread stops whenever a C
+    call holds the GIL; faulthandler's watchdog is a C thread. Dump k is at the header's start
+    + k x s."""
     every = float(os.environ.get("NS_STACK_DUMP_S") or 0)
     if every <= 0:
         return
@@ -570,14 +563,11 @@ def self_check_failure_record_persistence() -> None:
 def share_resume(chains: Path, base_dir: Path, file_root: str, read_resume: bool) -> bool:
     """Every rank, before run_polychord: make sure this rank sees <root>.resume.
 
-    PolyChord tests `base_dir/<root>.resume` on every rank (resume_file_exists
-    in nested_sampling.F90), and a rank that finds none runs GenerateLivePoints
-    while the root resumes, so the search deadlocks. base_dir is node tmpfs,
-    which only rank 0's ChainsMirror seeds, so with NS_NODES > 1 every resumed
-    attempt hung on the other nodes (round 289). Each rank copies under its own
-    name and renames, so ranks sharing a node never see half a file. The
-    barrier also keeps rank 0's own node from testing before it has seeded.
-    Returns whether base_dir is a copy on another node, to remove at the end."""
+    PolyChord tests for it on every rank, and one that finds none generates live points while
+    the root resumes: a deadlock. base_dir is node tmpfs, which only rank 0's ChainsMirror
+    seeds, so resumes with NS_NODES > 1 hung (round 289). Each rank copies under its own name
+    and renames; the barrier keeps rank 0's node from testing before it has seeded. Returns
+    whether base_dir is a copy on another node, to remove at the end."""
     try:
         import socket
 
@@ -710,12 +700,9 @@ def main() -> None:
                 salvage_evaluation_logs(eval_dir)
                 abort_run(str(exc))
             except (Exception, SystemExit):
-                # Anything else is a bug in this file, and a bug here used to
-                # hang the job rather than end it. PolyChord calls the
-                # likelihood from Fortran, so the traceback unwinds this rank
-                # only and every other rank waits forever in a collective that
-                # never completes: every core busy, nothing landing, and
-                # run_with_retries never even reached because nothing exited.
+                # Anything else is a bug in this file. PolyChord calls the likelihood from
+                # Fortran, so the traceback unwinds this rank only and the others would wait
+                # forever in a collective: abort instead.
                 salvage_evaluation_logs(eval_dir)
                 abort_run(traceback.format_exc())
             cache[key] = float(record["objective"])
@@ -852,10 +839,9 @@ def main() -> None:
 
 
 def exit_without_teardown() -> None:
-    """End a finished rank through libc, as an interpreter exit does, less its
-    freeing of every record: mpirun outlived the last MPI_Finalize by 4.4s at
-    356k evaluations, with all 8 nodes held (csd3-speed.md, round 371). libc's
-    exit, not os._exit: libgfortran flushes PolyChord's last output there."""
+    """End a finished rank through libc, skipping the interpreter's freeing of every record:
+    4.4s at 356k evaluations with all 8 nodes held (csd3-speed.md, round 371). Not os._exit:
+    libgfortran flushes PolyChord's last output in libc's exit."""
     atexit._run_exitfuncs()
     sys.stdout.flush()
     sys.stderr.flush()

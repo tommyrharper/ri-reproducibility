@@ -1,11 +1,9 @@
 #!/usr/bin/env python3
 """Throughput per commit, machine and settings: append a row, print the table.
 
-Rows live in `benchmarks.jsonl` at the repository root, one JSON object per
-line, appended by every search that finishes. Reading groups them and reports
-a median with a robust standard-error estimate, so one long-tail run cannot
-dominate a group's result. See docs/nested-sampling-benchmarks.md.
-"""
+Every finished search appends one JSON line to `benchmarks.jsonl` at the repository root.
+Groups are reported as a median with a robust standard error. See
+docs/nested-sampling-benchmarks.md."""
 
 from __future__ import annotations
 
@@ -42,15 +40,11 @@ from common import (  # noqa: E402
 LEDGER = REPO_ROOT / "benchmarks.jsonl"
 NESTED_SAMPLING_DIR = REPO_ROOT / "results" / "nested-sampling"
 
-# The run.env keys that change what a run costs, and so what a row can be
-# compared against. NS_SEED is deliberately absent: it changes which points are
-# drawn, not the configuration being measured, and it is randomised per run -
-# in the key, every ad-hoc search would be a group of its own. NS_RETRIES and
-# NS_STALL_TIMEOUT are absent because they cost nothing until something breaks.
-# The three image ids are here because the images bake the code: two rows at
-# one commit measured different binaries if a rebuild landed between them.
-# NS_MPI_PROCS is per node, so NS_NODES (in run.env only when above 1) keeps a
-# 2-node search out of its 1-node cell (docs/csd3-speed.md, round 306).
+# The run.env keys that change what a run costs, so what a row can be compared against. NS_SEED
+# is left out: it is random per run, so every search would be its own group. NS_RETRIES and
+# NS_STALL_TIMEOUT cost nothing until something breaks. The image ids are in because images
+# bake the code. NS_MPI_PROCS is per node, so NS_NODES (in run.env only above 1) separates
+# 2-node searches (docs/csd3-speed.md, round 306).
 WORKLOAD_KEYS = (
     "NS_NLIVE", "NS_NUM_REPEATS", "NS_MAX_NDEAD", "NS_METRIC", "NS_MPI_PROCS",
     "NS_NODES", "NS_IMAGE_DIM",
@@ -180,10 +174,9 @@ def resolve_run(raw: str) -> Path:
 
 
 def pre_run_phases(run_dir: Path, digest: dict[str, Any]) -> dict[str, float] | None:
-    """Seconds each phase took, from the launcher's start in the job to the
-    first evaluation, out of the pre-run.tsv the R2D2 launcher and its ranks
-    write; a rank phase ends at its slowest rank (round 341). `searched` is
-    the last evaluation's end to the search's exit: rank 0's post-run."""
+    """Seconds each phase took, from the launcher's start to the first evaluation, out of
+    pre-run.tsv; a rank phase ends at its slowest rank (round 341). `searched` is the last
+    evaluation's end to the search's exit."""
     try:
         rows = [line.split("\t") for line in (run_dir / "pre-run.tsv").read_text().splitlines()]
     except OSError:
@@ -334,15 +327,9 @@ def arm_for(attempt: int, arms: list[str]) -> str:
 def do_run(args: argparse.Namespace) -> int:
     """Run the controlled search a preset defines, then let it record itself.
 
-    Goes through ./ri search rather than the run script, so a benchmark run is
-    the documented `NS_NLIVE=8 ./ri search wsclean` form and nothing about how
-    a search starts is written down twice.
-
-    On a cluster login node the whole benchmark is one Slurm job instead: the
-    warm-up and every repeat have to meet the same node, and an interleave is
-    only an interleave if its arms share a machine. Inside the job the
-    searches run in place, one after the other.
-    """
+    Goes through ./ri search, so how a search starts is written down once. On a cluster login
+    node the whole benchmark is one Slurm job: the warm-up and every repeat must share a
+    node."""
     if site_hook("site_submits")[0] == 0:
         return submit(args)
     env = {**os.environ, **preset_settings(args.preset, args.imager)}
@@ -355,11 +342,9 @@ def do_run(args: argparse.Namespace) -> int:
     # Alternate arms run by run: host drift exceeds most effects.
     setting, arms = (args.interleave[0], args.interleave[1:]) if args.interleave else (None, [None])
     command = ["./ri", "search", args.imager]
-    # One unrecorded search first, to leave the host in the state every
-    # recorded row is measured in. The first search after an idle spell
-    # measured 8-16% faster than the ones behind it here: the package spends a
-    # power budget it then has to pay back (docs/nested-sampling-power-limit.md),
-    # so a cold first run is effectively a faster machine.
+    # One unrecorded search first: the first after an idle spell measured 8-16% faster than
+    # those behind it, on a power budget it then pays back
+    # (docs/nested-sampling-power-limit.md).
     for attempt in range(args.repeat * len(arms) + 1):
         if setting:
             env[setting] = arm_for(attempt, arms)
@@ -387,12 +372,8 @@ def do_run(args: argparse.Namespace) -> int:
 def submit(args: argparse.Namespace) -> int:
     """Hand this same command to the site's scheduler, sized like a search.
 
-    The job is named bench-<imager>-<stamp> and keeps its log under
-    results/bench/; the searches it runs claim their own directories under
-    results/nested-sampling as usual. `./ri bench run` sets NS_MPI_PROCS
-    only per search, so the job takes a whole node unless --mpi-procs asks for
-    less, the same rule `./ri search` follows.
-    """
+    The log goes under results/bench/. NS_MPI_PROCS is set only per search, so the job takes a
+    whole node unless --mpi-procs asks for less, as `./ri search` does."""
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     job_dir = REPO_ROOT / "results" / "bench" / f"bench-{args.imager}-{stamp}"
     job_dir.mkdir(parents=True)
@@ -499,11 +480,10 @@ def series(rows: list[dict[str, Any]], path: tuple[str, ...]) -> list[float]:
     return values
 
 
-# A converged async search needs ~0.41 x workers live points' worth of extra
-# evaluations whatever nlive is (docs/csd3-speed.md, round 307), so raw evals/s
-# flatters more ranks. Scaled by nlive/(nlive + 0.41 x workers) it is the rate
-# a converged search makes progress at, and that compares across rank counts
-# and nodes. Workers leave out PolyChord's root; synchronous runs get no line.
+# A converged async search needs ~0.41 x workers live points' worth of extra evaluations
+# whatever nlive is (docs/csd3-speed.md, round 307), so raw evals/s flatters more ranks.
+# Scaling by nlive/(nlive + 0.41 x workers) compares across rank counts. Workers leave out
+# PolyChord's root; synchronous runs get no line.
 ASYNC_OVERHEAD_PER_WORKER = 0.41
 
 

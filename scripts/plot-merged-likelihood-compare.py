@@ -45,9 +45,8 @@ PLOT_KW = {"kind": "kde", "ncompress": False}
 # only in which posterior is on top.
 COLORS = {"WSClean": "C0", "R2D2": "C1"}
 IMAGERS = {"wsclean": "WSClean", "r2d2": "R2D2"}
-# How a run was executed, not what it searched: two runs differing only in
-# seed, rank count or synchronicity are still directly comparable, so the
-# effort part of the key is these three and not the whole polychord block.
+# Two runs differing only in seed, rank count or synchronicity are still comparable, so the
+# effort part of the key is these three, not the whole polychord block.
 EFFORT_FIELDS = ("nlive", "num_repeats", "max_ndead")
 # A summary carries every evaluation and runs to hundreds of MB, but the
 # run-level fields all sit ahead of them, so only the head is ever read.

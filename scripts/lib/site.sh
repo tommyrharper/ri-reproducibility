@@ -1,10 +1,9 @@
 # shellcheck shell=bash  # sourced, so no shebang
 # The seam between the shared code and one machine (sites/CONTRACT.md).
 #
-# Each hook below is a plain machine's answer: no scheduler, one node, the
-# whole host is the run's. sites/<site>/hooks.sh replaces the ones that
-# differ there. Shared code calls these and never a scheduler itself
-# (scripts/lint-seam.sh).
+# Each hook below is a plain machine's answer: no scheduler, one node, the whole host is the
+# run's. sites/<site>/hooks.sh replaces those that differ. Shared code calls these, never a
+# scheduler (scripts/lint-seam.sh).
 [ -z "${_RI_SITE_HOOKS:-}" ] || return 0
 _RI_SITE_HOOKS=1
 : "${REPO_ROOT:=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)}"

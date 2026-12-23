@@ -1,11 +1,9 @@
 #!/usr/bin/env python3
-"""Write `summary.live.json` for a run still going: its finished `summary.json`'s shape, from the
-evaluation records and `run.env` already on disk.
+"""Write `summary.live.json` for a run still going, in the shape of a finished `summary.json`,
+from the records and `run.env` on disk.
 
-`summary.json` marks a run finished: written early it would offer a half-run to `./ri merge` and hide it
-from `./ri resume`, so only the live views read the live one. Written on demand (`./ri report --live`),
-so it is as fresh as the last write.
-"""
+Not `summary.json`, which marks a run finished: it would offer a half-run to `./ri merge` and
+hide it from `./ri resume`. Written on demand (`./ri report --live`)."""
 
 from __future__ import annotations
 
@@ -125,10 +123,8 @@ def write_live_summary(run_dir: Path, now: float | None = None) -> Path:
 def drop_stale_live_summaries(live: set[Path]) -> list[Path]:
     """Remove live summaries for runs that have since written a real one.
 
-    A run that stopped without finishing keeps its last live summary: it is the
-    only summary that run will ever have, and the report page built from it is
-    the only place its evaluations are readable.
-    """
+    A run that stopped without finishing keeps its last: it is the only summary that run will
+    ever have."""
     dropped = []
     if not NESTED_SAMPLING_DIR.is_dir():
         return dropped

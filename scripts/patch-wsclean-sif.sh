@@ -1,19 +1,14 @@
 #!/usr/bin/env bash
-# Rebuild WSClean with this tree's patches and layer it over a wsclean.sif,
-# on the cluster, without Docker or root.
+# Rebuild WSClean with this tree's patches and layer it over a wsclean.sif, on the cluster,
+# without Docker or root.
 #
-#   scripts/patch-wsclean-sif.sh [OUT]   # default OUT: $SIF_DIR/wsclean.sif
+# scripts/patch-wsclean-sif.sh [OUT]   # default OUT: $SIF_DIR/wsclean.sif
 #
-# A SIF imported from an older Docker build carries only the patches that
-# existed when it was built (the 21 Sep one stops at 0006), so later patches
-# never reach a cluster run until someone rebuilds on a Docker host. This
-# script compiles WSClean from the Dockerfile's pinned tag, plus every
-# docker/wsclean/patches/*.patch and docker/wsclean/src/*.cpp, inside an
-# `apptainer --fakeroot` Debian sandbox. It reuses /opt/casacore from the
-# existing SIF, so casacore is not rebuilt, and writes a `Bootstrap: localimage`
-# SIF whose /opt/wsclean is replaced. The old SIF is kept as OUT.orig.
-# Run it on a compute node: the build takes ~2 minutes with 30 jobs.
-# See docs/csd3-speed.md, round 43.
+# An imported SIF carries only the patches that existed when it was built. This compiles the
+# Dockerfile's pinned tag plus docker/wsclean/patches/*.patch and src/*.cpp in an `apptainer
+# --fakeroot` Debian sandbox, reusing the SIF's /opt/casacore, and writes a `Bootstrap:
+# localimage` SIF with /opt/wsclean replaced. The old one is kept as OUT.orig. Run it on a
+# compute node: ~2 minutes with 30 jobs. See docs/csd3-speed.md, round 43.
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -37,9 +32,8 @@ trap 'chmod -R u+w "${work}" 2>/dev/null; rm -rf "${work}"' EXIT
 export APPTAINER_CACHEDIR="${work}/cache" APPTAINER_TMPDIR="${work}/tmp"
 mkdir -p "${APPTAINER_CACHEDIR}" "${APPTAINER_TMPDIR}"
 box="${work}/box"
-# A --writable sandbox, and the layer's %post, cannot create mount points, and
-# inside a run's job both the cwd and the container home are under /rds
-# (job-env.sh), which the box has no directory for. Keep both in ${work}.
+# A --writable sandbox, and the layer's %post, cannot create mount points, and in a job the cwd
+# and container home are under /rds (job-env.sh), which the box lacks. Keep both in ${work}.
 cd "${work}"
 unset APPTAINER_HOME SINGULARITY_HOME
 export HOME="${work}"

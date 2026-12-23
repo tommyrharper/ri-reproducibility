@@ -80,9 +80,9 @@ def _parser() -> argparse.ArgumentParser:
     # The R2D2 PoC's .mat, written from the arrays this run just put in the MS
     # instead of a second worker request reading them back (round 13).
     parser.add_argument("--mat-path", default=None, help="Also write R2D2's .mat (correlation 0) here")
-    # R2D2 reads only the .mat, so building and filling an MS nobody opens was a
-    # third of the stage (docs/csd3-speed.md, round 21). Falls back to the MS
-    # whenever makems has to run, since that build is what fills the caches.
+    # R2D2 reads only the .mat, and the MS nobody opens was a third of the stage
+    # (docs/csd3-speed.md, round 21). Falls back to the MS whenever makems has to run, since
+    # that build fills the caches.
     parser.add_argument("--mat-only", action="store_true", help="With --mat-path: write no MS when its observation is cached")
     # The search's longest observation. An uncached (declination, integration)
     # is then built once at that length, not once per new longest draw
@@ -168,14 +168,12 @@ def run_makems(output_ms: Path) -> None:
     raise SystemExit(f"FATAL: makems did not create {output_ms.name}_p0, {output_ms.name}_p1, or {output_ms}")
 
 
-# Cache by (NTimes, NFrequencies): copy/patch ~0.002s vs makems ~0.05s;
-# shared /dev/shm serves all ranks.
+# Cache by (NTimes, NFrequencies): copy/patch ~0.002s vs makems ~0.05s; shared /dev/shm serves
+# all ranks.
 #
-# Capped at NS_MS_SKELETON_CACHE_MAX shapes, then stops publishing: the default
-# 5-parameter space has under 100 shapes (~20MB), but with integration_seconds
-# and declination_deg searched nearly every evaluation is a new shape. Uncapped,
-# a 112-rank run put 138GB in /dev/shm in 25 minutes and WSClean then died of
-# bad_alloc (docs/csd3-experiments.md, E5).
+# Stops publishing at NS_MS_SKELETON_CACHE_MAX shapes: with integration_seconds and
+# declination_deg searched nearly every evaluation is a new shape, and uncapped a 112-rank run
+# put 138GB in /dev/shm and WSClean died of bad_alloc (docs/csd3-experiments.md, E5).
 _SKELETON_DIR: Path | None = None
 _SKELETON_DIR_EXPLICIT = False
 
@@ -207,9 +205,9 @@ def use_skeleton_cache(directory: Path | None) -> None:
 
 
 def cached_skeleton(key: str) -> Path:
-    """The entry for `key`: published this run, else baked into the image,
-    else the path to publish it at. Baked shapes are a head start only on the
-    default cache; a directory named with use_skeleton_cache() is on its own."""
+    """The entry for `key`: published this run, else baked into the image, else the path to
+    publish it at. Baked shapes serve only the default cache, not a directory named with
+    use_skeleton_cache()."""
     name = hashlib.sha256(key.encode()).hexdigest()[:32]
     published = skeleton_dir() / name
     if not published.exists() and not _SKELETON_DIR_EXPLICIT and (BAKED_SKELETON_DIR / name).is_dir():
@@ -265,15 +263,12 @@ def make_ms_skeleton(cfg: Path, output_ms: Path, args: argparse.Namespace, prune
     (output_ms.parent / "makems.log").write_text(f"reused a cached makems skeleton for:\n{key}\n")
 
 
-# With declination_deg and integration_seconds searched, the whole-shape cache
-# above almost never hits, and makems spends ~3ms a timestep converting antenna
-# positions to J2000 UVW (docs/csd3-speed.md, round 2). But timestep k of an
-# observation does not depend on its length, so one makems build per
-# (declination, integration) serves every shorter observation: a one-timestep
-# template for the channel count, extended with the cached rows. A row's UVW is
-# makems' per-antenna UVW (relative to antenna 0) of ANTENNA2 minus ANTENNA1,
-# which is what is cached; save_observation() refuses anything it cannot
-# rebuild bit for bit.
+# With declination_deg and integration_seconds searched, the whole-shape cache almost never
+# hits, and makems spends ~3ms a timestep on UVW (docs/csd3-speed.md, round 2). Timestep k does
+# not depend on the observation's length, so one makems build per (declination, integration)
+# serves every shorter one: a one-timestep template extended with cached rows. What is cached
+# is the per-antenna UVW (relative to antenna 0); a row's is ANTENNA2's minus ANTENNA1's.
+# save_observation() refuses anything it cannot rebuild bit for bit.
 def _config_key(cfg_text: str, dropped: tuple[str, ...]) -> str:
     key = "\n".join(line for line in cfg_text.splitlines() if not line.startswith(dropped))
     return hashlib.sha256(key.encode()).hexdigest()[:32]
@@ -349,10 +344,9 @@ def save_observation(ms_path: Path, cfg_text: str) -> None:
                 pass  # a persistent cache that went away costs only its speed-up
 
 
-# The run's cache starts empty, so a short run pays makems for nearly every
-# evaluation (docs/csd3-speed.md, round 6). Observations also go to
-# NS_OBSERVATION_CACHE_DIR, which outlives the run; the launcher keys it on
-# the meqtrees image id, since makems and its IERS tables decide the rows.
+# The run's cache starts empty, so a short run pays makems nearly every evaluation
+# (docs/csd3-speed.md, round 6). NS_OBSERVATION_CACHE_DIR outlives the run; the launcher keys
+# it on the meqtrees image id, since makems and its IERS tables decide the rows.
 def _persistent_observation_path(cfg_text: str) -> Path | None:
     root = os.environ.get("NS_OBSERVATION_CACHE_DIR")
     return Path(root) / _observation_path(cfg_text).name if root else None
@@ -411,12 +405,10 @@ STREAM_CORRELATIONS = 4
 
 
 def _template_dminfo(dminfo: dict) -> dict:
-    """makems' StandardStMan bucket is 256 bytes, 32 rows of ANTENNA1/2, so
-    every extended evaluation's addrows and two putcols walked ~1000 buckets
-    through a 2-bucket cache. Same values, 32KB buckets: -2.3ms solo
-    (docs/csd3-speed.md, round 33). TIME and TIME_CENTROID move into it from
-    makems' IncrementalStMan, whose putcol compares every row with the last:
-    -3ms solo, same values (round 45)."""
+    """makems' StandardStMan bucket is 256 bytes, so every extended evaluation walked ~1000
+    buckets through a 2-bucket cache. Same values in 32KB buckets: -2.3ms (docs/csd3-speed.md,
+    round 33). TIME and TIME_CENTROID move into it from IncrementalStMan, whose putcol compares
+    every row with the last: -3ms (round 45)."""
     ssm = next(m for m in dminfo.values() if m["TYPE"] == "StandardStMan" and "ANTENNA1" in m["COLUMNS"])
     ssm["SPEC"]["BUCKETSIZE"] = 32768
     for key, manager in list(dminfo.items()):
@@ -430,10 +422,9 @@ def _template_dminfo(dminfo: dict) -> dict:
 
 
 def _write_template(ms: Path, destination: Path) -> None:
-    """makems' MS with _template_dminfo()'s layout, and with DATA, FLAG,
-    WEIGHT and SIGMA cut to XX and YY: `-pol I` reads nothing else, and a
-    2-correlation MS images byte for byte the same with half the DATA to
-    write and reorder (docs/csd3-speed.md, round 66)."""
+    """makems' MS with _template_dminfo()'s layout, and with DATA, FLAG, WEIGHT and SIGMA cut
+    to XX and YY: `-pol I` reads nothing else, so it images byte for byte the same on half the
+    DATA (docs/csd3-speed.md, round 66)."""
     with table(str(ms), ack=False) as t:
         t.copy(str(destination), deep=True, valuecopy=True, dminfo=_template_dminfo(t.getdminfo())).close()
     with table(str(destination), readonly=False, ack=False) as t:
@@ -476,12 +467,11 @@ def _put_subtables(root: Path, values: dict) -> None:
 
 
 def _splice_plan(template: Path, scratch: Path) -> tuple[dict, dict] | None:
-    """(base, plan): `base` is the SPLICED_COLUMNS subtables' files as
-    casacore leaves them after one write session on the template (it also
-    rewrites a few header bytes), and `plan` says where in them each value
-    sits, found by writing unique values. None unless splicing a second set
-    of values into `base` reproduces casacore's own write of that set byte
-    for byte (all but table.lock, whose counters every writable open bumps)."""
+    """(base, plan): `base` is the SPLICED_COLUMNS subtables' files as casacore leaves them
+    after one write session on the template, and `plan` says where in them each value sits,
+    found by writing unique values. None unless splicing a second set into `base` reproduces
+    casacore's own write byte for byte (all but table.lock, whose counters every writable open
+    bumps)."""
     rng = np.random.default_rng(90)
     with tempfile.TemporaryDirectory(dir=scratch) as tmp:
         probe, check = Path(tmp) / "probe", Path(tmp) / "check"
@@ -522,13 +512,11 @@ def _splice(files: dict[str, bytes], plan: dict, values: dict) -> dict[str, byte
 
 
 def _copy_template(template: Path, output_ms: Path, subtable_values: dict | None = None) -> bool:
-    """shutil.copytree() minus UNUSED_SUBTABLES, from bytes this worker read
-    once: ~39 files a copy, each an open, sendfile and copystat, were ~2.5ms
-    of a ~18ms solo simulate (docs/csd3-speed.md, round 62). A published
-    template is never written again, and a new one is a new directory, so
-    its inode and mtime are the whole key. With `subtable_values`, those are
-    spliced into the copied bytes where _splice_plan() found casacore keeps
-    them (round 90); False means the caller still has to write them."""
+    """shutil.copytree() minus UNUSED_SUBTABLES, from bytes this worker read once: copying ~39
+    files was ~2.5ms of a ~18ms simulate (docs/csd3-speed.md, round 62). A published template
+    is never written again, so its inode and mtime are the whole key. `subtable_values` are
+    spliced into the copy where _splice_plan() found casacore keeps them (round 90); False
+    means the caller still has to write them."""
     st = os.stat(template)
     key = (st.st_ino, st.st_mtime_ns)
     cached = _TEMPLATE_BYTES.get(str(template))
@@ -629,11 +617,10 @@ def make_ms(cfg: Path, output_ms: Path, args: argparse.Namespace, fill: bool = F
 
 
 def cache_observation_to_horizon(args: argparse.Namespace, scratch: Path) -> None:
-    """One makems build at the horizon, for save_observation() alone. Each key
-    (declination x integration, 910 of them in the default space) used to run
-    makems again for every new longest draw, ~1/3 of evaluations in a 7k-eval
-    run and ~85% of simulate's time there. makems costs ~3ms a timestep
-    whatever the channel count, so this builds one channel."""
+    """One makems build at the horizon, for save_observation() alone. Each key (declination x
+    integration) used to run makems again for every new longest draw, ~85% of simulate's time
+    in a 7k-eval run. makems costs ~3ms a timestep whatever the channel count, so this builds
+    one channel."""
     horizon = argparse.Namespace(**vars(args))
     horizon.observation_minutes, horizon.channel_count = args.observation_horizon_minutes, 1
     with tempfile.TemporaryDirectory(dir=scratch) as build:
@@ -808,17 +795,13 @@ def run_meqtrees_predict(
     # Compiling costs ~0.034s and depends on nothing but the non-msname keys,
     # so compile once per source setup (guarded by self_check_forest_reuse()).
     key = "\n".join(line for line in tdlconf.read_text().splitlines() if not line.startswith("ms_sel.msname"))
-    # A wedged meqserver is replaced once and the predict retried against the
-    # fresh one, which costs ~0.2s and the caller never sees. Twice in a row is
-    # no longer a stuck server but something this worker cannot fix, so it goes
-    # back to the rank as a dead worker rather than a failed evaluation - see
-    # MeqserverWedged.
+    # A wedged meqserver is replaced once and the predict retried, ~0.2s the caller never sees.
+    # Twice in a row is something this worker cannot fix, so it goes back as a dead worker, not
+    # a failed evaluation (MeqserverWedged).
     #
-    # Errors from a predict get the same one retry on a fresh meqserver: on
-    # CSD3 they came from a newly compiled forest in a new server ("node
-    # 'VisDataMux' not found"), and every failing evaluation replayed alone
-    # succeeded (docs/csd3-experiments.md). Parameters that really break the
-    # predict fail again and are scored as before.
+    # Errors from a predict get the same one retry: on CSD3 they came from a new server's first
+    # forest, and every failing evaluation replayed alone succeeded (docs/csd3-experiments.md).
+    # Parameters that really break the predict fail again and are scored as before.
     for attempt in range(2):
         try:
             errors = _compile_and_predict(tdlconf, key, output_ms, wait_seconds)
@@ -835,10 +818,9 @@ def run_meqtrees_predict(
             if attempt:
                 raise
             restart_meqserver_session()
-    # The meqserver keeps every MS it has predicted into open after the rank
-    # deletes it, so a tmpfs scratch never gets that memory back: 13MB an
-    # evaluation in the 9-parameter space, 96GB over a 112-rank node in 20
-    # minutes (docs/csd3-experiments.md, E6). Replacing it closes them.
+    # The meqserver keeps every MS it has predicted into open after the rank deletes it, so
+    # tmpfs never gets that memory back: 96GB over a 112-rank node in 20 minutes
+    # (docs/csd3-experiments.md, E6). Replacing it closes them.
     global _PREDICTS_SINCE_RESTART
     _PREDICTS_SINCE_RESTART += 1
     if _PREDICTS_SINCE_RESTART >= int(os.environ.get("NS_MEQSERVER_RECYCLE", "20")):
@@ -890,10 +872,10 @@ def point_source_visibilities(
     rng: np.random.Generator | None = None, sigma: float = 0.0,
     extra_sources: list[tuple[float, float, float]] | tuple = (),
 ) -> np.ndarray:
-    """Stokes-I point source at (l, m): what the Meow forest predicts, to float32
-    rounding, at ~1/30 of its cost. self_check_analytic_predict() is the guard.
-    extra_sources adds more, as (l rad, m rad, flux Jy) (self_check_multi_source_predict()).
-    sigma > 0 adds add_complex_noise(rng, ..., sigma, xxyy=True)'s noise."""
+    """Stokes-I point source at (l, m): what the Meow forest predicts, to float32 rounding, at
+    ~1/30 of its cost (self_check_analytic_predict()). extra_sources adds more, as (l rad, m
+    rad, flux Jy) (self_check_multi_source_predict()). sigma > 0 adds add_complex_noise(rng,
+    ..., sigma, xxyy=True)'s noise."""
     delay_m = _source_delay_m(uvw, l_rad, m_rad)
     if extra_sources:
         # Summed before the noise, which is then the same draw a lone source gets.
@@ -963,26 +945,19 @@ def _phase_ramp(delay_m: np.ndarray, freqs_hz: np.ndarray, flux: float, n_corr: 
     return data
 
 
-# makems writes the full MSv2 subtable set, and casacore attaches every subtable
-# on every open of the parent table - which WSClean does once per gridding and
-# degridding pass, ~16 times an evaluation, at ~0.21ms a subtable per open.
-# These six are empty (FLAG_CMD, HISTORY) or carry nothing a single-field
-# unpolarised point-source simulation depends on, so they are dropped once the
-# visibilities are written - not in the cached skeleton, because casacore
-# refuses to open an MS that is missing any of them and the MeqTrees predict
-# (now only self_check_analytic_predict()'s) needs it opened that way. Runs
-# never copy them out of the skeleton (make_ms_skeleton()'s `prune_unused`);
-# the delete below covers a fresh makems build. Worth -13.8% on the wsclean binary and +14.9%
-# evaluations per second for the first five, and FEED another ~3%, with
-# bit-identical images; see docs/nested-sampling-ms-open.md. The six that
-# stay were each tried and each kills WSClean, so this list is complete.
+# casacore attaches every subtable on every open of an MS, ~0.21ms each, and WSClean opens it
+# ~16 times an evaluation. These six are empty or carry nothing this simulation depends on, so
+# they are dropped once the visibilities are written: +15% evaluations per second,
+# bit-identical images (docs/nested-sampling-ms-open.md). Not in the cached skeleton: casacore
+# will not open an MS missing any, and self_check_analytic_predict()'s MeqTrees predict opens
+# it. make_ms_skeleton()'s `prune_unused` never copies them out; the delete below covers a
+# fresh makems build. Dropping any of the other six kills WSClean, so this list is complete.
 UNUSED_SUBTABLES = ("FEED", "FLAG_CMD", "HISTORY", "POINTING", "PROCESSOR", "STATE")
 
 
-# docker/meqtrees/src/fastnoise.c, built into the image outside the bind-mounted
-# /opt/ri-nested-sampling. numpy's own normal() is 2.9x slower: ~13ns a draw
-# through the bitgen pointer plus two float64 temporaries per half, which was a
-# quarter of simulate in 38-rank CSD3 searches (docs/csd3-speed.md, round 26).
+# docker/meqtrees/src/fastnoise.c, built outside the bind-mounted /opt/ri-nested-sampling.
+# numpy's own normal() is 2.9x slower, a quarter of simulate in 38-rank searches
+# (docs/csd3-speed.md, round 26).
 FASTNOISE_SO = Path("/opt/ri-lib/fastnoise.so")
 _FAST: dict[str, object] = {}
 
@@ -1145,19 +1120,14 @@ def _add_xxyy_noise(rng: np.random.Generator, data: np.ndarray, sigma: float, fn
 def add_complex_noise(rng: np.random.Generator, data: np.ndarray, sigma: float, every: int = 1,
                       xxyy: bool = False) -> None:
     """In place and bit for bit, what
-
-        data.real += rng.normal(0.0, sigma, (*data.shape, every))[..., 0].astype(np.float32)
-        data.imag += <the same again>
-
-    does, for complex64 data. Rounding each component to float32 before the
-    add is what the old `.astype(np.complex64)` did; the two halves are drawn
-    in this order because that, not the arithmetic, is what fixes the stream.
-    every > 1 draws a whole column's stream and keeps only correlation 0.
-    xxyy=True, for 4-correlation data, may leave XY and YX without their noise
-    (the C path does; numpy's fallback adds it): `-pol I` reads XX and YY only,
-    and the draws are skipped ~15% faster than made (docs/csd3-speed.md, round 65).
-    For 2-correlation data, xxyy=True means XX and YY of that 4-correlation
-    stream (round 66)."""
+    data.real += rng.normal(0.0, sigma, (*data.shape, every))[..., 0].astype(np.float32)
+    data.imag += <the same again>
+    does, for complex64 data. The two halves are drawn in this order because that fixes the
+    stream. every > 1 draws a whole column's stream and keeps only correlation 0. xxyy=True may
+    leave XY and YX of 4-correlation data without their noise (the C path does; numpy's
+    fallback adds it): `-pol I` reads XX and YY only, and skipping is ~15% faster
+    (docs/csd3-speed.md, round 65). For 2-correlation data it means XX and YY of that
+    4-correlation stream (round 66)."""
     lib = _fastnoise()
     if lib is not None and (rng.bit_generator.state["bit_generator"] != "PCG64"
                             or rng.bit_generator.state["has_uint32"]):
@@ -1216,19 +1186,12 @@ def write_visibilities(ms, uvw: np.ndarray, freqs_hz: np.ndarray, args: argparse
     for optional_col in ("MODEL_DATA", "CORRECTED_DATA"):
         if optional_col in ms.colnames():
             ms.putcol(optional_col, data)
-    # FLAG is not written: it is a TiledColumnStMan column in every MS this
-    # gets (makems' and the template's), and casacore zero-fills new tiles,
-    # so every row already reads False. The all-False putcol was a DATA-sized
-    # bool array packed to bits (docs/csd3-speed.md, round 79).
-    # WEIGHT and SIGMA are deliberately left at makems' 1.0. This simulator's
-    # noise is one sigma for every row and channel, so the pair carried a
-    # single number written to every row - and they are variable-shaped
-    # IncrementalStMan columns, the slowest thing in the whole stage to
-    # write (a TaQL UPDATE, the cheapest of the three ways tried, was 31% of
-    # it). The number itself is in this evaluation's simulation.json as
-    # noise.complex_sigma_jy, which is what ms_to_r2d2_mat.py's
-    # --noise-sigma-jy is handed. WSClean weights naturally, so a uniform
-    # weight of 1.0 images identically to a uniform 1/sigma^2.
+    # FLAG is not written: casacore zero-fills a TiledColumnStMan's new tiles, so every row
+    # already reads False (docs/csd3-speed.md, round 79). WEIGHT and SIGMA stay at makems' 1.0:
+    # the noise is one sigma for every row and channel, and these variable-shaped columns were
+    # the slowest thing to write (31% of the stage). The sigma is in simulation.json as
+    # noise.complex_sigma_jy, handed to ms_to_r2d2_mat.py's --noise-sigma-jy. WSClean weights
+    # naturally, so a uniform 1.0 images identically to a uniform 1/sigma^2.
 
     attached = ms.getkeywords()
     for unused in UNUSED_SUBTABLES:
@@ -1254,10 +1217,9 @@ def fill_point_source_visibilities(args: argparse.Namespace, output_ms: Path,
         shutil.rmtree(output_ms / unused, ignore_errors=True)
 
     if args.mat_path:
-        # Imported here, not at module scope: the WSClean PoC never asks for a
-        # .mat and its worker should not pay for scipy. WEIGHT is makems' 1.0
-        # (above), and DATA is the complex64 column itself, so this is the file
-        # ms_to_r2d2_mat.py would have read back - array for array.
+        # Imported here: the WSClean worker never asks for a .mat and should not pay for scipy.
+        # WEIGHT is 1.0 and DATA the complex64 column itself, so this is what ms_to_r2d2_mat.py
+        # would have read back, array for array.
         from ms_to_r2d2_mat import write_r2d2_mat
 
         write_r2d2_mat(Path(args.mat_path), data[:, :, 0], uvw, freqs_hz, np.ones(len(uvw)), noise_sigma_jy)
@@ -1267,11 +1229,10 @@ def fill_point_source_visibilities(args: argparse.Namespace, output_ms: Path,
 
 def simulation_metadata(args: argparse.Namespace, output_ms: Path | None, uvw: np.ndarray,
                         freqs_hz: np.ndarray, noise_sigma_jy: float) -> dict[str, object]:
-    # The longest projected baseline in wavelengths, which is what both imagers
-    # size their pixels from - R2D2 computes it itself from the .mat's u/v (see
-    # image_pixel_size_arcsec() in common.py), and the WSClean runner reads this
-    # to pass the matching `-scale`. u/v scale linearly with frequency, so the
-    # maximum over (row, channel) is the longest baseline at the top channel.
+    # The longest projected baseline in wavelengths, from which both imagers size their pixels:
+    # R2D2 computes it from the .mat's u/v (image_pixel_size_arcsec() in common.py), and the
+    # WSClean runner reads this for `-scale`. u/v scale linearly with frequency, so the maximum
+    # is at the top channel.
     max_proj_baseline_lambda = float(np.max(np.hypot(uvw[:, 0], uvw[:, 1]))) * float(freqs_hz.max()) / SPEED_OF_LIGHT
 
     return {
@@ -1308,10 +1269,9 @@ _TEMPLATE_LAYOUT: dict[Path, tuple[np.ndarray, np.ndarray, int]] = {}
 
 
 def write_mat_only(args: argparse.Namespace, output_ms: Path) -> dict[str, object] | None:
-    """--mat-only: the .mat fill_point_source_visibilities() writes, array for
-    array, from the cached rows alone - no MS copied, extended or filled. None
-    when the observation is not cached yet: makems has to run, and the MS it
-    builds is what publishes the observation for the next evaluation."""
+    """--mat-only: the .mat fill_point_source_visibilities() writes, array for array, from the
+    cached rows alone, with no MS. None when the observation is not cached yet: makems has to
+    run, and the MS it builds publishes the observation."""
     noise_sigma_jy = noise_sigma_of(args)
     cfg_text = write_makems_config(args, output_ms).read_text()
     skeleton = cached_skeleton(skeleton_key(cfg_text))
