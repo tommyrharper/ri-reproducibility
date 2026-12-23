@@ -513,11 +513,10 @@ extrapolation accounts for it.
 
 ## The wall is the clock, not the memory bus
 
-The "parts do not add up" reading above - 6 P-cores at 39.7 evals/s plus 8
-E-cores at 26.8 giving 43.3 rather than 66.5 - was taken as evidence of a
-memory-bandwidth ceiling. It is not. Sampling `cpu MHz` from `/proc/cpuinfo`
-across a replay arm, alongside the throughput, closes the gap without invoking
-memory at all:
+The "parts do not add up" reading above (6 P-cores at 39.7 evals/s plus 8
+E-cores at 26.8 giving 43.3, not 66.5) was taken as a memory-bandwidth
+ceiling. It is not. Sampling `cpu MHz` from `/proc/cpuinfo` across a replay
+arm closes the gap without invoking memory:
 
 | workers | evals/s | per evaluation | busiest core | Mcycles per evaluation |
 |---:|---:|---:|---:|---:|
@@ -526,14 +525,11 @@ memory at all:
 | 14 | 51.04 | 274.3ms | 3180 MHz | 872 |
 | 19 | 58.96 | 322.3ms | 2958 MHz | 953 |
 
-The last column is the one that matters: multiply the wall time by the clock
-the worker actually ran at and an evaluation costs **the same 690 Mcycles at 6
-concurrent workers as it does alone**. Six `wsclean` processes, each with a
-P-core to itself, contend for nothing measurable - which a memory-bandwidth
-ceiling would not allow. What is left, 872 and 953 Mcycles, arrives only once
-the extra workers are landing on E-cores (lower IPC at any clock) and on
-hyperthread siblings, and both of those are the same core getting less done per
-cycle, not a shared bus running out.
+Wall time multiplied by the clock the worker actually ran at gives **the same
+690 Mcycles per evaluation at 6 concurrent workers as alone**, which a
+memory-bandwidth ceiling would not allow. The rise to 872 and 953 Mcycles
+arrives only once the extra workers land on E-cores (lower IPC at any clock)
+and on hyperthread siblings.
 
 > **Correction.** The all-core clock below is not a property of the silicon:
 > it is what a 65W package power limit buys at that worker count, and the
@@ -547,8 +543,6 @@ i5-13500, whose single-core turbo is 4.8GHz and whose all-core sustained clock
 is around 3GHz) and 1.39x is core heterogeneity. `cpuinfo_max_freq` puts the
 P-cores at 4.8GHz and the E-cores at 3.5GHz, so a lightly loaded run gets a
 much better core than a full one does, in clock as well as in IPC.
-
-Two things follow for the bigger runs:
 
 - **A CPU-side win is not discounted by a bandwidth ceiling**, so the "shrinks
   by roughly two thirds" rule above is the wrong model. What a serial
@@ -583,8 +577,6 @@ replay sweep reports 70-71 evals/s where every later arm reports 58.2-58.8,
 a 20% overstatement that has nothing to do with the arm's contents. A real
 search shows the same thing in its own numbers - the first 5-second bucket of
 a fresh run does 72.8 evals/s against 52-58 for the rest of it.
-
-Two rules come out of it:
 
 - **Discard the first arm of a replay sweep**, or run a throwaway warm-up arm.
   Every table in this document that was measured after this was found does.
@@ -675,8 +667,6 @@ repeatable to about 0.5%. Baseline 58.3-58.8 evals/s.
 | `-no-small-inversion` | 56.6 | worse |
 | `-gridder tuned-wgridder` | *crashes* | ducc0 `no appropriate kernel found` |
 | `-wgridder-accuracy 1e-3` | 63.1 | +8%, wrong trade (below) |
-
-Notes worth keeping:
 
 - **`wsclean` runs 20 threads under `-j 1`.** They are a pool, they are
   blocked rather than spinning, and `OMP_NUM_THREADS=1` changes neither the
