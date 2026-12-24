@@ -588,8 +588,8 @@ a fresh run does 72.8 evals/s against 52-58 for the rest of it.
 ## The whole per-evaluation budget, measured
 
 4770 evaluations of a default WSClean search (`--nlive 25 --num-repeats 10`,
-20 ranks = 19 workers), reading each evaluation's `metrics.json` for the stage
-timings and its `wsclean.stdout.log` for `wsclean`'s own accounting:
+20 ranks = 19 workers), from each evaluation's `metrics.json` (stage timings)
+and `wsclean.stdout.log` (`wsclean`'s own accounting):
 
 | | per evaluation | share |
 |---|---:|---:|
@@ -603,17 +603,16 @@ timings and its `wsclean.stdout.log` for `wsclean`'s own accounting:
 | metrics (read three FITS, score) | 1.5ms | 0.5% |
 | **worker-seconds per evaluation** | **336.4ms** | |
 
-The major-cycle loop - inversion plus prediction, 60% of the budget - is set
-by `-mgain 0.8` and `-niter 100`, which are the fixed hyperparameters the
-search is defined against (`wsclean_fixed_hyperparameters` in `summary.json`).
-It is not harness overhead and it is not available to optimise.
+The major-cycle loop (inversion plus prediction, 60%) is set by `-mgain 0.8`
+and `-niter 100`, the fixed hyperparameters the search is defined against
+(`wsclean_fixed_hyperparameters` in `summary.json`), so it cannot be optimised.
 
-Everything that *is* overhead comes to about a third: 67.7ms of non-imaging
-`wsclean`, 37.6ms of simulate, 7.3ms of `docker exec`.
+Actual overhead is about a third: 67.7ms of non-imaging `wsclean`, 37.6ms of
+simulate, 7.3ms of `docker exec`.
 
 ### Per major cycle: mostly fixed cost, not gridding
 
-Bucketing the same 4770 evaluations by row count separates the two:
+The same 4770 evaluations by row count:
 
 | rows | n | inversion per cycle | prediction per cycle | `wsclean` binary |
 |---:|---:|---:|---:|---:|
@@ -622,22 +621,20 @@ Bucketing the same 4770 evaluations by row count separates the two:
 | 2000-2500 | 1195 | 17.0ms | 12.2ms | 295.8ms |
 | 3500+ | 591 | 20.4ms | 14.6ms | 339.5ms |
 
-which fits `inversion = 9ms + 3.2ms per 1000 rows` and `prediction = 7ms +
+This fits `inversion = 9ms + 3.2ms per 1000 rows` and `prediction = 7ms +
 2.1ms per 1000 rows` at 19 workers. **Roughly half the major-cycle cost is
-fixed per call**, and the image is only 128x128: serially, `-niter 0` (which
-still does the PSF and the dirty inversion) costs 38.4ms at `-size 16` and
-40.6ms at `-size 128` - and 55.5ms at `-size 512` - so the gridding arithmetic
-at this image size is
-effectively free and what is being paid is per-call setup inside `wsclean`.
-There is no flag for it.
+fixed per call.** Serially, `-niter 0` (still a PSF and a dirty inversion) costs
+38.4ms at `-size 16`, 40.6ms at `-size 128` and 55.5ms at `-size 512`, so at
+this 128x128 image size gridding is effectively free and the cost is per-call
+setup inside `wsclean`. There is no flag for it.
 
 ### `wsclean` startup is casacore's static initialisers
 
-`wsclean --version` - fork, exec, 73 shared libraries, constructors - is
-13.8ms of the 148.6ms an evaluation's `wsclean` costs serially, i.e. ~9%, and
-about 27ms of the 290ms at 19 workers. `LD_DEBUG=statistics` puts the dynamic
-loader at 2.9M cycles (~0.9ms, 45k relocations), so it is constructor work.
-`LD_PRELOAD`ing one library into `/bin/true` says which:
+`wsclean --version` (fork, exec, 73 shared libraries, constructors) is 13.8ms
+of an evaluation's 148.6ms of serial `wsclean`, ~9%, and about 27ms of the
+290ms at 19 workers. `LD_DEBUG=statistics` puts the dynamic loader at only 2.9M
+cycles (~0.9ms, 45k relocations), so it is constructor work. `LD_PRELOAD`ing
+one library into `/bin/true` says which:
 
 | | per exec |
 |---|---:|
@@ -646,16 +643,15 @@ loader at 2.9M cycles (~0.9ms, 45k relocations), so it is constructor work.
 | + `libcasa_ms.so.9` (pulls tables, measures, scimath) | 9.4ms |
 | `wsclean --version` | 13.8ms |
 
-`libmpi`, `libpython3.11` and `libhdf5` - all linked, none used by this
-workload - cost 0.1ms, 0.2ms and 1.7ms respectively, so trimming the link line
-is not the win it looks like. It is casacore's own static initialisation, it
-is upstream, and there is no knob.
+`libmpi`, `libpython3.11` and `libhdf5`, all linked but unused here, cost only
+0.1ms, 0.2ms and 1.7ms, so trimming the link line wins little. The cost is
+upstream, in casacore, and there is no knob.
 
 ## Nine more ways of making the evaluation cheaper that do not work
 
-Measured with the replay harness at 19 concurrent workers, each arm run at
-least twice after a throwaway warm-up arm (see "The first four seconds"),
-repeatable to about 0.5%. Baseline 58.3-58.8 evals/s.
+Replay harness at 19 concurrent workers, each arm run at least twice after a
+throwaway warm-up arm (see "The first four seconds"), repeatable to about 0.5%.
+Baseline 58.3-58.8 evals/s.
 
 | change | evals/s | verdict |
 |---|---:|---|
@@ -668,23 +664,21 @@ repeatable to about 0.5%. Baseline 58.3-58.8 evals/s.
 | `-gridder tuned-wgridder` | *crashes* | ducc0 `no appropriate kernel found` |
 | `-wgridder-accuracy 1e-3` | 63.1 | +8%, wrong trade (below) |
 
-- **`wsclean` runs 20 threads under `-j 1`.** They are a pool, they are
-  blocked rather than spinning, and `OMP_NUM_THREADS=1` changes neither the
-  count nor the throughput. It looks alarming at 19 concurrent workers and is
-  not.
-- **`-gridder tuned-wgridder` appears to be 4.8x faster** and is not: it aborts
-  in ducc0's `gridding_kernel.h` before writing anything, and the "throughput"
-  is the rate of failing. Any replay arm that beats the baseline by more than
-  a few percent should have its exit status checked first.
-- **`-wgridder-accuracy 1e-3`** is the same wrong trade as the `1e-2` already
-  rejected above, one order of magnitude in: 1e-3 of a 1 Jy peak is 1mJy of
-  gridding error against an objective (`total_rms_jy`) measured between 0.1mJy
-  and 25mJy.
+- **`wsclean` runs 20 threads under `-j 1`.** They are a blocked pool, not
+  spinning, and `OMP_NUM_THREADS=1` changes neither the count nor the
+  throughput.
+- **`-gridder tuned-wgridder` appears to be 4.8x faster** but aborts in ducc0's
+  `gridding_kernel.h` before writing anything: the "throughput" is the rate of
+  failing. Check the exit status of any replay arm that beats the baseline by
+  more than a few percent.
+- **`-wgridder-accuracy 1e-3`** is the same wrong trade as the `1e-2` rejected
+  above: 1e-3 of a 1 Jy peak is 1mJy of gridding error against an objective
+  (`total_rms_jy`) measured between 0.1mJy and 25mJy.
 
 ## The simulate stage: two thirds of what is left is two constant columns
 
-Timing the stage's own phases inside the meqtrees image, serially, against the
-skeleton cache:
+The stage's phases inside the meqtrees image, serially, against the skeleton
+cache:
 
 | | serial |
 |---|---:|
@@ -696,47 +690,39 @@ skeleton cache:
 
 ## The two constant columns are gone
 
-The simulator no longer writes these columns because **makems already writes
-exactly the value they need to hold**: a fresh skeleton comes out with
-`WEIGHT = SIGMA = 1.0` on every row.
-The simulator was overwriting a uniform 1.0 with a uniform `1/sigma^2` - one
-number, replicated across the whole Measurement Set, at 1us per row per column
+A fresh makems skeleton already has `WEIGHT = SIGMA = 1.0` on every row. The
+simulator overwrote that with a uniform `1/sigma^2`, at 1us per row per column
 because the pair sits in a variable-shaped `IncrementalStMan` group.
 
-That number is already recorded, per evaluation, in `simulation.json` as
-`noise.complex_sigma_jy`. So the write is gone and the sigma travels as data:
+`simulation.json` already records that number per evaluation, as
+`noise.complex_sigma_jy`, so the write is gone and the sigma travels as data:
 
 - `fill_point_source_visibilities()` leaves `WEIGHT` and `SIGMA` at makems' 1.0.
 - `ms_to_r2d2_mat.py` takes `--noise-sigma-jy` and computes
-  `nW = sqrt(WEIGHT) / sigma`, which is the same number the old
-  `nW = sqrt(1/sigma^2)` produced while `WEIGHT` is 1.0. It defaults to 1.0, so
-  the tool is still correct on a Measurement Set that carries real weights.
-- `polychord_r2d2.py` reads `simulation.json` before the convert instead of
-  after it, and passes the sigma.
+  `nW = sqrt(WEIGHT) / sigma`, the same number as the old
+  `nW = sqrt(1/sigma^2)` while `WEIGHT` is 1.0. It defaults to 1.0, so the tool
+  is still correct on a Measurement Set with real weights.
+- `polychord_r2d2.py` reads `simulation.json` before the convert, not after, and
+  passes the sigma. (Both runners already read
+  `observation.max_proj_baseline_lambda` from that file for the cell size.)
 
-`simulation.json` was already the channel simulator metadata reaches the
-imagers through - both runners read `observation.max_proj_baseline_lambda` from
-it for the cell size rather than recomputing it from the MS - so this is the
-existing route, not a new one.
-
-`self_check_noise_weighting()` (`./ri self-check simulate`) is what keeps the
-equivalence honest. It asserts both halves at two dynamic ranges 10^5 apart:
-that `WEIGHT` really is still all 1.0 after a simulate, and that `nW` comes out
-elementwise equal to `sqrt(1/sigma^2)`. If a future makems, or a change to the
-skeleton cache, ever leaves a different constant there, the first assertion
-fails rather than the science quietly moving.
+`self_check_noise_weighting()` (`./ri self-check simulate`) asserts, at two
+dynamic ranges 10^5 apart, that `WEIGHT` is still all 1.0 after a simulate and
+that `nW` equals `sqrt(1/sigma^2)` elementwise. If makems or the skeleton cache
+ever leaves a different constant, the first assertion fails rather than the
+science quietly moving.
 
 ### What it is worth
 
-The stage, timed inside the meqtrees image against the baked skeleton cache,
-20 evaluations per worker, median:
+The stage inside the meqtrees image against the baked skeleton cache, 20
+evaluations per worker, median:
 
 | | before | after |
 |---|---:|---:|
 | serial | 10.97ms | 7.58ms |
 | 19 concurrent workers | 22.80ms | 15.51ms |
 
-and the phases at 19 workers:
+The phases at 19 workers:
 
 | | before | after |
 |---|---:|---:|
@@ -748,8 +734,8 @@ and the phases at 19 workers:
 
 End to end, three interleaved seed pairs at `--nlive 25 --num-repeats 10
 --max-ndead -1 --mpi-procs 20`, behind a discarded warm-up arm for the
-[burst-clock trap](#the-first-four-seconds-of-any-measurement-lie-by-20), the
-two arms differing only in which `MEQTREES_IMAGE` the search was handed:
+[burst-clock trap](#the-first-four-seconds-of-any-measurement-lie-by-20),
+differing only in `MEQTREES_IMAGE`:
 
 | seed | evaluations/s before | after | | simulate ms/evaluation before | after |
 |---|---:|---:|---:|---:|---:|
@@ -758,22 +744,19 @@ two arms differing only in which `MEQTREES_IMAGE` the search was handed:
 | 99 | 50.60 | 53.82 | +6.4% | 37.93 | 24.86 |
 | **mean** | **51.80** | **53.76** | **+3.8%** | **36.95** | **24.80** |
 
-Read the two halves differently. The simulate column is the real measurement -
-**-12.1ms per evaluation, -33%, in all three pairs and within 0.5% of itself
-across them**. It is *larger* than the 7.3ms the isolated 19-worker timing
-predicted, because in a real search the stage contends with 19 concurrent
-`wsclean` processes rather than 19 other simulates. The evaluations/s column
-carries the whole run's variance on top of a ~3% effect, which is why one pair
-lands on +0.1%; take the +3.8% mean as the estimate and the -12.1ms as the
-fact.
+The simulate column is the real measurement: **-12.1ms per evaluation, -33%, in
+all three pairs and within 0.5% of itself across them**. It beats the 7.3ms the
+isolated 19-worker timing predicted because in a real search the stage contends
+with 19 `wsclean` processes, not 19 other simulates. The evaluations/s column
+carries the whole run's variance on top of a ~3% effect, hence the pair at
++0.1%; take its +3.8% mean as an estimate.
 
 ### What it costs: the objective moves in its seventh decimal
 
-WSClean weights naturally, so a uniform weight images the same sky whatever
-the constant is - but not to the last bit, because summing `w * V` in float32
-rounds differently when `w` is 3.7e3 or 7.8e9 rather than 1.0. Re-imaging five
-recorded evaluations spanning the run's cost distribution, once with the
-`WEIGHT` the old simulator wrote and once with 1.0:
+WSClean weights naturally, so a uniform weight images the same sky whatever the
+constant, but not to the last bit: summing `w * V` in float32 rounds differently
+when `w` is 3.7e3 or 7.8e9 rather than 1.0. Five recorded evaluations spanning
+the run's cost distribution, re-imaged with the old `WEIGHT` and with 1.0:
 
 | | max relative change |
 |---|---:|
@@ -781,39 +764,32 @@ recorded evaluations spanning the run's cost distribution, once with the
 | `sigma_res` | 2.9e-4 |
 | dirty, restored and PSF pixels | 6.6e-7 |
 
-WSClean is bit-reproducible on the same input (the same MS twice gives
-identical FITS), so these are real differences, not measurement noise. They
-are the same size as the ones [the AVX2 build](#the-avx2-build-stopped-being-opt-in)
-already introduced for +6-10% - median 9.7e-8, max 3.7e-7 on the objective -
-and four orders of magnitude below the gridder's own `1e-4` accuracy setting.
-`sigma_res` amplifies it because it is a ratio of a near-zero residual to the
-dirty image; the absolute move is 4.4e-8 on 1.5e-4.
+WSClean is bit-reproducible on the same input, so these are real differences.
+They are the size of the ones [the AVX2 build](#the-avx2-build-stopped-being-opt-in)
+introduced for +6-10% (median 9.7e-8, max 3.7e-7 on the objective) and four
+orders of magnitude below the gridder's own `1e-4` accuracy setting.
+`sigma_res` amplifies it as a ratio of a near-zero residual to the dirty image;
+the absolute move is 4.4e-8 on 1.5e-4.
 
-R2D2's input does not move at all: `nW` is computed to the same float64 value
-the column used to hold, which is what the self-check asserts.
-
+R2D2's input does not move at all: `nW` is the same float64 value, as the
+self-check asserts.
 
 ## The sampler itself has no slack
 
 Three completed WSClean searches (`--nlive 25 --num-repeats 10`, five sampled
 dimensions) cost **20.9 likelihood evaluations per dead point** (6527/312,
-6830/324, 6350/313). That is `num_repeats` slice-sampling steps at ~2.1
-likelihood calls each, which is about as cheap as PolyChord's slice sampler
-gets - there is no wasted bracket expansion to reclaim.
+6830/324, 6350/313): `num_repeats` slice-sampling steps at ~2.1 likelihood calls
+each, about as cheap as PolyChord's slice sampler gets.
 
-The consequence for the bigger runs is the plain one: evaluations scale
-linearly in `num_repeats`, and `num_repeats = 10` at 5 dimensions is 2 per
-dimension, well under PolyChord's own `5 x ndims` guidance. A statistically
+So evaluations scale linearly in `num_repeats`. The 10 used here is 2 per
+dimension, well under PolyChord's own `5 x ndims` guidance; a statistically
 respectable `--num-repeats 25` is 2.5x the evaluations at the same `--nlive`,
 and nothing in the harness will absorb that.
 
 ## The disk footprint is what caps a big run, not the clock
 
-Every section above is about evaluations per second. This one is about the
-other way a big run fails to finish.
-
 A WSClean evaluation directory held a mean **1.44MB** (109 evaluations of a
-default search), and the Measurement Set was almost all of it:
+default search), almost all of it the Measurement Set:
 
 | | one evaluation |
 |---|---:|
@@ -823,45 +799,40 @@ default search), and the Measurement Set was almost all of it:
 | **mean over 109 evaluations** | **1.44MB** |
 
 (The mean is under the sum because `sim.ms` shrinks with `channel_count` and
-`observation_minutes`.) At the ~45-52 evaluations a second the rest of this
-document is about, that is **~65MB/s**, and it is never freed: 202GB of free
-space is **~140k evaluations**. The runs this repo is aiming at are larger than
-that on their own - `--nlive 500 --num-repeats 25` is 500/50 x 25/10 = 25 times
-a default `--nlive 50` run's ~11k evaluations, so ~270k evaluations and ~390GB.
-The disk fills about half way through and the run ends there, having spent
-every hour of imaging it did on a result nobody can read.
+`observation_minutes`.) At ~45-52 evaluations a second that is **~65MB/s**,
+never freed, so 202GB of free space is **~140k evaluations**. A target run of
+`--nlive 500 --num-repeats 25` is 500/50 x 25/10 = 25 times a default
+`--nlive 50` run's ~11k evaluations: ~270k evaluations and ~390GB. The disk
+fills about half way through and the run ends there with no readable result.
 
-Nothing outside an evaluation reads its Measurement Set. `./ri profile`,
-`./ri health`, `./ri report`, `merge` and the resume path all read
-`metrics.json`; the report renders the FITS images; `summary.json` records
-every argv. So a search now deletes `sim.ms` (and, on the R2D2 side, the
-`r2d2_data.mat` derived from it) as it writes the evaluation's
-`metrics.json` - `prune_evaluation_artefacts()` in `common.py`, which is the
-one funnel both imagers' `evaluate()` return through. Measured on the same
-default search: **1.44MB -> 0.43MB per evaluation, 3.4x**. The four WSClean
-images with no reader after the metrics have been computed were later added to
-the same list, for a further 3.94x to **0.0999MB** - see
+Nothing outside an evaluation reads its Measurement Set: `./ri profile`,
+`./ri health`, `./ri report`, `merge` and the resume path read `metrics.json`,
+the report renders the FITS images, and `summary.json` records every argv. So
+`prune_evaluation_artefacts()` in `common.py`, which both imagers' `evaluate()`
+return through, deletes `sim.ms` (and R2D2's `r2d2_data.mat` derived from it) as
+`metrics.json` is written: **1.44MB -> 0.43MB per evaluation, 3.4x** on the same
+search. Four WSClean images with no reader after the metrics were later added,
+for a further 3.94x to **0.0999MB** - see
 [nested-sampling-disk-footprint.md](nested-sampling-disk-footprint.md).
 
 Two things it deliberately does not do:
 
-- **A failed evaluation keeps everything.** A failure is what this project
-  exists to find, and its inputs are the first thing anyone will want.
+- **A failed evaluation keeps everything.** Failures are what this project
+  exists to find, and their inputs are the first thing anyone will want.
 - **The images stay.** They are the evidence, they are 0.38MB against the MS's
   1.50MB, and the report renders them.
 
-The MS is reproducible from the record either way: `params` carries the
-`noise_seed`, so re-running the recorded `simulate` argv rebuilds it byte for
-byte. `./ri search --keep-measurement-sets` (`NS_KEEP_MEASUREMENT_SETS=1`)
-keeps them for every evaluation, which is what the replay benchmarks earlier
-in this document need. Both that flag and `--synchronous` are now written to
-the run's `run.env`, so `./ri resume` no longer silently changes either one
+`params` carries the `noise_seed`, so re-running the recorded `simulate` argv
+rebuilds the MS byte for byte. `./ri search --keep-measurement-sets`
+(`NS_KEEP_MEASUREMENT_SETS=1`) keeps them all, which the replay benchmarks
+earlier in this document need. That flag and `--synchronous` are now written to
+the run's `run.env`, so `./ri resume` no longer silently changes either
 part-way through a run.
 
 ### It costs no throughput
 
 Three interleaved A/B pairs, `--nlive 25 --num-repeats 10 --mpi-procs 20`,
-same images, a throwaway warm-up arm first (see the burst-clock section):
+same images, after a throwaway warm-up arm:
 
 | seed | keeping the MS | pruning it |
 |---|---:|---:|
@@ -870,28 +841,22 @@ same images, a throwaway warm-up arm first (see the burst-clock section):
 | 99 | 52.13 | 50.96 |
 | **mean** | **51.90** | **51.65** |
 
--0.5%, against a within-arm spread of +/-1.7% - noise, and in both directions.
-That is what the budget predicts: `shutil.rmtree` of one `sim.ms` (81 files) is
-a median **0.52ms** against a ~336ms evaluation, or 0.15%, and iteration 3
-already established that this host is not I/O-bound (the whole `evaluations/`
-directory on `/dev/shm` moved replay throughput by under 1%).
-
-So this is not a speed change and is not offered as one. It is the change that
-lets a run long enough to need the speed actually reach its end.
+-0.5% against a within-arm spread of +/-1.7% is noise. The budget predicts it:
+`shutil.rmtree` of one `sim.ms` (81 files) is a median **0.52ms** of a ~336ms
+evaluation, 0.15%, and this host is not I/O-bound (iteration 3: the whole
+`evaluations/` directory on `/dev/shm` moved replay throughput by under 1%).
 
 ## The next wall after disk: a resume of a big run wanted 62GB of RAM
 
 With `sim.ms` pruned, `--nlive 500 --num-repeats 25` fits on the disk (~270k
-evaluations x 0.43MB = ~116GB against 202GB free). The next thing it hits is
-memory, and it hits it on a path nobody profiles because it runs for ten
-seconds at startup: `adopt_completed_evaluations()`.
+evaluations x 0.43MB = ~116GB against 202GB free). It next hits memory, in
+`adopt_completed_evaluations()` at startup.
 
-A run that long *will* be resumed - `run_with_retries` restarts the job after a
-worker dies, the stall watchdog restarts it after a hang, and `./ri resume`
-picks it up after a reboot. Every restart re-reads every `metrics.json` written
-so far, and **every rank does it**, because the cache and the eval-id counter it
-rebuilds are per-rank state. Measured against a synthetic `evaluations/`
-directory of 120,000 real records:
+A run that long *will* be resumed: by `run_with_retries` after a worker dies,
+the stall watchdog after a hang, or `./ri resume` after a reboot. Each restart
+re-reads every `metrics.json` so far, and **every rank does it**, because the
+cache and eval-id counter it rebuilds are per-rank. Against a synthetic
+`evaluations/` directory of 120,000 real records:
 
 | adopted evaluations | wall | peak RSS, *per rank* |
 |---|---:|---:|
@@ -900,62 +865,54 @@ directory of 120,000 real records:
 | 270,000 (extrapolated), keeping the records | 12.6s | 3084MB |
 | 270,000 (extrapolated), keeping only the objective | 10.2s | 268MB |
 
-At 20 ranks that is **62GB on a 62GB host** against 5.4GB - a guaranteed OOM
-kill at the target run size, and already 27GB (uncomfortable next to the
-workers) at half of it.
+At 20 ranks that is **62GB on a 62GB host** against 5.4GB: a guaranteed OOM kill
+at the target run size, and already 27GB at half of it.
 
-Nothing ever read the records back. The likelihood does
-`return float(cache[key]["objective"])`, and rank 0's `summary.json` re-reads
-every record from disk with `load_evaluations_from_dir()` at the end of the run.
-The list the records were appended to was used for exactly one thing:
-`len(evaluations) + 1`, the next eval id. So the cache is now `dict[str, float]`
-and the list is an `int`, in both `polychord_wsclean.py` and
-`polychord_r2d2.py`. Behaviour is unchanged - same ids, same cache hits, same
-scores - and `./ri self-check self-heal`, which kills and resumes five real
-searches, covers it.
+Nothing read the records back: the likelihood needs only the objective, the list
+was used only for `len(evaluations) + 1`, the next eval id, and rank 0's
+`summary.json` re-reads every record from disk with
+`load_evaluations_from_dir()`. So the cache is now `dict[str, float]` and the
+list an `int`, in both `polychord_wsclean.py` and `polychord_r2d2.py`. Ids,
+cache hits and scores are unchanged, covered by `./ri self-check self-heal`,
+which kills and resumes five real searches.
 
 ### And the other end of the same run: `json.dumps` was the peak
 
 `write_json_atomic()` built the whole document as a string before writing it.
-For `metrics.json` that is 4KB and irrelevant; for a 270k-evaluation
-`summary.json` it is a **1.3GB string held alongside the 3.1GB of records it
-was built from**. Streaming it with `json.dump(payload, handle)` instead
-produces a byte-identical file and keeps the rename-into-place atomicity:
+For a 270k-evaluation `summary.json` that is a **1.3GB string held alongside the
+3.1GB of records it was built from**. Streaming it with
+`json.dump(payload, handle)` gives a byte-identical file and keeps the
+rename-into-place atomicity:
 
 | 270k-evaluation summary.json | wall | peak RSS above the records |
 |---|---:|---:|
 | `dumps()` to a string, then write | 5.9s | 2633MB |
 | `json.dump()` streamed to the file | 13.2s | 0MB |
 
-7 seconds more, once, at the end of a multi-hour run, for 2.6GB of headroom on
-the rank that is already holding the most. On a 4KB `metrics.json` the streamed
-form costs 22us against a 336ms evaluation - 0.007%, and it is written once per
-evaluation, so it does not reach the throughput either.
+That is 7 seconds more, once, at the end of a multi-hour run, for 2.6GB of
+headroom on the rank already holding the most. On a 4KB `metrics.json` streaming
+costs 22us of a 336ms evaluation, 0.007%.
 
 ### What is still ahead on this path
 
-`summary.json` itself. At 270k evaluations it is a **1.3GB single JSON
-document** that every reader (`./ri profile`, `./ri report`, `merge`) loads
-whole - ~3.1GB of Python objects to answer a question about one field. The
-record is 3.9KB and 3.0KB of that is `paths` and `commands`, which are the same
-two absolute-path prefixes and the same argv repeated on every line. Fixing it
-means changing the on-disk format and every reader of it, which is why it is
+At 270k evaluations `summary.json` is a **1.3GB single JSON document** that
+every reader (`./ri profile`, `./ri report`, `merge`) loads whole: ~3.1GB of
+Python objects to answer a question about one field. Of each 3.9KB record, 3.0KB
+is `paths` and `commands`, the same two absolute-path prefixes and argv every
+time. Fixing it means changing the on-disk format and every reader, so it is
 recorded here rather than done.
 
 ## The progress bar cost more the longer the run got, and now it does not
 
-The bar `run_with_progress` pins to the terminal redrew once a second, and
-drawing it is O(evaluations): `_ns_count_evals()` walks `evaluations/` twice,
-once for the total and once with `-newer` for the evaluations banked since the
-last checkpoint. On a warm 270,000-entry directory here those two passes
-measure 0.37s and 0.35s (~1.35us per entry each), so the *redraw* took 0.72s
-and the *cycle* took 1.76s: the bar was busy for most of every cycle, for the
-whole of the run, and it got worse the longer the run went on.
+The bar `run_with_progress` pins to the terminal redrew once a second, and a
+draw is O(evaluations): `_ns_count_evals()` walks `evaluations/` twice, once for
+the total and once with `-newer` for those banked since the last checkpoint. On
+a warm 270,000-entry directory the passes take 0.37s and 0.35s (~1.35us per
+entry each), so the redraw took 0.72s of a 1.76s cycle.
 
-The fix is not a cheaper count, it is a slower one. `_ns_redraw_interval()`
-sleeps nine times the draw's own cost instead of a fixed second, so the bar is
-held to roughly a tenth of one core at any run size. Measured against a
-synthetic 270,000-evaluation run directory, 60s per arm, host otherwise idle:
+`_ns_redraw_interval()` now sleeps nine times the draw's own cost instead of a
+fixed second, holding the bar to roughly a tenth of one core at any run size.
+Synthetic 270,000-evaluation run directory, 60s per arm, host otherwise idle:
 
 | redraw cadence | draws in 60s | CPU (user+sys) | share of one core |
 |---|---:|---:|---:|
@@ -964,45 +921,34 @@ synthetic 270,000-evaluation run directory, 60s per arm, host otherwise idle:
 
 Each arm was run twice, interleaved, and reproduced to within 0.1s of CPU.
 
-2.2% of this 20-thread machine down to 0.6%, and the important part is the
-second column: the fixed cadence scales with the run (a 1M-evaluation run
-would have had the bar at ~8% of the machine) while the back-off does not.
-Below ~100k evaluations a draw costs under 0.11s, the interval stays at one
-second and nothing changes; at 270k the bar updates every ~7s instead, which
-is well inside the interval a human reads it over. The back-off is capped at
-30s so a pathological draw cannot leave the line looking dead.
+That is 2.2% of this 20-thread machine down to 0.6%, and unlike the fixed
+cadence it does not grow (a 1M-evaluation run would have had the bar at ~8% of
+the machine). Below ~100k evaluations a draw costs under 0.11s and the interval
+stays at one second; at 270k the bar updates every ~7s. The back-off is capped
+at 30s so a pathological draw cannot leave the line looking dead.
 
-Three things worth knowing about this one:
+Three things worth knowing:
 
-- It only ever cost anything on a TTY. The pinned-bar loop is behind
-  `[ -t 1 ]`, so a search started under `nohup` - which is how a multi-day run
-  should be started - never paid it.
-- The one-pass fix is not available. POSIX `find` has no way to mark which
-  entries matched `-newer`, and `-printf '%T@'` is GNU-only while CI runs this
-  file's self-check on macOS; and it would only have halved a cost that still
-  grows with the run.
+- It only cost anything on a TTY. The pinned-bar loop is behind `[ -t 1 ]`, so a
+  search under `nohup`, as a multi-day run should be, never paid it.
+- A one-pass count is not available: POSIX `find` cannot mark which entries
+  matched `-newer`, and `-printf '%T@'` is GNU-only while CI runs this file's
+  self-check on macOS. It would only have halved a cost that still grows.
 - The timing uses `EPOCHREALTIME`, which is bash 5. On bash 3.2 (macOS)
-  `_ns_now_us` returns nothing and the interval falls back to one second,
-  which is what a run small enough to be started on a laptop wants anyway.
+  `_ns_now_us` returns nothing and the interval falls back to one second.
 
-The stall watchdog's `find -maxdepth 2 -name metrics.json` is the same shape
-and was left alone at the time on the strength of a synthetic measurement. It
-is worse than that measurement said and it now shares this back-off - see
-[the stall watchdog](#the-stall-watchdog-was-the-last-poll-that-grew-with-the-run)
-at the end of this page.
+[The stall watchdog](#the-stall-watchdog-was-the-last-poll-that-grew-with-the-run)
+now shares this back-off.
 
 ## PolyChord itself costs microseconds a call, at every `nlive`
 
-[The one number that matters](#the-one-number-that-matters) asserts that
-PolyChord's own sampling is not a meaningful part of the unaccounted
-remainder. This is the number behind the assertion, and it is worth having
-because the obvious worry about a much larger `--nlive` is that the sampler's
-own bookkeeping - the live-point insertion, the Cholesky, the cluster search -
-grows with the number of live points.
+This is the number behind [the one number that matters](#the-one-number-that-matters)'s
+claim that PolyChord's own sampling is not a meaningful part of the unaccounted
+remainder. The worry was that its bookkeeping (live-point insertion, the
+Cholesky, the cluster search) grows with the number of live points.
 
-Running `pypolychord` serially against a free likelihood (a 5-dimensional
-Gaussian, ~1us a call) and dividing the whole run's wall clock by its
-likelihood-call count charges the sampler for everything it does per call:
+Serial `pypolychord` against a free likelihood (a 5-dimensional Gaussian, ~1us a
+call), the whole run's wall clock divided by its likelihood calls:
 
 | `nlive` | `num_repeats` | likelihood calls | wall | per call |
 |---:|---:|---:|---:|---:|
@@ -1015,28 +961,22 @@ likelihood-call count charges the sampler for everything it does per call:
 | 500 | 25 | 776,932 | 2.686s | 3.5us |
 | 1000 | 25 | 1,545,778 | 5.213s | 3.4us |
 
-Against this repo's ~350ms evaluation that is **0.002% of the run**, and it
-does not grow with `nlive`: forty times the live points costs the same per
-call, and `--num-repeats 25` costs *less* per call than 10, because the fixed
-per-iteration work is spread over more slice steps.
+Against this repo's ~350ms evaluation that is **0.002% of the run**, and it does
+not grow with `nlive`. `--num-repeats 25` costs *less* per call than 10, because
+the fixed per-iteration work is spread over more slice steps. So whatever is
+unaccounted is idle, which the next section covers.
 
-So there is no "running PolyChord" half of the wall clock to go after at any
-run size this repo will reach. Whatever is unaccounted is idle, and the next
-section is where the idle goes.
-
-Two notes on reproducing the table: it is preceded by a throwaway
-`run_polychord`, because the first one in a process measures ~22us a call and
-that is import and first-allocation cost; and `max_ndead` is left unset,
-because setting it does not stop a run where it says it will (a run asked to
+To reproduce the table, run a throwaway `run_polychord` first (the first in a
+process measures ~22us a call, import and first-allocation cost) and leave
+`max_ndead` unset: it does not stop a run where it says it will (one asked to
 stop at 2000 dead points terminated on the evidence criterion at 388).
 
 ## A bigger run is a *more* efficient run
 
-Every throughput number above this line was taken on a two-minute `--nlive 25`
-or `--nlive 50` search, and the scaling to the runs this repo actually wants
-was assumed. Measured, on the current working tree, one search per row, same
-seed (4242), `--num-repeats 10 --mpi-procs 20`, one warm-up search discarded
-first for the [burst-clock trap](#the-first-four-seconds-of-any-measurement-lie-by-20):
+Every throughput number above came from a two-minute `--nlive 25` or
+`--nlive 50` search. The scaling, one search per row, same seed (4242),
+`--num-repeats 10 --mpi-procs 20`, one warm-up search discarded first for the
+[burst-clock trap](#the-first-four-seconds-of-any-measurement-lie-by-20):
 
 | `nlive` | dead points | evaluations | evals/dead | wall | evals/s | per evaluation | utilisation |
 |---:|---:|---:|---:|---:|---:|---:|---:|
@@ -1045,14 +985,13 @@ first for the [burst-clock trap](#the-first-four-seconds-of-any-measurement-lie-
 | 100 | 936 | 18,844 | 20.1 | 353s | 53.4 | 347ms | 97.6% |
 | 200 | 1,728 | 34,682 | 20.1 | 649s | 53.5 | 352ms | 98.3% |
 
-**Utilisation rises monotonically with the run and throughput holds** - which
-it should not do, because the evaluation itself gets 4% more expensive over
-this range (the sampler contracting onto the high-`channel_count` corner, as
-in [Throughput falls through a run](#throughput-falls-through-a-run-and-it-is-the-sampler-doing-it)).
+**Utilisation rises monotonically with the run and throughput holds**, even
+though the evaluation gets 4% more expensive over this range (the sampler
+contracting onto the high-`channel_count` corner, as in
+[Throughput falls through a run](#throughput-falls-through-a-run-and-it-is-the-sampler-doing-it)).
 The two cancel.
 
-Turning the utilisation column back into wall clock says why. The
-non-evaluation wall time of each run is `(1 - utilisation) x wall`:
+The non-evaluation wall time of each run, `(1 - utilisation) x wall`, says why:
 
 | `nlive` | evaluations | non-evaluation wall |
 |---:|---:|---:|
@@ -1061,13 +1000,12 @@ non-evaluation wall time of each run is `(1 - utilisation) x wall`:
 | 100 | 18,844 | 8.5s |
 | 200 | 34,682 | 11.0s |
 
-That is a **fixed ~6s per run plus ~0.14ms per evaluation**, not a rate. The
-constant is startup - MPI init, `warm()`, and the ramp while the first
-`nlive` prior points are drawn - and it is the whole of the 6% that an
-`--nlive 25` search appears to lose. The per-evaluation term is 2.7ms of
-worker time against a 352ms evaluation, i.e. **0.8%**, which is the MPI
-hand-off of a point to a worker and its answer back, and is where utilisation
-asymptotes: ~99%.
+That is a **fixed ~6s per run plus ~0.14ms per evaluation**. The constant is
+startup (MPI init, `warm()`, and the ramp while the first `nlive` prior points
+are drawn) and is the whole of the 6% an `--nlive 25` search appears to lose.
+The per-evaluation term is 2.7ms of worker time against a 352ms evaluation,
+**0.8%**: the MPI hand-off of a point to a worker and its answer back. So
+utilisation asymptotes at ~99%.
 
 The practical consequences:
 
@@ -1075,28 +1013,25 @@ The practical consequences:
   aiming at.** It was 35-45% before asynchronous MPI, 6% at `--nlive 25`
   today, and 1.7% at `--nlive 200`. Do not spend any more effort on it.
 - **Do not size a big run from a small one's `evals/s`,** and do not read a
-  small run's utilisation as a defect. A two-minute search is paying a 6s
-  startup over its whole length.
+  small run's utilisation as a defect: a two-minute search pays a 6s startup
+  over its whole length.
 - **Dead points are sub-linear in `nlive`.** The `ndead/nlive` ratio falls
   12.4 -> 10.5 -> 9.4 -> 8.6 across the table, so a big run is cheaper than a
-  linear extrapolation from `--nlive 25` predicts, not dearer.
+  linear extrapolation from `--nlive 25` predicts.
 
-Which makes the target run concretely affordable. At `--nlive 500` the ratio
-extrapolates to ~7.8, so ~3,900 dead points; `--num-repeats 25` is 2.5x the
-20.1 evaluations per dead point, so ~50; that is **~196,000 evaluations**, or
-about **65-90 minutes** at 50-53 evals/s and **~20GB** at the 0.0999MB an
-evaluation directory now costs. Both fit this host. The earlier estimate on
-this page of 270,000 evaluations and 390GB predates the sub-linear `ndead`
-measurement and the [`sim.ms` pruning](#the-disk-footprint-is-what-caps-a-big-run-not-the-clock),
-and the ~78GB it was corrected to predates the four intermediate FITS being
-pruned as well - see
-[nested-sampling-disk-footprint.md](nested-sampling-disk-footprint.md), which
-is where the disk ceiling is now tracked.
+At `--nlive 500` the ratio extrapolates to ~7.8, so ~3,900 dead points;
+`--num-repeats 25` is 2.5x the 20.1 evaluations per dead point, so ~50. That is
+**~196,000 evaluations**, about **65-90 minutes** at 50-53 evals/s and **~20GB**
+at the 0.0999MB an evaluation directory now costs. Both fit this host. The
+earlier 270,000 evaluations and 390GB on this page predate this measurement and
+the [`sim.ms` pruning](#the-disk-footprint-is-what-caps-a-big-run-not-the-clock);
+the disk ceiling is now tracked in
+[nested-sampling-disk-footprint.md](nested-sampling-disk-footprint.md).
 
 ### The harness does not decay as the evaluations pile up
 
-The same `--nlive 200` run, split into twelve equal wall-clock buckets, with
-utilisation computed per bucket from the evaluations that landed in it:
+The same `--nlive 200` run in twelve equal wall-clock buckets, utilisation
+computed from the evaluations that landed in each:
 
 | bucket | evals/s | per evaluation | utilisation | mean `channel_count` |
 |---:|---:|---:|---:|---:|
@@ -1108,88 +1043,78 @@ utilisation computed per bucket from the evaluations that landed in it:
 | 10 | 52.0 | 362ms | 0.991 | 7.08 |
 | 12 | 45.9 | 377ms | 0.911 | 7.35 |
 
-**Utilisation is flat at 0.99 for eleven twelfths of the run** while
-throughput falls 11%, so the fall is entirely the evaluation getting dearer
-(321ms -> 377ms, a 1.18x first-to-last-decile drift that matches the 1.17x
-median already recorded here) as `channel_count` climbs 4.36 -> 7.35. Nothing
-in the harness gets slower as `evaluations/` fills: the flat-directory cost
-was checked directly too, and creating an evaluation directory with ten files
-in it costs 0.094ms whether the parent holds 0 entries or 280,000.
+**Utilisation is flat at 0.99 for eleven twelfths of the run** while throughput
+falls 11%, so the fall is entirely the evaluation getting dearer (321ms ->
+377ms, a 1.18x first-to-last-decile drift that matches the 1.17x median already
+recorded here) as `channel_count` climbs 4.36 -> 7.35. The flat directory costs
+nothing either: creating an evaluation directory with ten files in it takes
+0.094ms whether the parent holds 0 entries or 280,000.
 
-The last bucket is the run ending - the final chains finishing while the other
-workers have nothing left to start - and it is a fixed cost, not a rate, in
-the same way the startup is.
+The last bucket is the run ending, the final chains finishing while other
+workers have nothing left to start: a fixed cost, like the startup.
 
 ## The stall watchdog was the last poll that grew with the run
 
-The [progress bar section](#the-progress-bar-cost-more-the-longer-the-run-got-and-now-it-does-not)
-above ends by saying the stall watchdog's `find -maxdepth 2 -name metrics.json`
-is the same shape and was left alone at "1.24s at 270k evaluations, 2% of one
-core". Measured properly on a real run rather than a synthetic tree, it is
-worse than that, because it walks every evaluation *directory* rather than
-just `evaluations/`:
+The stall watchdog's `find -maxdepth 2 -name metrics.json` was first left alone
+at "1.24s at 270k evaluations, 2% of one core", measured on a synthetic tree. On
+a real run it is worse, because it walks every evaluation *directory* rather
+than just `evaluations/`:
 
 | scan | at 34,682 evaluations | per evaluation |
 |---|---:|---:|
 | `find -maxdepth 1 -name 'eval-*'` (the bar) | 0.05s | 1.4us |
 | `find -maxdepth 2 -name metrics.json` (the watchdog) | 0.28s | 8.1us |
 
-and 2.4x that on a loaded host, which is the only kind a watchdog runs on
-(0.20s at 10,284 evaluations while the search was live). At the 270,000
-evaluations of a `--nlive 500 --num-repeats 25` search that is of order 5s of
-every 60s poll, and it keeps rising: a million-evaluation run would spend a
-third of a core on it.
+and 2.4x that on a loaded host, the only kind a watchdog runs on (0.20s at
+10,284 evaluations while the search was live). At the 270,000 evaluations of a
+`--nlive 500 --num-repeats 25` search that is of order 5s of every 60s poll; a
+million-evaluation run would spend a third of a core on it.
 
 `_ns_redraw_interval` is now `_ns_backoff_interval <started> [floor] [cap]` and
-the watchdog uses it too, with the caller's `NS_STALL_POLL_SECONDS` as the
-floor and a 600s cap. Same rule as the bar - sleep nine times the poll's own
-measured cost - so the loop is bounded at ~10% of one core at any run size.
+the watchdog uses it too, with the caller's `NS_STALL_POLL_SECONDS` as the floor
+and a 600s cap, so the loop is bounded at ~10% of one core at any run size.
 
 Two honest caveats:
 
 - **At today's target run size this changes nothing.** Nine times a 5s scan is
   45s, under the 60s floor, so the cadence only moves above ~450,000
-  evaluations. What the change buys is the bound, not a saving today.
-- **The signal is unchanged.** Counting `metrics.json` rather than `eval-*`
-  directories is deliberate - a directory without a record is an evaluation
-  that was in flight when the run died - and cheaper stall signals were
-  rejected for that reason. `evaluations/` mtime does not move when a record is
-  written, and `run.log` growing does not mean an evaluation landed, so a rank
-  retrying forever without dying - the exact failure this watchdog is the
-  backstop for - would look alive to both.
+  evaluations.
+- **The signal is unchanged.** It counts `metrics.json`, not `eval-*`
+  directories, because a directory without a record is an evaluation that was in
+  flight when the run died. Cheaper signals were rejected: `evaluations/` mtime
+  does not move when a record is written, and `run.log` grows without an
+  evaluation landing, so a rank retrying forever without dying, the exact
+  failure this watchdog is the backstop for, would look alive to both.
 
-The 600s cap is what keeps the message it prints honest: `quiet` accumulates in
-whole polls, so a poll longer than a tenth of `NS_STALL_TIMEOUT` would start
-reporting a stall length noticeably past the timeout it fired on.
+The 600s cap keeps the watchdog's message honest: `quiet` accumulates in whole
+polls, so a poll longer than a tenth of `NS_STALL_TIMEOUT` would report a stall
+length noticeably past the timeout it fired on.
 
 ## The AVX2 build stopped being opt-in
 
-[The superseded CPU-target measurements](#the-avx2-build-stopped-being-opt-in)
-measured `-DPORTABLE=OFF` - WSClean compiled with `-march=native` - at
-+19.8% serial and +6.5% at matched concurrency, then left it behind
+`-DPORTABLE=OFF` (WSClean compiled with `-march=native`) had measured +19.8%
+serial and +6.5% at matched concurrency, but was left behind
 `./ri search wsclean --native` because such a binary dies with SIGILL on any
-other CPU and the image tag is shared with every other worktree on the host.
-So the default build shipped without AVX2 or FMA, and every search this repo
-has ever run paid for that.
+other CPU and the image tag is shared with every other worktree on the host. So
+the default build shipped without AVX2 or FMA.
 
 That was a false choice. WSClean's `SetTargetCPU.cmake` takes `-DTARGET_CPU=`
-alongside `-DPORTABLE=OFF`, documented for exactly this - "building containers
-for a different platform" - and `x86-64-v3` is a *named* target, not the build
-machine's: AVX2, FMA, BMI1/2, on every x86-64 CPU since Haswell (2013) and
-Zen (2017). One fixed binary, so two hosts still image bit-identically, which
-is more than `native` could say.
+alongside `-DPORTABLE=OFF`, documented for "building containers for a different
+platform", and `x86-64-v3` is a *named* target: AVX2, FMA, BMI1/2, on every
+x86-64 CPU since Haswell (2013) and Zen (2017). One fixed binary, so unlike
+`native` two hosts still image bit-identically.
 
 `WSCLEAN_TARGET_CPU` is now the one knob over the gridder's instruction set
-and it defaults to `x86-64-v3`. `--native` sets it to `native`; setting it
-empty gets the old plain-x86-64 baseline back.
+and defaults to `x86-64-v3`. `--native` sets it to `native`; setting it empty
+gets the old plain-x86-64 baseline back.
 
 ### What it is worth
 
-Replaying 378 recorded evaluations of one `--nlive 25 --num-repeats 10` search
-(the harness from
+378 recorded evaluations of one `--nlive 25 --num-repeats 10` search, replayed
+with the harness from
 [where the evaluation's time actually goes](#where-the-evaluations-time-actually-goes),
-eight passes over the corpus per arm so each arm is ~40s and clear of
-[the first four seconds](#the-first-four-seconds-of-any-measurement-lie-by-20)),
+eight passes per arm so each is ~40s and clear of
+[the first four seconds](#the-first-four-seconds-of-any-measurement-lie-by-20),
 interleaved, behind a throwaway warm-up arm:
 
 | | baseline | `x86-64-v3` | |
@@ -1197,7 +1122,7 @@ interleaved, behind a throwaway warm-up arm:
 | 1 worker | 8.65 / 8.55 evals/s | 9.96 / 10.08 evals/s | **+15.1% / +18.0%** |
 | 19 workers | 72.8 / 71.6 / 71.6 evals/s | 77.9 / 78.1 / 77.8 evals/s | **+7.1% / +9.1% / +8.6%** |
 
-End to end - `./ri search wsclean --nlive 25 --num-repeats 10 --max-ndead -1`,
+End to end: `./ri search wsclean --nlive 25 --num-repeats 10 --max-ndead -1`,
 default 20 ranks, three seeds, the two images alternating with `--no-build`:
 
 | seed | evals/s baseline | evals/s `x86-64-v3` | | `wsclean` binary |
@@ -1206,22 +1131,18 @@ default 20 ranks, three seeds, the two images alternating with `--no-build`:
 | 7 | 52.3 | 58.0 | +10.8% | 304.3ms -> 275.7ms (-9.4%) |
 | 99 | 56.3 | 57.4 | +2.0% | 303.3ms -> 275.5ms (-9.2%) |
 
-The `wsclean` binary column is the one to trust - it is a mean over ~6500
-evaluations rather than one wall clock - and it is -9.2% at all three seeds
-where the end-to-end column spans +2% to +11%, which is the same run-to-run
-throughput noise
-[the sampler's own variance](#throughput-falls-through-a-run-and-it-is-the-sampler-doing-it)
-has produced throughout. Plan with the replay's +8.6% at matched concurrency.
+Trust the `wsclean` binary column: it is a mean over ~6500 evaluations, and
+steady at about -9%, where the end-to-end column spans +2% to +11%, the usual
+[run-to-run noise](#throughput-falls-through-a-run-and-it-is-the-sampler-doing-it).
+Plan with the replay's +8.6% at matched concurrency.
 
-That is nearly all of what `--native` was worth (+19.8% serial, +6.5% at 20
-workers on its own corpus). `--native` still exists and is still a little
-faster, but it is now a few percent on top of a good default rather than the
-only way to get AVX2.
+`--native` still exists and is still a little faster, by a few percent on top
+of this default.
 
 ### What it costs: eleven float32 ULPs at the peak pixel
 
-Recomputing every metric from both builds' FITS over the same 378 evaluations
-(same Measurement Sets, so any difference is the arithmetic):
+Every metric recomputed from both builds' FITS over the same 378 evaluations and
+Measurement Sets:
 
 | metric | max relative difference |
 |---|---:|
@@ -1234,57 +1155,48 @@ Recomputing every metric from both builds' FITS over the same 378 evaluations
 | `peak_flux_abs_error_jy` | 9.1e-2 |
 
 The objective moves in its seventh decimal, four orders of magnitude below the
-gridder's own 1e-4 accuracy setting. The two large-looking rows are both
-ratios of near-zero quantities and neither is a surprise:
-`peak_flux_abs_error_jy` is `|peak - 1.0|` at 1.31e-6 against 1.19e-6 Jy, i.e.
-about eleven float32 ULPs of a 1.0 Jy peak, and `sigma_res` amplifies rounding
-~600x for the reason
+gridder's own 1e-4 accuracy setting, because FMA contraction changes the order
+of a float32 summation. The two large-looking rows are ratios of near-zero
+quantities: `peak_flux_abs_error_jy` is `|peak - 1.0|` at 1.31e-6 against
+1.19e-6 Jy, about eleven float32 ULPs of a 1.0 Jy peak, and `sigma_res`
+amplifies rounding ~600x for the reason
 [the constant-columns section](#what-it-costs-the-objective-moves-in-its-seventh-decimal)
-already records. FMA contraction changes the order of a float32 summation;
-that is the whole of it.
+records.
 
 ### Two things this changed on the way
 
 - **The CPU target no longer rebuilds casacore.** `ARG WSCLEAN_TARGET_CPU` is
-  declared immediately above the WSClean step rather than with the other args
-  at the top of the build stage, because an `ARG` instruction is itself a cache
-  key for every layer below it - so flipping the flag used to recompile
-  casacore, which is not built with it.
-- **`make -j` follows `nproc`.** The Dockerfile's `BUILD_JOBS` default of 4 put
-  a from-scratch WSClean image at ~40 minutes; `scripts/build.sh` now passes
-  `nproc`, which brings it to ~9 minutes on this 20-thread host. It is
-  deliberately outside `inputs_hash`: it changes how long the build takes, not
-  what it produces.
+  declared immediately above the WSClean step, because an `ARG` is a cache key
+  for every layer below it.
+- **`make -j` follows `nproc`.** `scripts/build.sh` passes it over the
+  Dockerfile's `BUILD_JOBS` default of 4, taking a from-scratch WSClean image
+  from ~40 minutes to ~9 on this 20-thread host. It is deliberately outside
+  `inputs_hash`: it changes how long the build takes, not what it produces.
 
 ## The Measurement Set never reaches the disk any more
 
-The simulator builds its Measurement Set in `/dev/shm` and then moved the
-finished tables onto the bind mount, because each container's `/dev/shm` is
-private and the imager runs in a different one. For a WSClean search that copy
-existed only so a second container could open a file that the next few hundred
-milliseconds delete again.
+The simulator built its Measurement Set in `/dev/shm`, then moved it onto the
+bind mount, because each container's `/dev/shm` is private and the imager runs in
+a different one. For a WSClean search that copy existed only so a second
+container could open a file deleted a few hundred milliseconds later.
 
 `NS_SCRATCH_DIR` removes it. `scripts/lib/start-sidecars.sh` creates one host
 tmpfs directory per run (`/dev/shm/ri-ns-scratch-<pid>`) and bind-mounts it into
-all three containers at its own path, exactly as `$REPO_ROOT` already is; the
-rank puts the evaluation's MS in `<scratch>/<eval dir name>/` rather than in the
-evaluation directory (`evaluation_scratch_dir()` in `common.py`), the imager
-reads it there, and `prune_evaluation_artefacts()` deletes it as `metrics.json`
-is written. Only the evaluations in flight are ever present, so the directory
-holds ~1.5MB per rank, not per evaluation, and the run's `EXIT`/`INT`/`TERM`
-trap removes it. An evaluation that *failed*, and every evaluation under
-`--keep-measurement-sets`, has its scratch contents moved back beside its
-record first - the scratch is RAM and goes away with the run, and a failure's
-inputs are the whole point of this search. With `NS_SCRATCH_DIR` unset (a
-self-check, a host with no writable `/dev/shm`) everything behaves exactly as
-before.
+all three containers at its own path, as `$REPO_ROOT` already is. The rank puts
+the evaluation's MS in `<scratch>/<eval dir name>/` (`evaluation_scratch_dir()`
+in `common.py`), the imager reads it there, and `prune_evaluation_artefacts()`
+deletes it as `metrics.json` is written. Only evaluations in flight are present,
+~1.5MB per rank, and the run's `EXIT`/`INT`/`TERM` trap removes the directory.
+An evaluation that *failed*, and every one under `--keep-measurement-sets`, has
+its scratch contents moved back beside its record first, since the scratch goes
+away with the run. With `NS_SCRATCH_DIR` unset (a self-check, a host with no
+writable `/dev/shm`) everything behaves as before.
 
-> **Correction (iteration 14).** This removed the copy onto the disk but left a
-> copy between two pieces of RAM: the simulator still assembled the MS on the
-> container's *private* `/dev/shm`, which is a different mount from the shared
-> scratch, so the closing `shutil.move` was still a whole-MS cross-device copy -
-> 1.60ms serial, 6.5ms in a real search. It now assembles in the destination
-> directory; see
+> **Correction (iteration 14).** This left a copy between two pieces of RAM: the
+> simulator still assembled the MS on the container's *private* `/dev/shm`, a
+> different mount from the shared scratch, so the closing `shutil.move` was still
+> a whole-MS cross-device copy - 1.60ms serial, 6.5ms in a real search. It now
+> assembles in the destination directory; see
 > [docs/nested-sampling-io-placement.md](nested-sampling-io-placement.md).
 
 ### The isolated rig said 5.1ms; the search says 1.2ms
@@ -1309,58 +1221,51 @@ Three interleaved end-to-end pairs (`--nlive 25 --num-repeats 10 --mpi-procs
 | 2 | sim 24.73 ms, bin 264.0 ms, 59.29 evals/s | sim 23.65 ms, bin 262.9 ms, 59.02 evals/s |
 | 3 | sim 24.82 ms, bin 263.4 ms, 60.47 evals/s | sim 24.04 ms, bin 269.5 ms, 60.49 evals/s |
 
-The simulate column moves by -1.6/-1.1/-0.8 ms, consistent in sign and size;
-the evals/s column does not move at all, because 1.2ms is 0.4% of a 327ms
-evaluation and the run-to-run swing in evaluation count is 10%.
+The simulate column moves by -1.6/-1.1/-0.8 ms, consistent in sign and size; the
+evals/s column does not, because 1.2ms is 0.4% of a 327ms evaluation and the
+evaluation count swings 10% from run to run.
 
-**The rig over-stated the copy by 4x, and the reason generalises.** The rig ran
-the copy on all 19 workers at once; a real search has the simulate stage at 25ms
-of a ~330ms evaluation, so only one or two ranks are ever copying, and the copy
-runs uncontended at its ~2.3ms serial cost instead of its 5.1ms all-workers
-cost. An isolated rig that saturates every worker with one stage measures that
-stage's *contended* cost, and is only the right number for a stage whose duty
-cycle in the real run is near 1. (This is the opposite correction to the one
-[the constant-columns section](#the-two-constant-columns-are-gone) records,
-where the rig *under*-stated a win because the real run's contention is with
-`wsclean` rather than with 18 copies of the stage under test. Both say the same
-thing: match the rig's mix of work to the run's, or expect the number to be
-wrong in whichever direction the mismatch points.)
+**The rig over-stated the copy by 4x, and the reason generalises.** It ran the
+copy on all 19 workers at once. In a real search the simulate stage is 25ms of a
+~330ms evaluation, so only one or two ranks are ever copying, at the ~2.3ms
+uncontended cost. An isolated rig that saturates every worker with one stage
+measures that stage's *contended* cost, right only for a stage whose duty cycle
+in the real run is near 1.
+([The constant-columns section](#the-two-constant-columns-are-gone) records the
+opposite error: its rig *under*-stated a win because the real contention is with
+`wsclean`, not 18 copies of the stage. Match the rig's mix of work to the run's.)
 
-What is worth having anyway is what the change deletes rather than what it
-saves: a run at 60 evaluations/s no longer creates 66 files and ~840KB of
-Measurement Set per evaluation on the disk (~50MB/s) only to unlink them, and
-`makems.cfg`/`makems.log` leave the evaluation directory with them.
+The real gain is less disk traffic: a run at 60 evaluations/s no longer creates
+66 files and ~840KB of Measurement Set per evaluation (~50MB/s) only to unlink
+them, and `makems.cfg`/`makems.log` leave the evaluation directory too.
 
 ## `image_container_overhead` is mostly GNU `time`'s clock resolution
 
-`image_binary_seconds` comes from GNU `time -v`'s own "Elapsed (wall clock)
-time", which prints centiseconds. On a ~270ms `wsclean` call that is a 10ms
-quantum, and `image_container_overhead` - the profiler's
-`image_container_seconds - image_binary_seconds` - is the residue. Over the
-6133 evaluations of a default search its distribution is
+**This describes archived runs, up to 29 August 2026.** Since then the WSClean
+fork server ([the zygote doc](nested-sampling-wsclean-zygote.md)) reports the
+child's wall clock from `wait4()`'s rusage, so `image_binary_seconds` is not
+quantised and `/usr/bin/time` is not forked; `image_container_overhead` reads
+~1.9ms an evaluation, the real cost of the pipe round trip to the rank's zygote.
+
+Before, `image_binary_seconds` came from GNU `time -v`'s "Elapsed (wall clock)
+time", which prints centiseconds: a 10ms quantum on a ~270ms `wsclean` call.
+`image_container_overhead`, the profiler's
+`image_container_seconds - image_binary_seconds`, is the residue. Over the 6133
+evaluations of a default search:
 
 | min | p10 | p25 | median | p75 | p90 | p99 |
 |---|---|---|---|---|---|---|
 | 1.07 ms | 3.06 | 5.12 | 8.00 | 10.63 | 13.13 | 20.02 ms |
 
-- a 10ms-wide spread sitting on a ~1ms floor, which is the real cost: the
-`sh` fork and the `/usr/bin/time` exec inside the already-running sidecar.
-There is no `docker exec` in it (one long-lived `sh` per rank serves the whole
-run, see `sidecar_worker()`), and there is nothing here to reclaim. Averaged
-over thousands of evaluations the quantisation is a constant bias, so an A/B on
-the `image_binary` column is sound - which is what
-[the AVX2 section](#the-avx2-build-stopped-being-opt-in) relied on - but the
-~7ms "overhead" line in the per-stage table is a rounding artefact, and the
-`wsclean` binary is correspondingly ~5ms dearer than that table says.
-
-**This stopped being true for runs after 29 August 2026.** The WSClean fork
-server ([the zygote doc](nested-sampling-wsclean-zygote.md)) reports the child's
-wall clock out of `wait4()`'s rusage, so `image_binary_seconds` is no longer
-quantised and `/usr/bin/time` is no longer forked at all;
-`image_container_overhead` now reads ~1.9ms an evaluation and is a real cost -
-the pipe round trip to the rank's zygote. The paragraph above is what an
-archived run's numbers mean, and the ~5ms correction is what to apply before
-comparing one against a run made since.
+This is a 10ms-wide spread on a ~1ms floor, the real cost: the `sh` fork and the
+`/usr/bin/time` exec inside the already-running sidecar. There is no
+`docker exec` in it (one long-lived `sh` per rank serves the whole run, see
+`sidecar_worker()`) and nothing to reclaim. Over thousands of evaluations the
+quantisation is a constant bias, so an A/B on the `image_binary` column, as in
+[the AVX2 section](#the-avx2-build-stopped-being-opt-in), is sound. But the ~7ms
+"overhead" line in the per-stage table is a rounding artefact and the `wsclean`
+binary is ~5ms dearer than that table says: apply that correction before
+comparing an archived run with a newer one.
 
 ## R2D2 saturates this host at 8 ranks, and the rank count now stops there
 
@@ -1368,11 +1273,10 @@ comparing one against a run made since.
 doubles, so the derived rank count is capped at `NS_R2D2_MAX_RANKS` (8) before
 the memory clamp is applied.**
 
-The rank count for an R2D2 search used to be `min(nlive, host CPUs)` clamped by
-`ns_budget_ranks()` to whatever memory allowed - 15 ranks on the 20-thread,
-64GB rig, because 15 x 3500MB is what fits under the headroom. That rule
-optimises the wrong thing. It assumes throughput rises with ranks until memory
-stops it, and for R2D2 it stops rising well before memory does.
+It used to be `min(nlive, host CPUs)` clamped by `ns_budget_ranks()` to whatever
+memory allowed: 15 ranks on the 20-thread, 64GB rig, because 15 x 3500MB fits
+under the headroom. That assumes throughput rises with ranks until memory stops
+it, and for R2D2 it stops well before.
 
 Two rank counts, paired and interleaved so they share the host's own drift,
 `--nlive 40 --num-repeats 2 --max-ndead 40 --seed 1`:
@@ -1382,30 +1286,26 @@ Two rank counts, paired and interleaved so they share the host's own drift,
 | 15 x 2 | 0.898 evals/s | 0.916 evals/s | 0.907 | ~53 GB |
 | 8 x 3 | 0.878 evals/s | 0.917 evals/s | 0.898 | ~28 GB |
 
-1% apart, inside the run-to-run spread, for 25GB. The per-evaluation numbers
-say why: 9.19 seconds of eval-slot time at 8 ranks against 16.9 at 15. The
-work per evaluation nearly doubles and the total does not move, which is what
-a saturated machine looks like - 20 threads are already busy at 8 concurrent
-evaluations, and the 16th rank is dividing the same cores, not adding any.
+1% apart, inside the run-to-run spread, for 25GB. An evaluation takes 9.19
+seconds of eval-slot time at 8 ranks against 16.9 at 15: the 20 threads are
+already busy at 8 concurrent evaluations, and more ranks only divide the same
+cores.
 
 (The benchmark rows in `benchmarks.jsonl` do not show this: the `default` R2D2
-preset is `nlive 8`, so at 15 ranks most of them are idle waiting for live
-points rather than contending, and the two configurations come out equal for
-the wrong reason. `nlive 40` is the smallest run measured here that keeps 15
-ranks fed.)
+preset is `nlive 8`, so at 15 ranks most idle waiting for live points and the two
+configurations come out equal for the wrong reason. `nlive 40` is the smallest
+run measured here that keeps 15 ranks fed.)
 
-WSClean needs no equivalent cap. It is ~200MB a rank against R2D2's 3.5GB, and
-[the saturation section](#the-host-saturates-at-56-evaluationss-and-it-is-not-scheduling)
-puts its knee at one rank per hardware thread, which is where the existing rule
-already lands.
+WSClean needs no such cap: it is ~200MB a rank against R2D2's 3.5GB, and
+[its knee](#the-host-saturates-at-56-evaluationss-and-it-is-not-scheduling) is
+one rank per hardware thread, where the existing rule already lands.
 
-What the cap buys is not speed, it is the run surviving. A 30-hour R2D2 search
-at 15 ranks sits at ~53GB of 62GB for a day and a half, and an evaluation the
-OOM killer takes stops the run (it is never scored - see
-[robustness](robustness.md)), costing the wall clock back to the last PolyChord
-checkpoint. At 8 ranks the same search runs at the same speed in half the
-memory. `NS_R2D2_MAX_RANKS` in `defaults.toml` is the number, overridable from
-the environment, and an explicit `--mpi-procs` still wins over both.
+What the cap buys is the run surviving. A 30-hour R2D2 search at 15 ranks sits
+at ~53GB of 62GB for a day and a half, and an evaluation the OOM killer takes
+stops the run (it is never scored - see [robustness](robustness.md)), costing
+the wall clock back to the last PolyChord checkpoint. `NS_R2D2_MAX_RANKS` in
+`defaults.toml` is the number, overridable from the environment, and an explicit
+`--mpi-procs` still wins over both.
 
 ## Two searches at once finish no sooner than two in turn
 
@@ -1414,11 +1314,10 @@ keep 0.66 and 0.36 of their solo throughput, which sums to 1.015. Concurrency
 splits the cores rather than finding any, so `./ri search --then` runs a pair in
 turn instead of together.**
 
-Memory stopped being the objection when
-[the rank cap](#r2d2-saturates-this-host-at-8-ranks-and-the-rank-count-now-stops-there)
-put R2D2 at 8 ranks: 28GB for R2D2 and ~4GB for WSClean is 32GB of 62, and
-`ns_budget_ranks()` reservations already handle two runs asking at once. Cores
-are the objection.
+Memory is no objection since
+[the rank cap](#r2d2-saturates-this-host-at-8-ranks-and-the-rank-count-now-stops-there):
+28GB for R2D2 and ~4GB for WSClean is 32GB of 62, and `ns_budget_ranks()`
+reservations already handle two runs asking at once.
 
 Solo baselines, then the pair started together, durations matched so they
 overlap almost end to end:
@@ -1429,22 +1328,18 @@ overlap almost end to end:
 | R2D2, 8 ranks x 3 threads (`--nlive 40 --num-repeats 2 --max-ndead 40`) | 0.885 evals/s | 0.317 evals/s | 0.36 |
 | | | **sum** | **1.015** |
 
-R2D2 outlived WSClean by 97 seconds, and in that tail it ran at 0.854 evals/s -
-back to its solo rate, which is the check that the contended window really is
-the contended window. Rates are computed from each record's own
-`started_epoch`/`ended_epoch`, so the overlap is cut at the last evaluation
-WSClean finished rather than at either run's total.
+R2D2 outlived WSClean by 97 seconds, and in that tail returned to 0.854 evals/s,
+its solo rate, which confirms the contended window. Rates come from each
+record's `started_epoch`/`ended_epoch`, so the overlap is cut at the last
+evaluation WSClean finished.
 
-1.015 is the whole result: within 1.5% the machine hands out the same total
-work whether one search is on it or two. For the pair this repo actually runs
-that is 0.18h + 31.0h = 31.2h sequentially, against 31.2h concurrently - the
-11-minute WSClean search stretches to 17 minutes and steals exactly the R2D2
-time it saves.
+For the pair this repo actually runs that is 0.18h + 31.0h = 31.2h in turn,
+against 31.2h together: the 11-minute WSClean search stretches to 17 minutes and
+steals exactly the R2D2 time it saves.
 
-What concurrency does cost is the measurement. Under contention R2D2's recorded
-`image_container_seconds` reads ~2.8x its solo cost, and that number is written
-into every record, into `summary.json` and into the `benchmarks.jsonl` row the
-run appends - so a run measured against a competing search is not comparable
-with anything in the archive. The split is also unfair to the run that can
+Concurrency also spoils the measurement. Under contention R2D2's recorded
+`image_container_seconds` reads ~2.8x its solo cost, in every record,
+`summary.json` and the run's `benchmarks.jsonl` row, so the run is not
+comparable with anything in the archive. And it is unfair to the run that can
 least afford it: 20 single-threaded WSClean ranks take 0.66 while the 31-hour
 R2D2 search gets 0.36.
