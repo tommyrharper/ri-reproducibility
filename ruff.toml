@@ -1,0 +1,10 @@
+# scripts/lib/nested_sampling is hashed into image names: fix a finding there only in a change that rebuilds anyway.
+output-format = "concise"
+
+[lint]
+select = ["E9", "F", "B"]
+ignore = ["B007", "B010", "B011", "B018", "B023", "B905"]
+
+[lint.per-file-ignores]
+# A TDL script: its names come from Timba and generated code.
+"scripts/lib/nested_sampling/point_source_forest.py" = ["F401", "F403", "F405"]

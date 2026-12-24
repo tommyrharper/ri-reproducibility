@@ -16,7 +16,6 @@ checkpoint is exported afresh as a half-precision U-Net wrapped in float32 casts
 ENGDIR/N<i>.onnx. ACC=1 prints, per net, the engines' max abs difference from torch eager
 float32, relative to its peak, for inputs at three scales."""
 import glob, os, sys, time
-import numpy as np
 import torch
 import tensorrt as trt
 

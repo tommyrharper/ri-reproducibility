@@ -50,7 +50,7 @@ def relative_to_repo_root(run_dir: Path) -> str:
     try:
         return str(run_dir.relative_to(REPO_ROOT))
     except ValueError:
-        raise SystemExit(f"refuse: {run_dir} is outside the repo root ({REPO_ROOT})")
+        raise SystemExit(f"refuse: {run_dir} is outside the repo root ({REPO_ROOT})") from None
 
 
 def load_summary(run_dir: Path) -> dict[str, Any]:
