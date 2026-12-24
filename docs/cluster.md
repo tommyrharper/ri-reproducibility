@@ -263,8 +263,6 @@ the containers replaced by processes:
 - **Open MPI is told not to read the Slurm allocation** (`OMPI_MCA_ras=^slurm`,
   `OMPI_MCA_plm=^slurm`): mpirun forks every rank itself on the one node, and
   a job that asks for cores rather than tasks would otherwise report one slot.
-  Not yet exercised against a real `slurmd`; the first job on CSD3 is the
-  test.
 - `run.env` and the manifests record each image as the `ri.build-inputs`
   label the Docker build stamped it with (`ns_image_id`), which the SIF
   keeps, plus a `+p<patches hash>` suffix on a `patch-wsclean-sif.sh` build.
