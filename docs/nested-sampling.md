@@ -33,29 +33,24 @@ always higher), a percent, and an ETA from the rate so far. With
 estimates a cap from the run's own evidence, and every figure derived from it is
 marked `~`: `~ 53%  ~241/~452 dead points ... eta ~4h35m`.
 
-PolyChord rewrites `chains/` only every `nlive` dead points, so the count is
-frozen between writes - two hours at a time on a 16-rank R2D2 search.
-`_ns_dead_now` carries it across: the slice sampler spends a near-constant number
-of evaluations per dead point, so those that landed after the checkpoint convert
-back into dead points at the run's own measured ratio. The carried count takes a
-`~` of its own even when the denominator is an exact `--max-ndead`, and
-`./ri health`'s **forecast** line carries the count the same way.
+PolyChord rewrites `chains/` only every `nlive` dead points, two hours apart on a
+16-rank R2D2 search. Between writes `_ns_dead_now` converts the evaluations
+landed since into dead points at the run's own measured ratio, and marks the
+count `~`. `./ri health`'s **forecast** line does the same.
 
-That estimate is the model `./ri health`'s **forecast** line uses, from the same
-two files (`chains/*.stats` for the accumulated `log(Z)`,
-`chains/*_phys_live.txt` for the live points' current log-likelihoods) and the
-same measured stopping fraction - see the **forecast** field below for the
-calibration. The bar's copy of that constant is `_NS_TERMINATION_EVIDENCE_RATIO`,
-and `progress-bar.sh --self-check` fails if it and the health script's
-`TERMINATION_EVIDENCE_RATIO` drift apart.
+The estimate is also that **forecast** line's model, from the same two files
+(`chains/*.stats` for the accumulated `log(Z)`, `chains/*_phys_live.txt` for the
+live points' current log-likelihoods) and the same measured stopping fraction.
+`progress-bar.sh --self-check` fails if the bar's copy of it,
+`_NS_TERMINATION_EVIDENCE_RATIO`, drifts from the health script's
+`TERMINATION_EVIDENCE_RATIO`.
 
-Like the health forecast, it approximates the remaining prior volume as a single
-global `-ndead/nlive`, so a run whose live points split across several clusters
-(`chains/*.stats`' `ncluster` line) diverges further from PolyChord's exact
-figure. Before the first e-fold (`ndead < nlive`, where the live set is still the
-prior), and before `.stats` or `phys_live.txt` exist, the line falls back to a
-bouncing bar and the raw dead-point rate. It is pinned to the bottom of a
-terminal by a scroll region, and drawn only on a TTY.
+Both approximate the remaining prior volume as a single global `-ndead/nlive`, so
+a run whose live points split across several clusters (`chains/*.stats`'
+`ncluster` line) diverges further from PolyChord's exact figure. Before the first
+e-fold (`ndead < nlive`), and before `.stats` or `phys_live.txt` exist, the line
+falls back to a bouncing bar and the raw dead-point rate. It is drawn only on a
+TTY.
 
 ### WSClean
 
@@ -65,31 +60,15 @@ terminal by a scroll region, and drawn only on a TTY.
 
 Output: `results/nested-sampling/wsclean-vlaa-<UTC timestamp>/`.
 
-The timestamp is claimed with a bare `mkdir`, not assumed: two searches started
-in the same second - two sessions sharing this host, or one script launching a
-pair - would otherwise resolve to the same directory and write each other's
-evaluations, FIFOs and `summary.json`, with the first to finish deleting the
-FIFO directory the other was reading. The loser of the race waits for the next
-second rather than decorating its name, so a run directory always ends in a
-stamp. An `--output-dir` you name yourself is yours and may already exist -
-unless a job is still in it, which is refused for the same reason
-`./ri resume` refuses a live run: measured, a second search into a live run
-directory deleted its FIFOs, recreated them with its own rank count, and
-wrote its own `chains/*.resume` over the live checkpoint while the first run
-was still imaging. Liveness is the host's process list (`ns_run_is_live` in
-`scripts/lib/progress-bar.sh`), which is the only thing `mkdir -p` cannot
-see.
+The timestamp is claimed with a bare `mkdir`; a search that loses the race waits
+for the next second, so two never share a directory. An `--output-dir` you name
+may already exist, unless a job is still in it (`ns_run_is_live` in
+`scripts/lib/progress-bar.sh` reads the host's process list): a second search
+would delete the live run's FIFOs and overwrite its checkpoint.
 
-It also has to be inside the repository. Every container the run starts is
-given one bind mount, `-v $REPO_ROOT:$REPO_ROOT`, so a run directory outside
-it exists twice over: on the host, holding `run.env` and the FIFOs, and
-emptily inside each container, where PolyChord's chains and the evaluation
-directories are actually written. Measured on a real `--output-dir /tmp/...`
-search, that cost two minutes of container startup and then died on
-evaluation 1 with `FileNotFoundError: .../eval-0001-*/simulate.stdout.log`;
-`ns_refuse_unmounted_run` in `scripts/lib/run-config.sh` now refuses it in
-0.1s instead. The path is resolved to an absolute one first, so a relative
-`--output-dir` still works and the run names itself the same way everywhere.
+It also has to be inside the repository, the only path bind-mounted into the
+containers: `ns_refuse_unmounted_run` in `scripts/lib/run-config.sh` refuses any
+other. A relative `--output-dir` works.
 
 Useful overrides:
 
@@ -107,34 +86,25 @@ Useful overrides:
 ### Running both imagers
 
 `--then <imager>` runs a second search with the same settings once the first
-finishes, and only if it finishes: a failed first search means something is
-broken - a build, an image, the parameter space - and the second would meet the
-same fault. `./ri tui` offers the same pairs from its `n` form.
+finishes, and only if it succeeds, since a broken build, image or parameter space
+would fail the second too. `./ri tui` offers the same pairs from its `n` form.
 
-One after the other rather than both at once, deliberately. This host is
-work-conserving: measured with a WSClean and an R2D2 search overlapping for
-280 seconds, WSClean kept 0.66 of its solo throughput and R2D2 0.36, summing to
-1.015 - so running the pair concurrently finishes at the same wall clock as
-running them in turn, and leaves every per-evaluation timing in both runs
-measured against the other one. See
-[the throughput doc](nested-sampling-throughput.md).
+They run in turn because running both at once finishes no sooner and spoils every
+per-evaluation timing. See [the throughput doc](nested-sampling-throughput.md#two-searches-at-once-finish-no-sooner-than-two-in-turn).
 
 The chained search claims its own output directory, so `--output-dir` names the
 first one only.
 
-`--plot` and `--report` finish the job off, so a pair left running overnight has
-its comparison waiting in the morning:
+`--plot` and `--report` have the comparison waiting when the pair ends:
 
 ```bash
 ./ri search wsclean --then r2d2 --nlive 125 --num-repeats 25 --plot --report
 ```
 
 `--plot` is `./ri plot likelihood --last` and `--report` is `./ri report`, run in
-that order once every search above them has finished - the report's comparisons
-page collects the figures on disk, so plotting has to come first. After a
-`--then` pair the plotted pair is the two runs just finished; used on a single
-search it is whichever comparable pair is newest, and the plot names the two
-runs it used.
+that order once every search has finished, because the report collects the
+figures on disk. After a `--then` pair the two runs just finished are plotted;
+after a single search, whichever comparable pair is newest.
 
 PolyChord likelihood evaluations run in parallel across MPI ranks inside the
 PolyChord container. `NS_MPI_PROCS` sets the rank count (default
@@ -145,8 +115,7 @@ The target builds any missing WSClean, MeqTrees, and PolyChord images first.
 Each likelihood evaluation runs one simulate and one WSClean imaging step in
 this rank's already-running sidecar containers. The simulate runs in the
 MeqTrees container but computes the point source analytically; the MeqTrees
-predict itself runs only in self-checks, as the reference the analytic one is
-checked against.
+predict runs only in self-checks, as its reference.
 
 ### R2D2
 
@@ -171,40 +140,35 @@ Before a full end-to-end run, validate the MS-to-`.mat` bridge:
 ```
 
 `run-nested-sampling-r2d2.sh` runs `NS_MPI_PROCS` PolyChord ranks
-concurrently, each with its own `r2d2_serve.py` imaging worker inside the
-shared R2D2 sidecar and its own simulate worker inside the MeqTrees one. Both
-pools are started by their container's own command, over one FIFO pair per rank,
-before the PolyChord container exists - the imaging pool as one `--fifo-dir`
-process that imports torch once, forks a worker per pair, and opens every pair
-before it starts importing so the ranks do not wait for it (see "R2D2 imaging runs in a long-lived
-worker", "The workers are started by the container, not by the ranks" and "The
-ranks attach to the pool before the warm-up" in
-[nested-sampling-profiling.md](nested-sampling-profiling.md)). The run's
-`r2d2_config.yaml` sets `target_dynamic_range`, which R2D2 only reads against a
-ground truth, so `imager.py` never solves for the operator norm
-([csd3-speed.md](csd3-speed.md), round 4). That process builds the U-Net once
-per worker rather than once per request, and
-it gives each measurement operator one FINUFFT plan per transform type instead
-of the one-plan-per-transform `pytorch_finufft` builds, worth ~30% of a warm
-imaging request (see "Each measurement operator keeps its FINUFFT plans"). Each
-iteration's residual then skips the NUFFTs altogether: `A^H A` is applied as an
-FFT convolution with a kernel one NUFFT builds per request
-([csd3-speed.md](csd3-speed.md), round 10). Its
-warm-up runs `imager.py`'s own import block - the file under a run name that is
-not `__main__` - plus the NUFFT backend `create_meas_op` imports lazily, and
-makes `utils` resolve its submodules on demand so the imaging path never pays
-for `lightning` or `scipy.optimize` (see "The imaging worker warms what
-`imager.py` imports, and no more"). The workers get
-OpenMP/BLAS thread env vars (`OMP_NUM_THREADS`, `MKL_NUM_THREADS`,
-`OPENBLAS_NUM_THREADS`) set to `R2D2_OMP_THREADS`, by default the rounded-up
-per-rank share of the host's CPUs (minimum `1`). The same count is written into
-every per-evaluation
-`r2d2_config.yaml` as `ncpus`, because those env vars alone do not reach
-torch - see "R2D2 sizes its own torch thread pool" in
-[nested-sampling-profiling.md](nested-sampling-profiling.md). In async runs
-that count is a floor: each evaluation gets `R2D2_MAX_THREADS` (default: host
-CPUs, at most 16) over the evaluations in flight, so a run's last chains use the cores
-the finished ranks left idle ([csd3-speed.md](csd3-speed.md), round 9).
+concurrently, each with its own `r2d2_serve.py` imaging worker inside the shared
+R2D2 sidecar and its own simulate worker inside the MeqTrees one, over one FIFO
+pair per rank. Each container's own command starts its pool before the PolyChord
+container exists; the imaging pool is one `--fifo-dir` process that opens every
+pair, imports torch once and forks a worker per pair.
+
+What keeps an imaging request cheap (section names are in
+[nested-sampling-profiling.md](nested-sampling-profiling.md), rounds in
+[csd3-speed.md](csd3-speed.md)):
+
+- The U-Net is built once per worker, not per request ("R2D2 imaging runs in a
+  long-lived worker").
+- Each measurement operator keeps one FINUFFT plan per transform type, ~30% of a
+  warm request ("Each measurement operator keeps its FINUFFT plans").
+- Residuals skip the NUFFTs: `A^H A` is an FFT convolution with a kernel one NUFFT
+  builds per request (round 10).
+- The warm-up runs `imager.py`'s own import block and the NUFFT backend, and never
+  loads `lightning` or `scipy.optimize` ("The imaging worker warms what
+  `imager.py` imports, and no more").
+- `r2d2_config.yaml` sets `target_dynamic_range`, which R2D2 only reads against a
+  ground truth, so `imager.py` never solves for the operator norm (round 4).
+
+The workers get `OMP_NUM_THREADS`, `MKL_NUM_THREADS` and `OPENBLAS_NUM_THREADS`
+set to `R2D2_OMP_THREADS`, by default the rounded-up per-rank share of the host's
+CPUs (minimum `1`). Each `r2d2_config.yaml` repeats it as `ncpus`, because the env
+vars alone do not reach torch ("R2D2 sizes its own torch thread pool"). In async
+runs it is a floor: each evaluation gets `R2D2_MAX_THREADS` (default: host CPUs,
+at most 16) over the evaluations in flight, so a run's last chains use the cores
+the finished ranks left idle (round 9).
 
 ### Environment overrides
 
@@ -253,11 +217,10 @@ host with `NS_NLIVE` held at 12 and only the rank count varied:
 That is 3.4GB per R2D2 rank, linear, against ~0.2GB per WSClean rank. Two
 consequences:
 
-- **`NS_NLIVE` costs no memory.** It sets search quality. `--nlive 40
-  --mpi-procs 12` evaluates 40 live points 12 at a time and costs 12 ranks of
-  memory. It is not free in time: a converged search needs evaluations in
-  proportion to `nlive + 0.41 x workers`, so raise it for precision, never for
-  speed (docs/csd3-speed.md, rounds 307-308).
+- **`NS_NLIVE` costs no memory.** `--nlive 40 --mpi-procs 12` costs 12 ranks of
+  memory. It costs time: a converged search needs evaluations in proportion to
+  `nlive + 0.41 x workers`, so raise it for precision, never for speed
+  (docs/csd3-speed.md, rounds 307-308).
 - **`--mpi-procs` is what has to fit.** On a 62GB host R2D2 tops out around 16
   ranks; the CPU would allow 20.
 
@@ -293,13 +256,6 @@ something needs attention.
 
 **[run-health.md](run-health.md)** has the full report, what every line reads
 and why, and the thresholds that warn.
-
-### Running both algorithms
-
-WSClean and R2D2 can run concurrently. Size combined R2D2 ranks to fit free
-memory, and give R2D2 available cores first. The scripts export the sidecar
-and worker paths internally; details live in
-[nested-sampling-profiling.md](nested-sampling-profiling.md).
 
 ## Parameter space
 
@@ -361,12 +317,10 @@ differs.
 
 ### Receiver bands
 
-A telescope only receives inside its bands, so `start_frequency_hz` is not
-scaled onto a plain box: the `[[receiver_band]]` list in `defaults.toml` names
-the bands, each gets an equal share of that unit-cube dimension, and the start
-frequency is uniform inside the band its share picks. Equal share per band
-rather than uniform across the union of them, or the 32 MHz-wide 4-band would
-come up about once in 1500 draws and never actually be searched.
+The `[[receiver_band]]` list in `defaults.toml` names the telescope's bands. Each
+gets an equal share of `start_frequency_hz`'s unit-cube dimension, and the start
+frequency is uniform inside the band its share picks. Uniform across their union
+instead, the 32 MHz-wide 4-band would come up about once in 1500 draws.
 
 The committed list is the VLA's:
 
@@ -378,23 +332,18 @@ The committed list is the VLA's:
 | S | 2-4 GHz | Ka | 26.5-40 GHz |
 | C | 4-8 GHz | Q | 40-50 GHz |
 
-A band takes `enabled` (default true), the same toggle `[[parameter_space]]`
-has: `enabled = false` drops it from the search without deleting it, and the
-searched frequency range is the union of the enabled bands only. Bands 4 and
-P ship disabled. Changing which bands are enabled changes the prior on
-`start_frequency_hz`, so - like toggling a dimension - it invalidates existing
-chains.
+A band with `enabled = false` is dropped from the search; bands 4 and P ship
+disabled. Changing which are enabled changes the prior on `start_frequency_hz`,
+so, like toggling a dimension, it invalidates existing chains.
 
 Nothing in the code is VLA-specific: another telescope is a matter of
 replacing the list (any number of bands, in any order, gaps allowed).
 
 ### Fitting the window into the band
 
-`channel_count` and `channel_width_hz` are drawn from their own boxes, knowing
-nothing about frequency, so a window can easily be wider than the room left
-above the start frequency that came up. `fit_spectral_window()` in
-`common.py` fits it to that room, giving up as little as possible at each
-step:
+`channel_count` and `channel_width_hz` are drawn from their own boxes, so a window
+can be wider than the room above the start frequency. `fit_spectral_window()` in
+`common.py` fits it, giving up as little as possible at each step:
 
 1. the window fits - keep the draw;
 2. it does not - narrow the channels until it does, if that stays at or above
@@ -406,9 +355,8 @@ step:
    start over.
 
 The redraw steps a fixed distance (the golden ratio conjugate) around the unit
-interval rather than drawing from an RNG, which spreads tries across every band
-and keeps the prior transform a pure function of the cube, as PolyChord requires.
-A fitted window already fits, so re-deriving it changes nothing.
+interval rather than drawing from an RNG: tries spread across every band and the
+prior transform stays a pure function of the cube, as PolyChord requires.
 
 The mins are hard floors and the maxes are never exceeded, but the prior on
 `channel_width_hz` is no longer flat: it is deformed towards the narrow end near
@@ -458,10 +406,9 @@ records, and passes the result as `-scale`. Both imagers then reconstruct the
 same sky at the same resolution, and each WSClean evaluation records the value
 it used as `image_pixel_size_arcsec`.
 
-A fixed `-scale` cannot work, because `start_frequency_hz` spans 54 MHz to 50 GHz
-while the VLA-A maximum baseline does not move: the synthesized beam is ~31 arcsec
-at the bottom of that range and ~0.04 arcsec at the top, so the search would
-measure how badly WSClean's grid was mismatched to the frequency.
+A fixed `-scale` cannot work: from 54 MHz to 50 GHz the VLA-A synthesized beam goes
+from ~31 arcsec to ~0.04 arcsec, so the search would measure how badly WSClean's
+grid was mismatched to the frequency.
 
 `super_resolution` is 1.5, R2D2's own default, written into the R2D2 config
 explicitly because WSClean's `-scale` is derived from it.
@@ -538,19 +485,16 @@ host, four interleaved repeats per arm (`wsclean`) and three (`r2d2`):
 |  64 |     2584ms |     2.9x |         123ms |     1.2x |
 |  32 |     1411ms |     5.3x |         100ms |     1.5x |
 
-R2D2 fits `0.96s + 0.39ms/pixel` across all three sizes, so the fixed second -
-`docker exec`, the MS-to-`.mat` bridge, the operator norm, and orchestrating 25
-iterations - caps the whole knob at about 7.5x however small the image gets.
-WSClean does not fit a pixel count at all: 16x fewer pixels buys 1.5x, because
-its evaluation is CLEAN iterations and gridding ~3000 visibilities, and neither
-shrinks with the image. Peak memory does not move either (3.46 GB at every
-size, it is the checkpoint), so a smaller image buys no extra R2D2 ranks.
+R2D2 fits `0.96s + 0.39ms/pixel`, so the fixed second (`docker exec`, the
+MS-to-`.mat` bridge, the operator norm, orchestrating 25 iterations) caps the knob
+at about 7.5x. WSClean's cost is CLEAN iterations and gridding ~3000 visibilities,
+which do not shrink with the image. Peak memory does not move either (3.46 GB at
+every size, it is the checkpoint), so a smaller image buys no extra R2D2 ranks.
 
-None of that is the wall-clock of a search. The sampler's path changes with the
-likelihood surface: the WSClean arms above took 980 evaluations at 128, 710 at
-64 and 1053 at 32, so the 32 arm finished *slower* (24.8s against 17.7s) while
-each evaluation was 1.5x cheaper. The R2D2 arms happened to stay level (44, 43,
-43), which is what makes its 3.2x and 5.8x whole-run speed-ups real.
+None of that is the wall-clock of a search, because the sampler's path changes with
+the likelihood surface: the WSClean arms took 980 evaluations at 128, 710 at 64 and
+1053 at 32, so the 32 arm finished *slower* (24.8s against 17.7s). The R2D2 arms
+stayed level (44, 43, 43), so its 3.2x and 5.8x whole-run speed-ups are real.
 
 ## MS to R2D2 `.mat` bridge
 
@@ -572,7 +516,10 @@ the file holds the minimal field set R2D2 loads, without flag metadata:
 | `y` | Complex visibilities for correlation index 0 (parallel-hand Stokes I) |
 | `nW` | `sqrt(WEIGHT)` from the MS, divided by `--noise-sigma-jy` |
 
-The simulator leaves `WEIGHT` at makems' 1.0 rather than writing `1/sigma^2` into every row - it is one number for the whole MS, and writing it was a third of the simulate stage. The simulator applies its own sigma (recorded as `noise.complex_sigma_jy` in `simulation.json`; the standalone script takes it as `--noise-sigma-jy`), so `nW` comes out exactly where the column used to put it. The default of 1.0 takes `WEIGHT` at face value, which is what a Measurement Set carrying real weights wants.
+The simulator leaves `WEIGHT` at makems' 1.0 and passes its own sigma (recorded as
+`noise.complex_sigma_jy` in `simulation.json`; `--noise-sigma-jy` on the standalone
+script). The default of 1.0 takes `WEIGHT` at face value, for a Measurement Set
+with real weights.
 
 Imaging weights are generated inside R2D2 when `data_weighting: True` in the
 per-evaluation YAML config. The converter does not replicate the bundled
