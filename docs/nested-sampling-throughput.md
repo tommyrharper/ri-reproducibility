@@ -22,7 +22,7 @@ print("%.0f%% utilised" % (100*p["accounted_worker_seconds"]/(p["total_wall_seco
 
 The denominator is the *worker* count, one less than the rank count: rank 0 is
 PolyChord's administrator and never evaluates a likelihood. See
-[rank 0 is not a worker](#rank-0-is-not-a-worker) below, which is also why the
+[rank 0 is not a worker](#rank-0-is-not-a-worker-and-the-utilisation-numbers-above-were-wrong) below, which is also why the
 figures on this page are not the ones it was first written with.
 
 The remainder is almost entirely ranks with nothing to do: PolyChord's own
@@ -151,7 +151,6 @@ mode a run used.
   evaluation being uniformly slower, not as all ranks stopping together.
 
 
-<a id="rank-0-is-not-a-worker"></a>
 
 ## Rank 0 is not a worker, and the utilisation numbers above were wrong
 
