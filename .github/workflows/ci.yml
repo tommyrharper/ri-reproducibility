@@ -61,6 +61,7 @@ jobs:
 
       - name: Check the run-script libraries
         run: |
+          bash scripts/lib/progress-bar.sh & progress=$!  # mostly waits: beside the rest
           bash scripts/lib/rank-budget.sh --self-check
           bash scripts/lib/start-sidecars.sh --self-check
           bash scripts/lib/run-config.sh --self-check
@@ -70,8 +71,8 @@ jobs:
           scripts/lint-seam.sh
           uv run --no-project python3 scripts/lib/sites.py --self-check
           bash scripts/resume-nested-sampling-run.sh --self-check
-          bash scripts/lib/progress-bar.sh
           uv run --no-project python3 scripts/nested-sampling-runs.py
+          wait "$progress"
         env:
           NESTED_SAMPLING_RUNS_SELF_CHECK: "1"
 
