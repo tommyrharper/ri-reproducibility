@@ -1157,7 +1157,7 @@ if os.environ.get("STALL_FIXTURE_HANGS"):
 else:
     # Slower than the poll, faster than the timeout, for longer than it: each evaluation must
     # forgive the quiet polls.
-    for i in range(8):
+    for i in range(6):  # 4 let a watchdog that forgives nothing pass
         time.sleep(1.5)
         step = os.path.join(evals, "eval-live-%d" % i)
         os.makedirs(step)
