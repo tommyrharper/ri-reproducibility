@@ -1,5 +1,6 @@
 """The ri-reproducibility page: runs, the parameter space, new searches here and on CSD3 (README.md)."""
 
+import hashlib
 import json
 import os
 import re
@@ -107,7 +108,7 @@ def runs(fresh: bool = False) -> dict:
     elif fresh or runs_cache["runs"] is None:
         with runs_lock:  # a read under way in another request
             pass
-    return {"runs": runs_cache["runs"] or [], "error": runs_cache["error"], "at": runs_cache["at"]}
+    return {"runs": runs_cache["runs"] or [], "error": runs_cache["error"]}
 
 
 summaries: dict = {}
@@ -687,11 +688,21 @@ TYPES = {".html": "text/html; charset=utf-8", ".png": "image/png", ".svg": "imag
 
 
 class Handler(BaseHTTPRequestHandler):
-    def send(self, status: int, data: bytes, kind: str = "application/json", cache: str = "no-store") -> None:
+    def send(self, status: int, data: bytes, kind: str = "application/json") -> None:
+        tag = ""
+        if self.command == "GET" and status == 200:  # weak, so the edge may compress it
+            tag = f'W/"{hashlib.blake2b(data, digest_size=16).hexdigest()}"'
+            if tag in self.headers.get("If-None-Match", ""):
+                self.send_response(304)
+                self.send_header("ETag", tag)
+                self.send_header("Cache-Control", "no-cache")
+                return self.end_headers()
         self.send_response(status)
         self.send_header("Content-Type", kind)
         self.send_header("Content-Length", str(len(data)))
-        self.send_header("Cache-Control", cache)
+        self.send_header("Cache-Control", "no-cache" if tag else "no-store")
+        if tag:
+            self.send_header("ETag", tag)
         self.end_headers()
         self.wfile.write(data)
 
