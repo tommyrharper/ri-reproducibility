@@ -555,10 +555,10 @@ def share_resume(chains: Path, base_dir: Path, file_root: str, read_resume: bool
     """Every rank, before run_polychord: make sure this rank sees <root>.resume.
 
     PolyChord tests for it on every rank, and one that finds none generates live points while
-    the root resumes: a deadlock. base_dir is node tmpfs, which only rank 0's ChainsMirror
-    seeds, so resumes with NS_NODES > 1 hung (round 289). Each rank copies under its own name
-    and renames; the barrier keeps rank 0's node from testing before it has seeded. Returns
-    whether base_dir is a copy on another node, to remove at the end."""
+    the root resumes: a deadlock. base_dir is node tmpfs, seeded only by rank 0's ChainsMirror,
+    so resumes with NS_NODES > 1 hung (round 289). Each rank copies under its own name and
+    renames; the barrier keeps rank 0's node from testing too early. Returns whether base_dir
+    is a copy on another node, to remove at the end."""
     try:
         import socket
 

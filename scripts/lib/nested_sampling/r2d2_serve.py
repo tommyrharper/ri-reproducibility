@@ -210,14 +210,14 @@ _CUDA_WEIGHTS: dict[tuple[int, int], dict] = {}
 def patch_cuda_network() -> None:
     """Run R2D2's U-Net passes on the GPU and leave everything else on the CPU.
 
-    Upstream's `meas_op_on_gpu` moves the measurement operator too, which gains nothing at this
-    size and needs cufinufft; the U-Net is 98% of imaging time (docs/nested-sampling-speed.md).
-    So `optimiser.R2D2`'s `load_net` assigns weights already on the GPU (copied once per worker
-    and iteration), and `forward` takes its tensors to the GPU and brings the result back.
+    The U-Net is 98% of imaging time (docs/nested-sampling-speed.md); upstream's
+    `meas_op_on_gpu` also moves the measurement operator, which gains nothing at this size and
+    needs cufinufft. So `optimiser.R2D2`'s `load_net` assigns weights already on the GPU
+    (copied once per worker and iteration), and `forward` takes its tensors there and back.
 
-    Patched in the pool's parent, which must never initialise CUDA: a CUDA context does not
-    survive fork, so each worker makes its own. TF32 is off so the GPU computes the CPU's
-    float32 convolutions, not a 10-bit-mantissa version."""
+    Patched in the pool's parent, which must never initialise CUDA: a context does not survive
+    fork, so each worker makes its own. TF32 is off so the GPU computes the CPU's float32
+    convolutions, not a 10-bit-mantissa version."""
     import torch
 
     optimiser = sys.modules["optimiser.R2D2"]

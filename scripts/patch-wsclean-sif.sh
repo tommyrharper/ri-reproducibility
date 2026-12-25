@@ -1,14 +1,13 @@
 #!/usr/bin/env bash
 # Rebuild WSClean with this tree's patches and layer it over a wsclean.sif, on the cluster,
-# without Docker or root.
+# without Docker or root: an imported SIF carries only the patches it was built with.
 #
 # scripts/patch-wsclean-sif.sh [OUT]   # default OUT: $SIF_DIR/wsclean.sif
 #
-# An imported SIF carries only the patches that existed when it was built. This compiles the
-# Dockerfile's pinned tag plus docker/wsclean/patches/*.patch and src/*.cpp in an `apptainer
-# --fakeroot` Debian sandbox, reusing the SIF's /opt/casacore, and writes a `Bootstrap:
-# localimage` SIF with /opt/wsclean replaced. The old one is kept as OUT.orig. Run it on a
-# compute node: ~2 minutes with 30 jobs. See docs/csd3-speed.md, round 43.
+# Compiles the Dockerfile's pinned tag plus docker/wsclean/patches/*.patch and src/*.cpp in an
+# `apptainer --fakeroot` Debian sandbox, reusing the SIF's /opt/casacore, and writes a
+# `Bootstrap: localimage` SIF with /opt/wsclean replaced. The old one is kept as OUT.orig. Run
+# it on a compute node: ~2 minutes with 30 jobs. See docs/csd3-speed.md, round 43.
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"

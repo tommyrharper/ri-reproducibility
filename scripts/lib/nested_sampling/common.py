@@ -1666,8 +1666,8 @@ class PolyChordFinish:
     An async root makes its final dump() call, then waits for each worker's chain only to throw
     its points away: the last ~30s of a run. On that dump, the only one with no live points,
     the root tells every worker, which then answers low, low, high without evaluating, ending
-    any slice within three calls. Build it on every rank before run_polychord (Dup() is
-    collective) and call close() on every rank after."""
+    any slice within three calls. Collective (Dup()): every rank builds it before run_polychord
+    and calls close() after."""
 
     TAG = 81
 
