@@ -2,15 +2,15 @@
 # On a login node a run submits itself as a Slurm job.
 #
 # The run scripts reach this through site_launch (hooks.sh) after claiming their run directory
-# and before sizing anything. Inside an allocation they carry on in place; on a login node they
-# hand the same command to sbatch and leave. The job runs the script again with the run's
-# settings (sites/csd3/job-env.sh) and nothing else of the login node's environment, which on
-# CSD3 reaches into /home.
+# and before sizing anything. In an allocation they carry on in place; on a login node they
+# hand the same command to sbatch and leave. The job gets the run's settings
+# (sites/csd3/job-env.sh) and nothing else of the login node's environment, which on CSD3
+# reaches into /home.
 #
 # Account, partition and time limit are sbatch's own SBATCH_* variables (`./ri search --account
-# X`, through site_submit); site.toml gives the last two defaults. Time defaults to 12 hours,
-# the SL3 cap: sbatch refuses more outright, and SL1/SL2 can ask for their 36. A run resumes
-# across jobs either way. No default account: `mybalance` lists yours.
+# X`, through site_submit); site.toml gives the last two defaults: 12 hours is the SL3 cap,
+# SL1/SL2 can ask for 36, and a run resumes across jobs. No default account: `mybalance` lists
+# yours.
 
 ns_should_submit() {
   [ -z "${SLURM_JOB_ID:-}" ] && [ "${NS_SBATCH:-1}" = 1 ] && command -v sbatch >/dev/null 2>&1
@@ -19,17 +19,15 @@ ns_should_submit() {
 # ns_submit_run <run dir> <memory> <command...>, memory as rank-budget.sh spells it
 #
 # One node, one task (mpirun forks the ranks), named after the run so squeue and ns_run_is_live
-# can find it. Sized to an explicit NS_MPI_PROCS, otherwise the whole node. NS_SLURM_SOCKETS=2
+# can find it, sized to an explicit NS_MPI_PROCS, otherwise the whole node. NS_SLURM_SOCKETS=2
 # spreads a sized job's cores over two sockets (one task each, which mpirun ignores) and counts
 # the shared memory once per socket, for the R2D2 pool's per-socket checkpoint copies: 56 CPUs
-# split 28/28 ran +37% over one socket (round 111), so run-nested-sampling-r2d2.sh defaults to
-# it for sized CPU jobs (round 250). NS_SLURM_GPUS=N (R2D2_DEVICE=cuda sets 1) asks for N GPUs
-# on the ampere partition with CSD3's 32 cores each: charged in GPU hours, so cores and memory
-# cost nothing extra.
+# split 28/28 ran +37% over one socket (round 111), so it is run-nested-sampling-r2d2.sh's
+# default for sized CPU jobs (round 250). NS_SLURM_GPUS=N (R2D2_DEVICE=cuda sets 1) asks for N
+# ampere GPUs with their 32 cores each, which charge nothing extra.
 #
-# The job starts empty (`--export=NIL`) in sites/csd3/job-env.sh, which sources the run
-# settings from `.job-settings.env` in the run directory, so export OUTPUT_DIR before calling;
-# bench.py submits itself the same way. sbatch still reads SBATCH_* from this shell. Paths are
+# sites/csd3/job-env.sh sources the run settings from `.job-settings.env` in the run directory,
+# so export OUTPUT_DIR before calling. sbatch still reads SBATCH_* from this shell. Paths are
 # physical, as the job's REPO_ROOT is.
 ns_submit_run() {
   local run_dir="$1" memory="$2" shared=0 sockets="${NS_SLURM_SOCKETS:-1}" cmd size repo="${REPO_ROOT}" settings phys

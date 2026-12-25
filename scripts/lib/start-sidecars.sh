@@ -187,9 +187,9 @@ _sidecar_kill_tree() {
 
 # Kill every worker in every pool before a retry; the pools start fresh ones on the same FIFOs.
 # A rank killed mid-request leaves its worker still answering, and the retry's rank would read
-# that reply as its own. Each worker's pid is beside its FIFOs, and its children go too. A
-# multi-node search keeps each node's pids under .<pool>-workers/<host>/; only this host's are
-# killed here, and sidecar_reset_remote (when defined) has the other nodes reset theirs.
+# that reply as its own. Each worker's pid is beside its FIFOs, and its children go too. On
+# several nodes only this host's (.<pool>-workers/<host>/) are killed here;
+# sidecar_reset_remote, when defined, has the others reset theirs.
 sidecar_reset_workers() {
   local pid_file pid killed=0
   for pid_file in "${OUTPUT_DIR:-/nonexistent}"/.*-workers/*.pid \

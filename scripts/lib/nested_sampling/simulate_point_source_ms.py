@@ -259,9 +259,9 @@ def make_ms_skeleton(cfg: Path, output_ms: Path, args: argparse.Namespace, prune
 # With declination_deg and integration_seconds searched, the whole-shape cache almost never
 # hits, and makems spends ~3ms a timestep on UVW (docs/csd3-speed.md, round 2). Timestep k does
 # not depend on the observation's length, so one makems build per (declination, integration)
-# serves every shorter one: a one-timestep template extended with cached rows. What is cached
-# is the per-antenna UVW (relative to antenna 0); a row's is ANTENNA2's minus ANTENNA1's.
-# save_observation() refuses anything it cannot rebuild bit for bit.
+# serves every shorter one, extended with cached rows of per-antenna UVW (relative to antenna
+# 0); a row's is ANTENNA2's minus ANTENNA1's. save_observation() refuses anything it cannot
+# rebuild bit for bit.
 def _config_key(cfg_text: str, dropped: tuple[str, ...]) -> str:
     key = "\n".join(line for line in cfg_text.splitlines() if not line.startswith(dropped))
     return hashlib.sha256(key.encode()).hexdigest()[:32]
@@ -788,12 +788,11 @@ def run_meqtrees_predict(
     # (self_check_forest_reuse()).
     key = "\n".join(line for line in tdlconf.read_text().splitlines() if not line.startswith("ms_sel.msname"))
     # A wedged meqserver is replaced once and the predict retried, ~0.2s the caller never sees.
-    # Twice in a row is something this worker cannot fix, so it goes back as a dead worker, not
-    # a failed evaluation (MeqserverWedged).
+    # Twice in a row goes back as a dead worker, not a failed evaluation (MeqserverWedged).
     #
     # Errors from a predict get the same one retry: on CSD3 they came from a new server's first
     # forest, and every failing evaluation replayed alone succeeded (docs/csd3-experiments.md).
-    # Parameters that really break the predict fail again and are scored as before.
+    # Parameters that really break it fail again and are scored as before.
     for attempt in range(2):
         try:
             errors = _compile_and_predict(tdlconf, key, output_ms, wait_seconds)
@@ -937,12 +936,12 @@ def _phase_ramp(delay_m: np.ndarray, freqs_hz: np.ndarray, flux: float, n_corr: 
 
 
 # casacore attaches every subtable on every open of an MS, ~0.21ms each, and WSClean opens it
-# ~16 times an evaluation. These six are empty or carry nothing this simulation depends on, so
-# they are dropped once the visibilities are written: +15% evaluations per second,
-# bit-identical images (docs/nested-sampling-ms-open.md). Not in the cached skeleton: casacore
-# will not open an MS missing any, and self_check_analytic_predict()'s MeqTrees predict opens
-# it. make_ms_skeleton()'s `prune_unused` never copies them out; the delete below covers a
-# fresh makems build. Dropping any of the other six kills WSClean, so this list is complete.
+# ~16 times an evaluation. These six carry nothing this simulation depends on, so they are
+# dropped once the visibilities are written: +15% evaluations per second, bit-identical images
+# (docs/nested-sampling-ms-open.md). The list is complete: dropping any of the other six kills
+# WSClean. Not in the cached skeleton, as casacore will not open an MS missing any and
+# self_check_analytic_predict()'s MeqTrees predict opens it. make_ms_skeleton()'s
+# `prune_unused` never copies them out; the delete below covers a fresh makems build.
 UNUSED_SUBTABLES = ("FEED", "FLAG_CMD", "HISTORY", "POINTING", "PROCESSOR", "STATE")
 
 

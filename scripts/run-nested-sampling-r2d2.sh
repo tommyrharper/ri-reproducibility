@@ -265,9 +265,8 @@ ns_mark fifos
 # started here so their ~0.5-0.9s warm-up overlaps PolyChord's startup.
 #
 # Each simulate worker's loop starts it again when it dies or its rank closes the FIFO; the
-# rank reconnects (common.py). The pid file is how a rank kills a wedged one (FifoWorker.kill):
-# a mid-run "exited 137" in workers-meqtrees.log is that (round 214). The tree overlays the
-# SIF.
+# rank reconnects (common.py). A rank kills a wedged one by its pid file (FifoWorker.kill): a
+# mid-run "exited 137" in workers-meqtrees.log is that (round 214). The tree overlays the SIF.
 #
 # Single quotes: $1, ${fifo} and ${base} are for the container's own sh.
 # shellcheck disable=SC2016
@@ -291,10 +290,9 @@ sidecar_launch "${MEQTREES_SIF}" \
 #
 # Thread caps are on the pool because torch and finufft read them at import.
 #
-# OMP_WAIT_POLICY=PASSIVE: the parallel regions are tiny, and libgomp otherwise spins after
-# each one, burning a core per rank. 8 workers at 2 threads did 50.4 requests/s against 27.7,
-# and the search ran 17-22% faster. It is no reason to lower R2D2_OMP_THREADS: the checkpointed
-# UNet passes want them.
+# OMP_WAIT_POLICY=PASSIVE: libgomp otherwise spins after each tiny parallel region, burning a
+# core per rank. 8 workers at 2 threads did 50.4 requests/s against 27.7, and the search ran
+# 17-22% faster. No reason to lower R2D2_OMP_THREADS: the checkpointed UNet passes want them.
 R2D2_POOL_FLAGS=()
 if [ "${R2D2_DEVICE}" = cuda ]; then
   R2D2_POOL_FLAGS=(--nv)

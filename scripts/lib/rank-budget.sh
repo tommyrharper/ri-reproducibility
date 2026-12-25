@@ -117,15 +117,15 @@ ns_run_is_live() {
 }
 
 # A SIGKILLed run leaves its worker pools (start-sidecars.sh) running, an R2D2 one holding
-# ~3.4GB a rank that nothing will free, so the next run is sized against memory a dead run
-# holds. A scheduler's job cgroup makes this moot.
+# ~3.4GB a rank, so the next run would be sized against a dead run's memory. A scheduler's job
+# cgroup makes this moot.
 #
-# A pool is leaked when its run has no ranks *and* the shell that started it is gone. Neither
-# alone is enough: ranks are dead between retries, and ranks outlive a SIGKILLed launcher. Pid
-# reuse only makes this skip a pool, never take a live one.
+# A pool is leaked when its run has no ranks *and* the shell that started it is gone: ranks are
+# dead between retries, and outlive a SIGKILLed launcher. Pid reuse only makes this skip a
+# pool, never take a live one.
 #
-# Reads `<pgid><TAB><launcher pid><TAB><run dir>` per pool, so the rule can be checked without
-# one running.
+# Reads `<pgid><TAB><launcher pid><TAB><run dir>` per pool, so it can be checked without one
+# running.
 _ns_dead_pools() {
   local pgid launcher run_dir
   while IFS=$'\t' read -r pgid launcher run_dir; do
