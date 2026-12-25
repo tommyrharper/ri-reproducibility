@@ -63,6 +63,16 @@ Measurement Sets before that.
 - **`chains/` and `summary.json`.** The posterior and the complete record of
   every evaluation. These are the run; they are never pruned.
 
+## Packed runs
+
+On the home server, the finished runs of August 2026 hold their `evaluations/`
+as one file, checked before the folder went. The report and `./ri runs` read
+`summary.json` as before; to open a run's images or logs, unpack it in its folder:
+
+```bash
+tar -I zstd -xf evaluations.tar.zst
+```
+
 ## Checking it worked
 
 ```bash

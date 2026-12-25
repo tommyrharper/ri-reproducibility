@@ -42,6 +42,7 @@ DEFAULT_STALE_SECONDS = 600.0
 SPIN_IDLE_SECONDS = 60.0
 
 RATE_WINDOW = 50
+PACKED_EVALUATIONS = "evaluations.tar.zst"  # docs/cleaning-up-old-run-output.md
 RATE_WINDOW_DIVISOR = 10
 RATE_WINDOW_MAX_SECONDS = 1800.0
 RATE_DIVERGENCE_FACTOR = 2.0
@@ -1076,6 +1077,8 @@ def describe(run_dir: Path, processes: list[dict[str, object]],
                           round(float(scan["recent_busy_ranks"] or scan["busy_ranks"] or 0)))
                       if ranks or job == "RUNNING" else scan["in_flight"]),
         "flying": bool(ranks) or job == "RUNNING",
+        "packed": (not (run_dir / "evaluations").exists()
+                   and (run_dir / PACKED_EVALUATIONS).exists()),
     }
 
 
@@ -1375,6 +1378,11 @@ def render(run: dict[str, object]) -> None:
                     f"{run['stall_threshold_seconds']:.0f}s, {run['stall_seconds']:.0f}s = "
                     f"{run['stall_fraction']:.1%} of running time")),
     ]
+    if run.get("packed"):
+        # Everything counted from the evaluations would read as zero.
+        lines = [(label, f"evaluations packed in {PACKED_EVALUATIONS}" if label == "progress"
+                  else value) for label, value in lines
+                 if label not in ("activity", "failures", "stalls")]
     for label, value in lines:
         print(f"  {label:<9} {value}")
     for warning in run["warnings"]:
@@ -2325,6 +2333,14 @@ def self_check() -> None:
             # ...not a finished one.
             (live / "summary.json").write_text("{}")
             assert describe(live, [], 5.0)["status"] == "finished"
+            # Packed away, its evaluations are neither zero nor abandoned.
+            (live / "evaluations").rename(live / "unpacked")
+            (live / PACKED_EVALUATIONS).touch()
+            away = io_capture(describe(live, [], 5.0))
+            assert f"evaluations packed in {PACKED_EVALUATIONS}" in away, away
+            assert not re.search("abandoned|nothing yet|FAILURE_OBJECTIVE|gaps over", away), away
+            (live / PACKED_EVALUATIONS).unlink()
+            (live / "unpacked").rename(live / "evaluations")
             assert describe(live, [], 5.0)["warnings"] == []
             assert "next past" not in io_capture(describe(live, [], 5.0))
 
