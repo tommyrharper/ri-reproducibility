@@ -78,6 +78,25 @@ class Server(unittest.TestCase):
                 s.sendall(f"POST {path} HTTP/1.1\r\nHost: x\r\nContent-Length: {length}\r\n\r\n".encode())
                 self.assertIn(b" 413 ", s.recv(100))
 
+    def test_an_unchanged_list_is_not_sent_again(self):
+        httpd = server.ThreadingHTTPServer(("127.0.0.1", 0), server.Handler)
+        self.addCleanup(httpd.server_close)
+        self.addCleanup(httpd.shutdown)
+        threading.Thread(target=httpd.serve_forever, daemon=True).start()
+        url = f"http://127.0.0.1:{httpd.server_port}/api/runs"
+        cache = {"at": time.time(), "runs": [], "error": ""}
+        with mock.patch.dict(server.runs_cache, cache), mock.patch.object(server, "launches", return_value=[]):
+            with urllib.request.urlopen(url) as first:
+                again = urllib.request.Request(url, headers={"If-None-Match": first.headers["ETag"]})
+            server.runs_cache["at"] += 1  # read again, nothing new
+            with self.assertRaises(urllib.error.HTTPError) as same:
+                urllib.request.urlopen(again)
+            same.exception.close()
+            self.assertEqual(same.exception.code, 304)
+            server.runs_cache["error"] = "changed"
+            with urllib.request.urlopen(again) as changed:
+                self.assertEqual(changed.status, 200)
+
     def test_csd3_reports_are_served_from_the_copy_and_nothing_beside_it(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
