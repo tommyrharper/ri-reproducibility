@@ -25,6 +25,10 @@ services:
       - ${HOME}/.cache/uv:${HOME}/.cache/uv
       # the csd3 host entry and any ssh master the owner has open to it
       - ${HOME}/.ssh:/root/.ssh:ro
+      - ${HOME}/.ssh:${HOME}/.ssh:ro  # Include ~/ in that config follows $HOME, not root's home
+      # where ~/.ssh's config is a link into: home-manager's store, then the dotfiles
+      - /nix/store:/nix/store:ro
+      - ${HOME}/.dotfiles/home/.ssh:${HOME}/.dotfiles/home/.ssh:ro
       # logs in to csd3 by itself; it notes the last code it used beside the credentials
       - ${HOME}/.local/bin/ssh-mfa:/usr/local/bin/ssh-mfa:ro
       - ${HOME}/.config/ssh-mfa:${HOME}/.config/ssh-mfa
