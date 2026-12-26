@@ -147,6 +147,16 @@ class Server(unittest.TestCase):
                 self.assertEqual(len(logins), tries)
                 server.login["after"] = 0.0
 
+    def test_check_again_waits_for_a_new_answer(self):
+        httpd = server.ThreadingHTTPServer(("127.0.0.1", 0), server.Handler)
+        self.addCleanup(httpd.server_close)
+        self.addCleanup(httpd.shutdown)
+        threading.Thread(target=httpd.serve_forever, daemon=True).start()
+        with mock.patch.object(server, "csd3", return_value={}) as csd3:
+            for query, fresh in (("?fresh", True), ("", False)):
+                urllib.request.urlopen(f"http://127.0.0.1:{httpd.server_port}/api/csd3{query}", timeout=3).close()
+                csd3.assert_called_with(fresh)
+
     def test_csd3_is_asked_for_jobs_once_in_two_minutes(self):
         for age, calls in ((60, 0), (130, 1)):
             cache = {"at": 0, "asked": time.time() - age, "slurm": True, "jobs": [{"id": "1", "name": "a"}]}
