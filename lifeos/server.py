@@ -7,7 +7,6 @@ import re
 import shlex
 import shutil
 import subprocess
-import tempfile
 import threading
 import time
 import tomllib
@@ -30,7 +29,7 @@ CSD3_RUNS = STATE / "csd3-runs.json"  # the last list read, likewise
 CSD3_CHAINS = STATE / "csd3-chains"  # of the CSD3 runs compared here
 COMPARISONS = REPO / "reports" / "likelihood-comparisons"  # where ./ri plot likelihood writes
 DEFAULTS = REPO / "defaults.toml"
-MASTER = STATE / "csd3.sock"  # the ssh master Connect opens
+MASTER = STATE / "csd3.sock"  # the ssh master log_in opens
 MAX_BODY = 1 << 20
 NAME = re.compile(r"^[A-Za-z0-9][\w.-]*$")
 # ./ri search's flags this page sets, all of the form --flag=value
@@ -274,6 +273,7 @@ def resume(body: dict) -> dict:
         if not NAME.match(name):
             raise Refused(f"no run {name}")
         out = csd3_ri(f"resume {shlex.quote(name)}", 180)
+        csd3_cache["asked"] = 0
         launch = {"kind": "resume", "name": name, "where": "csd3", "at": time.time(), "output": out}
         record(launch)
         return launch
@@ -371,7 +371,7 @@ def settings() -> dict:
     return {"repo": "~/rds/hpc-work/ri-reproducibility", "account": "WBARKER-SL3-CPU", **read(STATE / "settings.json", {})}
 
 
-def master() -> str | None:
+def live_master() -> str | None:
     """A live ssh master to CSD3: this page's own, or one the owner opened (only csd3 uses ControlMaster)."""
     for path in [str(MASTER), *sorted(glob("/root/.ssh/cm-*"))]:
         check = subprocess.run(["ssh", "-o", f"ControlPath={path}", "-O", "check", "csd3"], capture_output=True, timeout=10)
@@ -380,10 +380,60 @@ def master() -> str | None:
     return None
 
 
+login: dict = {"after": 0.0, "wait": 60, "error": ""}
+login_lock = threading.Lock()
+
+
+def log_in() -> str:
+    """Open an ssh master with ssh-mfa, which answers CSD3's prompts itself; returns why it could not."""
+    MASTER.unlink(missing_ok=True)  # one left by an earlier container
+    try:
+        done = subprocess.run(["ssh-mfa", "--exec", "csd3", "ssh", "-o", "ControlMaster=yes", "-o", "ControlPersist=yes",
+                               "-o", f"ControlPath={MASTER}", "-o", "ConnectTimeout=20", "-o", "NumberOfPasswordPrompts=1",
+                               "-o", "LogLevel=error", "-fN", "csd3"],
+                              stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=90)  # fmt: skip
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return str(e)
+    return (done.stderr.strip()[-300:] or f"ssh exited {done.returncode}") if done.returncode else ""
+
+
+def master() -> str | None:
+    """A live ssh master to CSD3, logging in when there is none. Never ask the owner to: ssh-mfa needs nobody."""
+    with login_lock:
+        if path := live_master():
+            login.update(after=0.0, wait=60, error="")
+            return path
+        if time.time() < login["after"]:
+            return None
+        login["error"] = log_in()
+        if not login["error"]:
+            login["wait"] = 60
+            return str(MASTER)
+        # CSD3 may block an address that keeps failing to log in; one it never answered costs nothing
+        refused = "denied" in login["error"].lower()
+        login["wait"] = min(login["wait"] * 2, 1800) if refused else 60
+        login["after"] = time.time() + login["wait"]
+        print(f"csd3 login failed, next in {login['wait']} s: {login['error']}", flush=True)
+        return None
+
+
+def not_connected() -> str:
+    return f"not connected to CSD3, trying again by itself ({login['error']})"
+
+
+def stay_connected() -> None:
+    while True:
+        try:
+            master()
+        except (OSError, subprocess.SubprocessError) as e:
+            print(f"csd3: {e}", flush=True)
+        time.sleep(60)
+
+
 def ssh(command: str, timeout: float = 30) -> subprocess.CompletedProcess:
     path = master()
     if not path:
-        raise Refused("not connected to CSD3")
+        raise Refused(not_connected())
     cmd = ["ssh", "-o", "BatchMode=yes", "-o", "ControlMaster=no", "-o", f"ControlPath={path}", "csd3", command]
     try:
         return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
@@ -414,16 +464,22 @@ def check_csd3() -> None:
          "runs": None, "error": ""}  # fmt: skip
     try:
         s["connected"] = bool(master())
+        s["error"] = login["error"]
         if s["connected"]:
             # RDS (Lustre) and Slurm can hang a call for good: give each seconds, then call it down
             rds = threading.Thread(target=lambda: s.update(rds=ssh(
                 "timeout -s KILL 8 stat -f /rds/user/$USER/hpc-work >/dev/null 2>&1 && echo up", 15).stdout.strip() == "up"))
             rds.start()
-            q = ssh("timeout -s KILL 15 squeue -u $USER -h -o '%i|%j|%T|%M|%l|%D|%R'", 25)
+            # CSD3 allows one Slurm call per two minutes (docs/cluster.md)
+            if time.time() - csd3_cache.get("asked", 0) < 120:
+                s.update({k: csd3_cache[k] for k in ("asked", "slurm", "jobs")})
+            else:
+                s["asked"] = time.time()
+                q = ssh("timeout -s KILL 15 squeue -u $USER -h -o '%i|%j|%T|%M|%l|%D|%R'", 25)
+                s["slurm"] = q.returncode == 0
+                s["jobs"] = [dict(zip(("id", "name", "state", "elapsed", "limit", "nodes", "reason"), line.split("|")))
+                             for line in q.stdout.splitlines() if line.count("|") == 6]  # fmt: skip
             rds.join()
-            s["slurm"] = q.returncode == 0
-            s["jobs"] = [dict(zip(("id", "name", "state", "elapsed", "limit", "nodes", "reason"), line.split("|")))
-                         for line in q.stdout.splitlines() if line.count("|") == 6]  # fmt: skip
             if s["rds"]:
                 write(CSD3_RUNS, {"at": time.time(), "runs": [trim(r) for r in json.loads(csd3_ri("runs --json", 60))]})
                 s["built"] = csd3_sh("ls reports/nested-sampling-report 2>/dev/null || true", 20).split()
@@ -490,7 +546,7 @@ def rsync_reports() -> None:
     try:
         path = master()
         if not path:
-            raise Refused("not connected to CSD3")
+            raise Refused(not_connected())
         source = settings()["repo"].removeprefix("~/")  # rsync starts in the home directory
         # no --delete: a report cleaned off CSD3 stays readable here. -u: nor is a page built here since replaced
         done = rsync("-rtzu", path, f"csd3:{source}/reports/nested-sampling-report/", f"{CSD3_REPORT}/", timeout=3600)
@@ -550,6 +606,7 @@ def csd3_search(body: dict) -> dict:
         raise Refused("CSD3 needs the Slurm account to charge")
     write(STATE / "settings.json", {**read(STATE / "settings.json", {}), **slurm})
     out = csd3_ri(" ".join(shlex.quote(a) for a in ["search", body["imager"], *args]), 180)
+    csd3_cache["asked"] = 0  # so the new job is listed
     job = re.search(r"Submitted batch job (\d+)", out)
     launch = {"kind": "search", "name": body["imager"], "where": "csd3", "at": time.time(), "job": job and job.group(1),
               "args": ["search", body["imager"], *args], "output": out[-3000:]}  # fmt: skip
@@ -564,6 +621,9 @@ def csd3_cancel(body: dict) -> dict:
     done = ssh(f"scancel {job}", 30)
     if done.returncode:
         raise Refused(done.stderr.strip() or "scancel failed")
+    for j in csd3_cache.get("jobs", []):
+        if j["id"] == job:
+            j["state"] = "CANCELLING"
     return {"job": job, "state": "CANCELLING"}
 
 
@@ -574,33 +634,6 @@ def csd3_settings(body: dict) -> dict:
     write(STATE / "settings.json", {**read(STATE / "settings.json", {}), "repo": repo})
     csd3_cache["at"] = 0
     return {"settings": settings()}
-
-
-def csd3_connect(body: dict) -> dict:
-    """Open an ssh master with the owner's password and code. It lives as long as this container."""
-    if master():
-        return csd3(True)
-    MASTER.unlink(missing_ok=True)  # one left by an earlier container
-    password, code = str(body.get("password", "")), str(body.get("code", "")).strip()
-    if not password or not code:
-        raise Refused("CSD3 asks for both the password and a verification code")
-    # files in memory, gone once logged in: the master keeps its environment for as long as it lives
-    with tempfile.TemporaryDirectory(dir="/dev/shm") as secrets:
-        (Path(secrets) / "password").write_text(password + "\n")
-        (Path(secrets) / "code").write_text(code + "\n")
-        env = {**os.environ, "SSH_ASKPASS": str(APP / "askpass.sh"), "SSH_ASKPASS_REQUIRE": "force", "DISPLAY": "none",
-               "RI_CSD3_SECRETS": secrets}  # fmt: skip
-        done = subprocess.run(["ssh", "-o", "ControlMaster=yes", "-o", "ControlPersist=yes", "-o", f"ControlPath={MASTER}",
-                               "-o", "ConnectTimeout=20", "-fN", "csd3"],
-                              env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60)  # fmt: skip
-    if done.returncode:
-        raise Refused(done.stderr.strip()[-300:] or "CSD3 refused the login")
-    return csd3(True)
-
-
-def csd3_disconnect(body: dict) -> dict:
-    subprocess.run(["ssh", "-o", f"ControlPath={MASTER}", "-O", "exit", "csd3"], capture_output=True, timeout=10)
-    return csd3(True)
 
 
 # --- comparisons: ./ri plot likelihood on two runs of either machine -----------
@@ -633,7 +666,7 @@ def compare(body: dict) -> dict:
         remote.append(name)
     path = master() if remote else None
     if not path and (missing := [n for n in remote if not (CSD3_CHAINS / n / "chains").is_dir()]):
-        raise Refused(f"not connected to CSD3, and {missing[0]}'s samples are not copied here yet: connect on the CSD3 tab")
+        raise Refused(f"{missing[0]}'s samples are not copied here yet: {not_connected()}")
     if not compare_lock.acquire(blocking=False):
         raise Refused("another comparison is still being drawn")
     compare_state.update(runs=names, running=True, error="", made="")
@@ -677,8 +710,6 @@ POSTS = {
     "/api/report": lambda body: start("report", stamp(), ["report"]),
     "/api/params": edit_param,
     "/api/compare": compare,
-    "/api/csd3/connect": csd3_connect,
-    "/api/csd3/disconnect": csd3_disconnect,
     "/api/csd3/report": csd3_report,
     "/api/csd3/cancel": csd3_cancel,
     "/api/csd3/settings": csd3_settings,
@@ -776,4 +807,5 @@ class Handler(BaseHTTPRequestHandler):
 
 if __name__ == "__main__":
     STATE.mkdir(parents=True, exist_ok=True)
+    threading.Thread(target=stay_connected, daemon=True).start()
     ThreadingHTTPServer(("", int(os.environ.get("PORT", "8080"))), Handler).serve_forever()

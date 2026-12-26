@@ -25,6 +25,9 @@ services:
       - ${HOME}/.cache/uv:${HOME}/.cache/uv
       # the csd3 host entry and any ssh master the owner has open to it
       - ${HOME}/.ssh:/root/.ssh:ro
+      # logs in to csd3 by itself; it notes the last code it used beside the credentials
+      - ${HOME}/.local/bin/ssh-mfa:/usr/local/bin/ssh-mfa:ro
+      - ${HOME}/.config/ssh-mfa:${HOME}/.config/ssh-mfa
     # no ports: reachable only through the LifeOS edge, which does the login
     networks: [default, lifeos]  # the edge joins lifeos only, not default
 

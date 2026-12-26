@@ -985,7 +985,7 @@ def render_profiling(summary):
 
     heading = " · ".join([
         f"{workers} worker{'s' if workers != 1 else ''}"
-        + (f" + administrator" if workers != mpi_procs else ""),
+        + (" + administrator" if workers != mpi_procs else ""),
         f"wall clock {format_duration(breakdown['total_wall_seconds'])}",
         f"worker-time {format_duration(budget)} ({workers} × wall clock)",
         f"{evals} evaluations",
