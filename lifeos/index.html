@@ -62,7 +62,6 @@ let data = null, params = null, csd3 = null, detail = null, compared = null, log
 const ui = { filter: 'all', q: '', shown: 40 };
 const draft = { where: 'local', imager: 'wsclean', then: '', flags: {}, synchronous: null, tune: null, plot: false, report: false, dims: {}, slurm: {} };
 const pick = { runs: [], filter: 'all', q: '', shown: 20, asking: false, waiting: false };
-const login = { password: '', code: '' };
 
 function fail(message) { $('error').textContent = message || ''; $('error').hidden = !message; }
 function route() {
@@ -317,7 +316,7 @@ function newView() {
           [['', 'Normal'], ['intr', 'Interactive (1 hour)']].map(([v, t]) => h('option', { value: v, textContent: t, selected: (draft.slurm.qos || '') === v })))),
         draft.imager === 'r2d2' && h('label', {}, 'Device', h('select', { onchange: e => { draft.slurm.device = e.target.value; render(); } },
           [['', 'CPU'], ['cuda', 'GPU (CUDA)']].map(([v, t]) => h('option', { value: v, textContent: t, selected: (draft.slurm.device || '') === v })))))),
-      blocked && h('p', { className: 'note', textContent: !csd3 || csd3.checking ? 'Checking CSD3…' : !csd3.connected ? 'Not connected to CSD3: connect on the CSD3 tab first.' : 'RDS is not answering, and the checkout lives there: searches go once it is back.' }),
+      blocked && h('p', { className: 'note', textContent: !csd3 || csd3.checking ? 'Checking CSD3…' : !csd3.connected ? 'Reconnecting to CSD3… searches go once it is back.' : 'RDS is not answering, and the checkout lives there: searches go once it is back.' }),
     ],
     h('code', { className: 'block cmd', id: 'cmd', textContent: preview(b) }),
     actions(h('button', { className: 'primary', type: 'submit', disabled: blocked, textContent: draft.where === 'csd3' ? 'Submit to CSD3' : 'Start search' })));
@@ -384,18 +383,12 @@ function csd3View() {
   if (!csd3 || csd3.checking) return quietLine('Asking CSD3… while RDS or Slurm hangs this takes half a minute.');
   const c = csd3, word = v => v == null ? 'unknown' : v ? 'answering' : 'not answering';
   const status = facts([
-    ['ssh', c.connected ? 'connected' : 'not connected'],
+    ['ssh', c.connected ? 'connected' : 'reconnecting by itself'],
     c.connected && ['RDS', word(c.rds)],
     c.connected && ['Slurm', word(c.slurm)],
     ['Checkout', c.settings?.repo],
     ['Checked', ago(c.at)],
   ].filter(Boolean));
-  const connect = !c.connected && h('form', { className: 'card pad', onsubmit: connectCsd3 },
-    h('p', {}, 'Log in once with your CSD3 password and a code from your authenticator. The connection lasts until this module restarts; a master you open yourself with ', h('code', { textContent: 'ssh csd3' }), ' on this server works too.'),
-    h('div', { className: 'fields' },
-      h('label', {}, 'Password', h('input', { type: 'password', autocomplete: 'current-password', value: login.password, oninput: e => { login.password = e.target.value; } })),
-      h('label', {}, 'Verification code', h('input', { inputMode: 'numeric', autocomplete: 'one-time-code', value: login.code, oninput: e => { login.code = e.target.value; } }))),
-    actions(h('button', { className: 'primary', type: 'submit', textContent: c.connecting ? 'Connecting…' : 'Connect', disabled: !!c.connecting })));
   const sub = c.submitting || c.submitted;
   return [
     head(h('h2', { textContent: 'Connection' }),
@@ -404,7 +397,6 @@ function csd3View() {
     c.stale && quietLine(`Checking CSD3 again… Everything here is from ${ago(c.at)}.`),
     c.error && h('p', { className: 'note', textContent: c.error }),
     c.connected && c.rds === false && hintLine('RDS holds the checkout and its results, so runs and new searches wait for it. Slurm jobs and Cancel still work while Slurm answers.'),
-    connect,
     sub && section(h('h2', { textContent: c.submitting ? 'Submitting…' : 'Submitted' }),
       h('div', { className: 'card' }, h('pre', { className: 'out', textContent: sub.text }))),
     c.connected && section(h('h2', { textContent: 'Slurm jobs' }),
@@ -449,13 +441,6 @@ function csd3Run(r, c) {
 }
 async function buildCsd3Report(r) {
   if (await act('api/csd3/report', { name: r.name }, () => { r.building = true; }, () => { r.building = false; }, { offline: false })) load('csd3');
-}
-async function connectCsd3(e) {
-  e.preventDefault();
-  csd3 = { ...csd3, connecting: true }; fail(''); render();
-  try { csd3 = await post('api/csd3/connect', { password: login.password, code: login.code }, { offline: false }); login.password = login.code = ''; }
-  catch (err) { csd3 = { ...csd3, connecting: false }; fail(err.message); }
-  render();
 }
 async function cancelJob(j) {
   if (!await lifeosConfirm('Cancel this job?', `Slurm job ${j.id} (${j.name}) stops. A search can be resumed later.`, 'Cancel job', { danger: true })) return;
@@ -615,13 +600,13 @@ setInterval(() => {
   const { view } = route();
   if (view === 'runs') load('runs');
   if (view === 'run' && detail && detail.run.status !== 'complete') load('run');
-  if ((view === 'csd3' || (view === 'new' && draft.where === 'csd3')) && !csd3?.connecting) load('csd3');
+  if (view === 'csd3' || (view === 'new' && draft.where === 'csd3')) load('csd3');
 }, 15000);
 setInterval(() => {
   if (document.hidden) return;
   const { view } = route();
   if (view === 'compare' && compared?.job.running) load('comparisons');
-  if (['csd3', 'new', 'compare'].includes(view) && csd3?.stale && !csd3.connecting) load('csd3');
+  if (['csd3', 'new', 'compare'].includes(view) && csd3?.stale) load('csd3');
 }, 3000);
 </script>
 </body>

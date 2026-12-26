@@ -16,9 +16,11 @@ because it needs the host:
   `./ri`'s process group, whose traps remove the sidecars. It is privileged and
   mounts `/nix/store` and `~/.cache/ri`, for Apptainer and its images; the
   Docker here is rootless, so that reaches no further than the owner's account.
-- CSD3 goes over ssh with `~/.ssh` (read-only): through a master the owner has
-  open (`ssh csd3` on this server), or one Connect opens with their password and
-  TOTP code, which lasts until the container restarts. Remote commands run in
+- CSD3 goes over ssh with `~/.ssh` (read-only) through one master, which the
+  server opens at start and again within a minute of losing it, using the host's
+  `ssh-mfa` and `~/.config/ssh-mfa`. The page never asks the owner to log in, and
+  must not: `test_server.py` fails if it does. A refused login is retried ever
+  more slowly, up to half an hour, since CSD3 may block the address. Remote commands run in
   the checkout on RDS (settable on the page), with timeouts, since RDS and Slurm
   can hang a call for good.
 - CSD3's reports are copied with rsync into the module's state whenever the CSD3

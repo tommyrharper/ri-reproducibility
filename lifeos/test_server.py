@@ -117,24 +117,45 @@ class Server(unittest.TestCase):
             refused.exception.close()
             self.assertEqual(refused.exception.code, 404)
 
-    def test_csd3_login_leaves_the_password_with_no_process(self):
-        seen = {}
+    def test_csd3_never_asks_the_owner_to_log_in(self):
+        page = (Path(server.__file__).parent / "index.html").read_text().lower()
+        for word in ("password", "one-time-code", "verification", "authenticator", "api/csd3/connect"):
+            self.assertNotIn(word, page)
+        self.assertNotIn("/api/csd3/connect", server.POSTS)
 
-        def ssh(args, env, **_):
-            ask = lambda prompt: subprocess.check_output([env["SSH_ASKPASS"], prompt], env=env, text=True)  # noqa: E731
-            seen.update(env=env, password=ask("u@h's password: "), code=ask("TOTP Verification Code: "))
-            return mock.Mock(returncode=0)
+    def test_csd3_logs_itself_in_and_slows_down_when_refused(self):
+        logins = []
 
-        run = subprocess.run
-        fake = lambda args, **kw: ssh(args, **kw) if args[0] == "ssh" else run(args, **kw)  # noqa: E731
-        with (tempfile.TemporaryDirectory() as tmp, mock.patch.object(server, "master", return_value=False),
-              mock.patch.object(server, "MASTER", Path(tmp) / "master"), mock.patch.object(server, "csd3"),
-              mock.patch.object(server, "APP", Path(server.__file__).parent),
-              mock.patch.object(server.subprocess, "run", fake)):  # fmt: skip
-            server.csd3_connect({"password": "p 'w$", "code": " 123 "})
-        self.assertEqual((seen["password"], seen["code"]), ("p 'w$\n", "123\n"))
-        self.assertNotIn("p 'w$", " ".join(seen["env"].values()))
-        self.assertFalse(Path(seen["env"]["RI_CSD3_SECRETS"]).exists())
+        def run(args, **_):
+            if args[0] == "ssh":  # -O check
+                return mock.Mock(returncode=255)
+            logins.append(args)
+            return mock.Mock(returncode=code, stderr=error)
+
+        with (tempfile.TemporaryDirectory() as tmp, mock.patch.object(server, "MASTER", Path(tmp) / "master"),
+              mock.patch.dict(server.login, {"after": 0.0, "wait": 60, "error": ""}), mock.patch("builtins.print"),
+              mock.patch.object(server.subprocess, "run", run)):  # fmt: skip
+            code, error = 0, ""
+            self.assertEqual(server.master(), str(server.MASTER))
+            self.assertEqual(logins[0][:3], ["ssh-mfa", "--exec", "csd3"])
+            code = 255
+            for error, wait in (("Connection timed out", 60), ("Permission denied", 120), ("Permission denied", 240)):
+                self.assertIsNone(server.master())
+                self.assertEqual(server.login["wait"], wait)
+                tries = len(logins)
+                self.assertIsNone(server.master())  # not before its time
+                self.assertEqual(len(logins), tries)
+                server.login["after"] = 0.0
+
+    def test_csd3_is_asked_for_jobs_once_in_two_minutes(self):
+        for age, calls in ((60, 0), (130, 1)):
+            cache = {"at": 0, "asked": time.time() - age, "slurm": True, "jobs": [{"id": "1", "name": "a"}]}
+            with (self.subTest(age=age), mock.patch.dict(server.csd3_cache, cache, clear=True), mock.patch.object(server, "master", return_value="sock"),
+                  mock.patch.object(server, "ssh", return_value=mock.Mock(returncode=0, stdout="")) as ssh):  # fmt: skip
+                server.csd3_lock.acquire()
+                server.check_csd3()
+                self.assertEqual(sum("squeue" in c.args[0] for c in ssh.call_args_list), calls)
+                self.assertEqual(len(server.csd3_cache["jobs"]), 1 - calls)
 
     def test_csd3_says_when_its_answer_is_old(self):
         for age, stale in ((30, False), (3600, True)):
