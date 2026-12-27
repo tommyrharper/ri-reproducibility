@@ -568,17 +568,22 @@ function comparisonView(name) {
 
 // --- the page ----------------------------------------------------------------------
 
+// puts `rows` in `parent` around the search box being typed in: a new one closes a phone's keyboard
+function around(box, parent, rows) {
+  const held = [...parent.children].find(x => x.contains(box)), next = rows.find(x => x.type === 'search' || x.querySelector('input[type=search]'));
+  if (!next) return parent.replaceChildren(...rows);
+  lifeosPlace(parent, rows.map(x => x === next ? held : x));
+  if (held !== box) around(box, held, [...next.children]);
+}
 function render() {
   const active = document.activeElement;
-  const at = active?.type === 'search' && $('app').contains(active) ? active.selectionStart : null;
   // a redraw would take the text box being typed in away: the next one catches up
   if (active?.tagName === 'INPUT' && !['checkbox', 'search'].includes(active.type) && $('app').contains(active)) return;
   const { view, arg } = route();
   $('nav').replaceChildren(...VIEWS.map(([v, label]) => h('a', { href: `#${v}`, textContent: label, ariaCurrent: v === view || (view === 'run' && v === 'runs') ? 'page' : null })));
   const content = view === 'run' ? runView(arg) : view === 'new' ? newView() : view === 'params' ? paramsView() : view === 'csd3' ? csd3View() : view === 'compare' ? compareView(arg) : runsView();
-  $('app').replaceChildren(...[content].flat().filter(Boolean));
-  const box = at != null && document.querySelector('input[type=search]');
-  if (box) { box.focus(); box.setSelectionRange(at, at); }
+  const rows = [content].flat().filter(Boolean);
+  if (active?.type === 'search' && $('app').contains(active)) around(active, $('app'), rows); else $('app').replaceChildren(...rows);
 }
 function arrive() {
   const { view, arg } = route();
