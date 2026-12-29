@@ -29,6 +29,6 @@ because it needs the host:
 - Compare runs `./ri plot likelihood` on any two runs, here or on CSD3. A CSD3
   run's samples (not its summary) are copied into the module's state first.
 
-Deploy: merge to `main`, pull `~/ri-reproducibility`, then
+Deploy: merge to `main`, pull `~/projects/ri-reproducibility`, then
 `docker compose -f lifeos/docker-compose.yaml up -d --build` once and
-`lifeos deploy ~/ri-reproducibility/lifeos`. Check: `python3 lifeos/test_server.py`.
+`lifeos deploy ./lifeos`. Check: `python3 lifeos/test_server.py`.

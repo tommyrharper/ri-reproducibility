@@ -362,7 +362,7 @@ function paramsView() {
     return h('span', { className: 'range' }, box('min'), 'to', box('max'));
   };
   return [
-    hintLine('The defaults every new search starts from: this edits defaults.toml in ~/ri-reproducibility. Every run keeps its own copy.'),
+    hintLine('The defaults every new search starts from: this edits defaults.toml in ~/projects/ri-reproducibility. Every run keeps its own copy.'),
     section(h('h2', { textContent: 'Parameter space' }),
       rowList(params.space.map(p => liRow(
         titled(p.name, range(p)),
