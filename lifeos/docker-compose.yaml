@@ -8,7 +8,7 @@ services:
     pid: host
     environment:
       LIFEOS_STATE: /state
-      RI_REPO: ${HOME}/ri-reproducibility
+      RI_REPO: ${HOME}/projects/ri-reproducibility
       RI_IMAGE: ri-lifeos:local
       # a container's hostname matches no site
       RI_SITE: hetzner
@@ -18,7 +18,7 @@ services:
       DOCKER_HOST: unix://${XDG_RUNTIME_DIR:-/run/user/1000}/docker.sock
     volumes:
       - ${HOME}/.local/share/lifeos/state/ri-reproducibility:/state
-      - ${HOME}/ri-reproducibility:${HOME}/ri-reproducibility
+      - ${HOME}/projects/ri-reproducibility:${HOME}/projects/ri-reproducibility
       - ${XDG_RUNTIME_DIR:-/run/user/1000}/docker.sock:${XDG_RUNTIME_DIR:-/run/user/1000}/docker.sock
       # uv's Pythons, which the repo's .venv points into, and its cache
       - ${HOME}/.local/share/uv:${HOME}/.local/share/uv:ro
